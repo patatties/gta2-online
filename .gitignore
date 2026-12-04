@@ -1,7 +1,8 @@
-# Whitelist: only our own work goes into git, never Rockstar's game files or the installer.
+﻿# Whitelist: only our own work goes into git, never Rockstar's game files or the installer.
 /*
 !/.gitignore
 !/README.md
+!/CLAUDE.md
 !/LICENSE
 !/THIRD-PARTY-NOTICES.md
 !/goal.md
