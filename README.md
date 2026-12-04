@@ -30,4 +30,8 @@ official GitHub release on the first build.
 | `mod/test/gta2.ps1` | test helper: runs the game on an invisible desktop, screenshots, scripted keys |
 | `goal.md`, `to-do.md` | goals and work list |
 
-Rockstar's game files are never part of this repository.
+Rockstar's game files are never part of this repository. Valve's `mod/steam/steam_api.dll` is included for Steam transport, but is not part of our MIT-licensed code.
+
+## License and credits
+
+Our original code and documentation are available under the [MIT license](LICENSE). Third-party files and branding keep their own terms: see [third-party notices](THIRD-PARTY-NOTICES.md), including the Steamworks DLL, Rockstar game files and dgVoodoo2. Do not copy their files or remove existing copyright/license notices just because this project's code is MIT.
