@@ -1,0 +1,384 @@
+/* Test mode (GTA2_TEST=1, set by mod\test\gta2.ps1, which runs the game on an invisible desktop):
+ *
+ * - screenshots from inside the process: DirectDraw Blt/Flip to the primary surface are watched;
+ *   when <game>\gta2-test-<pid>.shot exists (it holds the output path), the next frame is saved
+ *   as a .bmp and the request file is removed.
+ * - keyboard input without the real keyboard: DirectInput8 keyboard state comes only from
+ *   <game>\gta2-test-<pid>.keys (lines "<DIK code hex> [<hold ms> [<pause ms>]]"); the user's real
+ *   typing never reaches a test instance.
+ * - audio volume GTA2_TEST_VOLUME percent (default 10) for every audio session of the process.
+ */
+#include "gta2online.h"
+#include <stdio.h>
+#include <string.h>
+#include <objbase.h>
+
+static char g_shot_req[MAX_PATH], g_keys_req[MAX_PATH];
+
+/* ---------------------------------------------------------------- vtable patching */
+
+typedef struct { void **vtbl; int slot; void *orig; } VPatch;
+static VPatch g_vp[64];
+static int g_nvp;
+static CRITICAL_SECTION g_lock;
+
+/* replaces vtbl[slot] with hook once per vtable */
+static void vpatch(void *obj, int slot, void *hook)
+{
+    void **vtbl = *(void ***)obj;
+    EnterCriticalSection(&g_lock);
+    for (int i = 0; i < g_nvp; i++)
+        if (g_vp[i].vtbl == vtbl && g_vp[i].slot == slot) { LeaveCriticalSection(&g_lock); return; }
+    void *orig = vtbl[slot];
+    if (orig != hook && g_nvp < 64) {
+        DWORD old;
+        VirtualProtect(&vtbl[slot], sizeof(void *), PAGE_EXECUTE_READWRITE, &old);
+        vtbl[slot] = hook;
+        VirtualProtect(&vtbl[slot], sizeof(void *), old, &old);
+        g_vp[g_nvp++] = (VPatch){ vtbl, slot, orig };
+    }
+    LeaveCriticalSection(&g_lock);
+}
+
+static void *vorig(void *obj, int slot)
+{
+    void **vtbl = *(void ***)obj;
+    for (int i = 0; i < g_nvp; i++)
+        if (g_vp[i].vtbl == vtbl && g_vp[i].slot == slot) return g_vp[i].orig;
+    return vtbl[slot];
+}
+
+/* ---------------------------------------------------------------- screenshots (DirectDraw) */
+
+enum { DD_QI = 0, DD_CREATESURFACE = 6, S_BLT = 5, S_FLIP = 11, S_GETCAPS = 14, S_GETDC = 17, S_RELEASEDC = 26 };
+typedef HRESULT (WINAPI *QI_t)(void *, REFIID, void **);
+typedef HRESULT (WINAPI *CreateSurface_t)(void *, void *, void **, void *);
+typedef HRESULT (WINAPI *Blt_t)(void *, RECT *, void *, RECT *, DWORD, void *);
+typedef HRESULT (WINAPI *Flip_t)(void *, void *, DWORD);
+typedef HRESULT (WINAPI *GetCaps_t)(void *, DWORD *);
+typedef HRESULT (WINAPI *GetDC_t)(void *, HDC *);
+typedef HRESULT (WINAPI *ReleaseDC_t)(void *, HDC);
+#define DDSCAPS_PRIMARYSURFACE_ 0x00000200
+
+static DWORD g_last_check;
+
+static BOOL shot_requested(char *out, size_t cap)
+{
+    DWORD now = GetTickCount();
+    if (now - g_last_check < 150) return FALSE;
+    g_last_check = now;
+    FILE *f = fopen(g_shot_req, "rb");
+    if (!f) return FALSE;
+    size_t n = fread(out, 1, cap - 1, f);
+    fclose(f);
+    out[n] = 0;
+    while (n && (out[n - 1] == '\r' || out[n - 1] == '\n' || out[n - 1] == ' ')) out[--n] = 0;
+    return n > 0;
+}
+
+static void save_surface(void *surf, const char *path)
+{
+    HDC sdc = NULL;
+    if (FAILED(((GetDC_t)vorig(surf, S_GETDC))(surf, &sdc)) || !sdc) { gl_log("test: GetDC failed"); return; }
+    BITMAP bm = { 0 };
+    HGDIOBJ cur = GetCurrentObject(sdc, OBJ_BITMAP);
+    int w = 640, h = 480;
+    if (cur && GetObject(cur, sizeof bm, &bm) && bm.bmWidth > 1) { w = bm.bmWidth; h = bm.bmHeight; }
+    BITMAPINFO bi = { { sizeof(BITMAPINFOHEADER), w, h, 1, 24, BI_RGB, 0, 0, 0, 0, 0 }, { { 0, 0, 0, 0 } } };
+    void *bits = NULL;
+    HDC mdc = CreateCompatibleDC(sdc);
+    HBITMAP dib = CreateDIBSection(mdc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    HGDIOBJ old = SelectObject(mdc, dib);
+    BitBlt(mdc, 0, 0, w, h, sdc, 0, 0, SRCCOPY);
+    SelectObject(mdc, old);
+    ((ReleaseDC_t)vorig(surf, S_RELEASEDC))(surf, sdc);
+    DWORD stride = ((DWORD)w * 3 + 3) & ~3u, size = stride * (DWORD)h;
+    BITMAPFILEHEADER fh = { 0x4D42, sizeof fh + sizeof(BITMAPINFOHEADER) + size, 0, 0, sizeof fh + sizeof(BITMAPINFOHEADER) };
+    FILE *f = fopen(path, "wb");
+    if (f) {
+        fwrite(&fh, sizeof fh, 1, f);
+        fwrite(&bi.bmiHeader, sizeof bi.bmiHeader, 1, f);
+        fwrite(bits, 1, size, f);
+        fclose(f);
+        DeleteFileA(g_shot_req);
+        gl_log("test: screenshot %dx%d -> %s", w, h, path);
+    }
+    DeleteObject(dib);
+    DeleteDC(mdc);
+}
+
+static BOOL is_primary(void *surf)
+{
+    DWORD caps[4] = { 0 };
+    return SUCCEEDED(((GetCaps_t)vorig(surf, S_GETCAPS))(surf, caps)) && (caps[0] & DDSCAPS_PRIMARYSURFACE_);
+}
+
+static HRESULT WINAPI h_Blt(void *self, RECT *dr, void *src, RECT *sr, DWORD flags, void *fx)
+{
+    char path[MAX_PATH];
+    HRESULT r = ((Blt_t)vorig(self, S_BLT))(self, dr, src, sr, flags, fx);
+    if (src && is_primary(self) && shot_requested(path, sizeof path)) save_surface(src, path);
+    return r;
+}
+
+static HRESULT WINAPI h_Flip(void *self, void *over, DWORD flags)
+{
+    char path[MAX_PATH];
+    HRESULT r = ((Flip_t)vorig(self, S_FLIP))(self, over, flags);
+    if (shot_requested(path, sizeof path)) save_surface(self, path);
+    return r;
+}
+
+static HRESULT WINAPI h_CreateSurface(void *self, void *desc, void **out, void *outer)
+{
+    HRESULT r = ((CreateSurface_t)vorig(self, DD_CREATESURFACE))(self, desc, out, outer);
+    if (SUCCEEDED(r) && out && *out) {
+        vpatch(*out, S_BLT, (void *)h_Blt);
+        vpatch(*out, S_FLIP, (void *)h_Flip);
+    }
+    return r;
+}
+
+static HRESULT WINAPI h_DDQueryInterface(void *self, REFIID iid, void **out)
+{
+    HRESULT r = ((QI_t)vorig(self, DD_QI))(self, iid, out);
+    /* IDirectDraw2/4/7 have CreateSurface at the same slot; Direct3D interfaces are left alone */
+    static const GUID dd2 = { 0xB3A6F3E0, 0x2B43, 0x11CF, { 0xA2, 0xDE, 0x00, 0xAA, 0x00, 0xB9, 0x33, 0x56 } };
+    static const GUID dd4 = { 0x9C59509A, 0x39BD, 0x11D1, { 0x8C, 0x4A, 0x00, 0xC0, 0x4F, 0xD9, 0x30, 0xC5 } };
+    static const GUID dd7 = { 0x15E65EC0, 0x3B9C, 0x11D2, { 0xB9, 0x2F, 0x00, 0x60, 0x97, 0x97, 0xEA, 0x5B } };
+    if (SUCCEEDED(r) && out && *out && (IsEqualGUID(iid, &dd2) || IsEqualGUID(iid, &dd4) || IsEqualGUID(iid, &dd7))) {
+        vpatch(*out, DD_QI, (void *)h_DDQueryInterface);
+        vpatch(*out, DD_CREATESURFACE, (void *)h_CreateSurface);
+    }
+    return r;
+}
+
+static HRESULT WINAPI h_DirectDrawCreate(GUID *g, void **out, IUnknown *outer)
+{
+    HRESULT (WINAPI *real)(GUID *, void **, IUnknown *) = hooks_original("ddraw.dll", "DirectDrawCreate");
+    HRESULT r = real(g, out, outer);
+    if (SUCCEEDED(r) && out && *out) {
+        vpatch(*out, DD_QI, (void *)h_DDQueryInterface);
+        vpatch(*out, DD_CREATESURFACE, (void *)h_CreateSurface);
+    }
+    return r;
+}
+
+/* ---------------------------------------------------------------- keyboard (DirectInput8) */
+
+enum { DI_CREATEDEVICE = 3, DEV_ACQUIRE = 7, DEV_GETSTATE = 9, DEV_GETDATA = 10, DEV_SETCOOP = 13 };
+typedef HRESULT (WINAPI *CreateDevice_t)(void *, REFGUID, void **, void *);
+typedef HRESULT (WINAPI *Acquire_t)(void *);
+typedef HRESULT (WINAPI *GetState_t)(void *, DWORD, void *);
+typedef HRESULT (WINAPI *GetData_t)(void *, DWORD, void *, DWORD *, DWORD);
+typedef HRESULT (WINAPI *SetCoop_t)(void *, HWND, DWORD);
+
+typedef struct { BYTE dik; DWORD hold, pause; } KeyStep;
+static KeyStep g_steps[256];
+static int g_nsteps, g_step;
+static DWORD g_step_start;     /* tick when the current step began, 0 = not started */
+static BYTE g_down;            /* DIK currently held, 0 = none */
+typedef struct { DWORD ofs, data, time, seq; UINT_PTR app; } DIOD;   /* DIDEVICEOBJECTDATA (DirectInput 8) */
+static DIOD g_events[64];
+static int g_nev;
+static DWORD g_seq, g_last_keys_check;
+
+static void push_event(BYTE dik, BOOL down)
+{
+    if (g_nev < 64) g_events[g_nev++] = (DIOD){ dik, down ? 0x80 : 0, GetTickCount(), ++g_seq, 0 };
+}
+
+/* advances the scripted key presses; called from every keyboard read */
+static void keys_tick(void)
+{
+    DWORD now = GetTickCount();
+    if (g_step >= g_nsteps && now - g_last_keys_check > 100) {
+        g_last_keys_check = now;
+        FILE *f = fopen(g_keys_req, "rb");
+        if (f) {
+            char line[128];
+            g_nsteps = g_step = 0;
+            while (fgets(line, sizeof line, f) && g_nsteps < 256) {
+                unsigned dik, hold = 120, pause = 250;
+                if (sscanf(line, "%x %u %u", &dik, &hold, &pause) >= 1 && dik && dik < 256)
+                    g_steps[g_nsteps++] = (KeyStep){ (BYTE)dik, hold, pause };
+            }
+            fclose(f);
+            DeleteFileA(g_keys_req);
+            g_step_start = 0;
+            gl_log("test: %d key steps", g_nsteps);
+        }
+    }
+    if (g_step >= g_nsteps) return;
+    KeyStep *s = &g_steps[g_step];
+    if (!g_step_start) { g_step_start = now; g_down = s->dik; push_event(s->dik, TRUE); }
+    else if (g_down && now - g_step_start >= s->hold) { push_event(g_down, FALSE); g_down = 0; }
+    else if (!g_down && now - g_step_start >= s->hold + s->pause) { g_step++; g_step_start = 0; }
+}
+
+static HRESULT WINAPI h_Acquire(void *self)
+{
+    ((Acquire_t)vorig(self, DEV_ACQUIRE))(self);
+    return 0;   /* DI_OK: a test instance never has the real keyboard */
+}
+
+static HRESULT WINAPI h_GetDeviceState(void *self, DWORD size, void *data)
+{
+    HRESULT r = ((GetState_t)vorig(self, DEV_GETSTATE))(self, size, data);
+    if (size == 256) {                       /* keyboard: only scripted keys */
+        EnterCriticalSection(&g_lock);
+        keys_tick();
+        memset(data, 0, size);
+        if (g_down) ((BYTE *)data)[g_down] = 0x80;
+        LeaveCriticalSection(&g_lock);
+        return 0;
+    }
+    if (FAILED(r)) { memset(data, 0, size); return 0; }   /* mouse/joystick: nothing */
+    return r;
+}
+
+static HRESULT WINAPI h_GetDeviceData(void *self, DWORD cb, void *data, DWORD *count, DWORD flags)
+{
+    DWORD cap = count ? *count : 0;
+    ((GetData_t)vorig(self, DEV_GETDATA))(self, cb, data, count, flags);   /* drain the real buffer, then drop it */
+    if (!count) return 0;
+    EnterCriticalSection(&g_lock);
+    keys_tick();
+    DWORD n = 0;
+    while (n < cap && n < (DWORD)g_nev) {
+        if (data) memcpy((BYTE *)data + n * cb, &g_events[n], cb < sizeof(DIOD) ? cb : sizeof(DIOD));
+        n++;
+    }
+    if (!(flags & 1)) { memmove(g_events, g_events + n, (g_nev - n) * sizeof *g_events); g_nev -= n; }   /* DIGDD_PEEK = 1 */
+    *count = n;
+    LeaveCriticalSection(&g_lock);
+    return 0;
+}
+
+static HRESULT WINAPI h_SetCooperativeLevel(void *self, HWND w, DWORD flags)
+{
+    (void)flags;
+    return ((SetCoop_t)vorig(self, DEV_SETCOOP))(self, w, 0x02 | 0x08);   /* DISCL_NONEXCLUSIVE | DISCL_BACKGROUND */
+}
+
+static HRESULT WINAPI h_CreateDevice(void *self, REFGUID g, void **out, void *outer)
+{
+    HRESULT r = ((CreateDevice_t)vorig(self, DI_CREATEDEVICE))(self, g, out, outer);
+    if (SUCCEEDED(r) && out && *out) {
+        vpatch(*out, DEV_ACQUIRE, (void *)h_Acquire);
+        vpatch(*out, DEV_GETSTATE, (void *)h_GetDeviceState);
+        vpatch(*out, DEV_GETDATA, (void *)h_GetDeviceData);
+        vpatch(*out, DEV_SETCOOP, (void *)h_SetCooperativeLevel);
+    }
+    return r;
+}
+
+static HRESULT WINAPI h_DirectInput8Create(HINSTANCE inst, DWORD ver, REFIID iid, void **out, void *outer)
+{
+    HRESULT (WINAPI *real)(HINSTANCE, DWORD, REFIID, void **, void *) = hooks_original("dinput8.dll", "DirectInput8Create");
+    HRESULT r = real(inst, ver, iid, out, outer);
+    if (SUCCEEDED(r) && out && *out) vpatch(*out, DI_CREATEDEVICE, (void *)h_CreateDevice);
+    return r;
+}
+
+/* ---------------------------------------------------------------- audio volume
+ * Every audio session of this process, on every active playback device, is held at the test
+ * volume for as long as the process runs (Miles/DirectSound may open new sessions at any time). */
+#include <mmdeviceapi.h>
+#include <audiopolicy.h>
+
+static const GUID CLSID_MMDeviceEnumerator_ = { 0xBCDE0395, 0xE52F, 0x467C, { 0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E } };
+static const GUID IID_IMMDeviceEnumerator_ = { 0xA95664D2, 0x9614, 0x4F35, { 0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6 } };
+static const GUID IID_IAudioSessionManager2_ = { 0x77AA99A0, 0x1BD6, 0x484F, { 0x8B, 0xC7, 0x2C, 0x65, 0x4C, 0x9A, 0x9B, 0x6F } };
+static const GUID IID_IAudioSessionControl2_ = { 0xBFB7FF88, 0x7239, 0x4FC9, { 0x8F, 0xA2, 0x07, 0xC9, 0x50, 0xBE, 0x9C, 0x6D } };
+static const GUID IID_ISimpleAudioVolume_ = { 0x87CE5498, 0x68D6, 0x44E5, { 0x92, 0x15, 0x6D, 0xA4, 0x7E, 0xF8, 0x83, 0xD8 } };
+
+static void quiet_device(IMMDevice *dev, float vol, DWORD pid)
+{
+    IAudioSessionManager2 *mgr = NULL;
+    IAudioSessionEnumerator *en = NULL;
+    if (FAILED(dev->lpVtbl->Activate(dev, &IID_IAudioSessionManager2_, CLSCTX_ALL, NULL, (void **)&mgr))) return;
+    if (SUCCEEDED(mgr->lpVtbl->GetSessionEnumerator(mgr, &en))) {
+        int n = 0;
+        en->lpVtbl->GetCount(en, &n);
+        for (int i = 0; i < n; i++) {
+            IAudioSessionControl *c = NULL;
+            IAudioSessionControl2 *c2 = NULL;
+            ISimpleAudioVolume *sv = NULL;
+            DWORD spid = 0;
+            if (SUCCEEDED(en->lpVtbl->GetSession(en, i, &c)) &&
+                SUCCEEDED(c->lpVtbl->QueryInterface(c, &IID_IAudioSessionControl2_, (void **)&c2)) &&
+                SUCCEEDED(c2->lpVtbl->GetProcessId(c2, &spid)) && spid == pid &&
+                SUCCEEDED(c->lpVtbl->QueryInterface(c, &IID_ISimpleAudioVolume_, (void **)&sv))) {
+                float cur = -1;
+                sv->lpVtbl->GetMasterVolume(sv, &cur);
+                if (cur > vol + 0.001f || cur < vol - 0.001f) sv->lpVtbl->SetMasterVolume(sv, vol, NULL);
+            }
+            if (sv) sv->lpVtbl->Release(sv);
+            if (c2) c2->lpVtbl->Release(c2);
+            if (c) c->lpVtbl->Release(c);
+        }
+        en->lpVtbl->Release(en);
+    }
+    mgr->lpVtbl->Release(mgr);
+}
+
+static DWORD WINAPI quiet_thread(LPVOID p)
+{
+    float vol = (float)(int)(INT_PTR)p / 100.0f;
+    DWORD pid = GetCurrentProcessId();
+    HRESULT (WINAPI *cci)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID *) = hooks_original("ole32.dll", "CoCreateInstance");
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    IMMDeviceEnumerator *en = NULL;
+    if (FAILED(cci(&CLSID_MMDeviceEnumerator_, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator_, (void **)&en))) {
+        gl_log("test: no audio device enumerator, volume not limited");
+        return 0;
+    }
+    for (;;) {
+        IMMDeviceCollection *col = NULL;
+        if (SUCCEEDED(en->lpVtbl->EnumAudioEndpoints(en, eRender, DEVICE_STATE_ACTIVE, &col))) {
+            UINT n = 0;
+            col->lpVtbl->GetCount(col, &n);
+            for (UINT i = 0; i < n; i++) {
+                IMMDevice *dev = NULL;
+                if (SUCCEEDED(col->lpVtbl->Item(col, i, &dev))) { quiet_device(dev, vol, pid); dev->lpVtbl->Release(dev); }
+            }
+            col->lpVtbl->Release(col);
+        }
+        Sleep(250);
+    }
+}
+
+static BOOL WINAPI h_ClipCursor(const RECT *r) { (void)r; return TRUE; }
+static BOOL WINAPI h_SetCursorPos(int x, int y) { (void)x; (void)y; return TRUE; }
+static HWND WINAPI h_SetCapture(HWND h) { (void)h; return NULL; }
+
+/* ---------------------------------------------------------------- setup */
+
+void testmode_init(void)
+{
+    char v[16];
+    if (!GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) || v[0] != '1') return;
+    InitializeCriticalSection(&g_lock);
+    snprintf(g_shot_req, sizeof g_shot_req, "%s\\gta2-test-%lu.shot", g_game_dir, GetCurrentProcessId());
+    snprintf(g_keys_req, sizeof g_keys_req, "%s\\gta2-test-%lu.keys", g_game_dir, GetCurrentProcessId());
+    int vol = 10;
+    if (GetEnvironmentVariableA("GTA2_TEST_VOLUME", v, sizeof v)) vol = atoi(v);
+    gl_log("test mode: volume %d%%, requests %s / .keys", vol, g_shot_req);
+    CloseHandle(CreateThread(NULL, 0, quiet_thread, (LPVOID)(INT_PTR)vol, 0, NULL));
+
+    /* windowed, and the settings file is left alone */
+    portreg_set_volatile();
+    portreg_override_dword("Screen", "start_mode", 0);
+    portreg_override_dword("Screen", "do_play_movie", 0);   /* the intro movie crashes in a window (binkw32), see to-do.md */
+
+    static const HookDef hooks[] = {
+        { "ddraw.dll", "DirectDrawCreate", (void *)h_DirectDrawCreate, 0 },
+        { "dinput8.dll", "DirectInput8Create", (void *)h_DirectInput8Create, 0 },
+        /* the real cursor is never captured, moved or confined (also not by dgVoodoo) */
+        { "user32.dll", "ClipCursor", (void *)h_ClipCursor, 1 },
+        { "user32.dll", "SetCursorPos", (void *)h_SetCursorPos, 1 },
+        { "user32.dll", "SetCapture", (void *)h_SetCapture, 1 },
+    };
+    hooks_register(hooks, sizeof hooks / sizeof *hooks);
+}

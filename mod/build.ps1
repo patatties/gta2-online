@@ -1,0 +1,101 @@
+# Builds the portable GTA2 folder (dist\GTA2) from Rockstar's GTA2INSTALLER.exe, without running
+# the installer: no registry keys, no files outside the folder.
+#   1. game files: extracted from the installer (only the first time, or with -Fresh)
+#   2. dplayx.dll (mod\dplay): portable settings + DirectPlay replacement with LAN and Steam
+#   3. dgVoodoo2 (DDraw.dll, D3DImm.dll) for the renderer on modern Windows
+param(
+    [string]$Installer = (Join-Path (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)) 'GTA2INSTALLER.exe'),
+    [string]$GameDir,
+    [switch]$Fresh
+)
+$ErrorActionPreference = 'Stop'
+$mod = Split-Path -Parent $MyInvocation.MyCommand.Path
+$repo = Split-Path -Parent $mod
+if (-not $GameDir) { $GameDir = Join-Path $repo 'dist\GTA2' }
+$build = Join-Path $mod 'build'
+New-Item -ItemType Directory -Force $build | Out-Null
+$version = (Get-Content (Join-Path $mod 'VERSION') -Raw).Trim()
+
+function Install-Built($src, $dst) {
+    if ((Test-Path $dst) -and ((Get-FileHash $src).Hash -eq (Get-FileHash $dst).Hash)) { return }
+    try { Copy-Item $src $dst -Force -ErrorAction Stop; Write-Host "  updated $(Split-Path -Leaf $dst)" }
+    catch { Write-Warning "$dst is in use (game running?), not updated" }
+}
+
+# ---- 1. game files from the installer
+# Files of the game itself; the rest of the installer (InstallShield engine, DirectX 8.1 redistributable)
+# is not needed on modern Windows.
+$gameFiles = '3dfx.dll', 'D3DPoly.dll', 'DMAGlide.dll', 'Dmavideo.dll', 'Polygon.dll', 'binkw32.dll', 'd3ddll.dll',
+             'gta2 manager.exe', 'gta2.exe', 'mss32.dll', 'MSSDS3DH.M3D', 'readme.txt', 'rockstar.ico', 'license.txt'
+if ($Fresh -or -not (Test-Path (Join-Path $GameDir 'gta2.exe'))) {
+    if (-not (Test-Path $Installer)) { throw "Missing $Installer (Rockstar's GTA2 installer)" }
+    Write-Host "extracting $Installer ..."
+    $x = Join-Path $build 'installer'
+    $cab = Join-Path $build 'cab'
+    Remove-Item -Recurse -Force $x, $cab -ErrorAction SilentlyContinue
+    & (Join-Path $mod 'tools\extract-installer.ps1') -Installer $Installer -OutDir $x | Out-Null
+    & (Join-Path $mod 'tools\extract-iscab.ps1') -Header (Join-Path $x 'Disk1\data1.hdr') -OutDir $cab | Out-Null
+    New-Item -ItemType Directory -Force $GameDir, (Join-Path $GameDir 'player') | Out-Null
+    foreach ($f in $gameFiles) { Copy-Item (Join-Path $cab $f) (Join-Path $GameDir $f) -Force }
+    Copy-Item (Join-Path $cab 'data') $GameDir -Recurse -Force
+    Remove-Item -Recurse -Force $x, $cab
+    Write-Host "game files in $GameDir"
+}
+
+# ---- 2. dplayx.dll
+$cc = $null
+foreach ($d in (Join-Path $mod 'tools\llvm-mingw'), $env:LLVM_MINGW, 'F:\GAMES\FIFA 98\mod\tools\llvm-mingw') {
+    if ($d -and (Test-Path (Join-Path $d 'bin\i686-w64-mingw32-clang.exe'))) { $cc = Join-Path $d 'bin\i686-w64-mingw32-clang.exe'; break }
+}
+if (-not $cc) { throw 'llvm-mingw not found: unpack an llvm-mingw ucrt-x86_64 release to mod\tools\llvm-mingw' }
+$src = Get-ChildItem (Join-Path $mod 'dplay\*.c') | ForEach-Object FullName
+$dll = Join-Path $build 'dplayx.dll'
+$ErrorActionPreference = 'Continue'   # compiler warnings go to stderr
+& $cc -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -shared -s -static "-DGTA2_VERSION_RAW=$version" -o $dll @src (Join-Path $mod 'dplay\dplayx.def') -lws2_32 -lole32 -luuid -lgdi32 2>&1 | ForEach-Object { "$_" }
+$ok = $LASTEXITCODE -eq 0
+$ErrorActionPreference = 'Stop'
+if (-not $ok) { throw 'dplayx.dll build failed' }
+Install-Built $dll (Join-Path $GameDir 'dplayx.dll')
+Write-Host "built dplayx.dll $version"
+
+# ---- 3. dgVoodoo2 (official release from github.com/dege-diosg/dgVoodoo2), DirectX wrapper:
+# GTA2's DirectDraw/Direct3D 3 renderer finds no usable device on modern Windows without it.
+$dgv = '2.87.6'
+$dgvDir = Join-Path $mod "tools\dgVoodoo2-$dgv"
+if (-not (Test-Path (Join-Path $dgvDir 'MS\x86\DDraw.dll'))) {
+    $zip = Join-Path $mod "tools\dgVoodoo2-$dgv.zip"
+    $url = "https://github.com/dege-diosg/dgVoodoo2/releases/download/$dgv/dgVoodoo$($dgv.Replace('.', '_')).zip"
+    Write-Host "downloading $url"
+    Invoke-WebRequest $url -OutFile $zip -UseBasicParsing
+    Expand-Archive $zip $dgvDir -Force
+    Remove-Item $zip
+}
+Install-Built (Join-Path $dgvDir 'MS\x86\DDraw.dll') (Join-Path $GameDir 'DDraw.dll')
+Install-Built (Join-Path $dgvDir 'MS\x86\D3DImm.dll') (Join-Path $GameDir 'D3DImm.dll')
+Install-Built (Join-Path $dgvDir 'dgVoodooCpl.exe') (Join-Path $GameDir 'dgVoodooCpl.exe')
+# Config = dgVoodoo's default config + our overrides ([section] key = value). A config the player
+# already has (changed with dgVoodooCpl.exe) stays; -Fresh or deleting it brings back ours.
+$overrides = @{
+    'General'     = @{ 'ScalingMode' = 'stretched_ar'; 'KeepWindowAspectRatio' = 'true'; 'CaptureMouse' = 'true' }
+    'DirectX'     = @{ 'dgVoodooWatermark' = 'false'; 'VideoCard' = 'internal3D'; 'VRAM' = '256';
+                       'DisableAltEnterToToggleScreenMode' = 'false'; 'AppControlledScreenMode' = 'true' }
+}
+$conf = Join-Path $GameDir 'dgVoodoo.conf'
+if ($Fresh -or -not (Test-Path $conf)) {
+    $section = ''
+    $lines = foreach ($l in Get-Content (Join-Path $dgvDir 'dgVoodoo.conf')) {
+        if ($l -match '^\[(.+)\]') { $section = $Matches[1] }
+        elseif ($l -match '^(\w+)\s*=' -and $overrides[$section] -and $overrides[$section].ContainsKey($Matches[1])) {
+            $l = '{0,-36}= {1}' -f $Matches[1], $overrides[$section][$Matches[1]]
+        }
+        $l
+    }
+    Set-Content $conf $lines -Encoding ASCII
+}
+Write-Host "dgVoodoo2 $dgv in place"
+
+# ---- 4. fixes for the files of Rockstar's freeware release
+# The attract mode (demo after idling in the menu) cycles attr1..attr3.rep, but the release ships only
+# attr1 and attr2: the game stopped with "Couldn't find attract mode file data\attract\attr3.rep".
+$attr3 = Join-Path $GameDir 'data\attract\attr3.rep'
+if (-not (Test-Path $attr3)) { Copy-Item (Join-Path $GameDir 'data\attract\attr1.rep') $attr3; Write-Host 'added data\attract\attr3.rep' }

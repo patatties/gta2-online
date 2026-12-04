@@ -1,0 +1,12 @@
+# Whitelist: only our own work goes into git, never Rockstar's game files or the installer.
+/*
+!/.gitignore
+!/README.md
+!/goal.md
+!/to-do.md
+!/mod/
+
+/mod/build/
+/mod/tools/llvm-mingw/
+/mod/tools/dgVoodoo2-*/
+/mod/tools/*.zip

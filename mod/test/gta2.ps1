@@ -1,0 +1,228 @@
+# Test helper: runs GTA2 / GTA2 Manager on a separate, invisible desktop ("gta2-test"), so a test
+# never takes the user's screen, focus, mouse or keyboard. Started with GTA2_TEST=1, dplayx.dll runs
+# in test mode: 10% volume, screenshots from inside the game, scripted keyboard (DirectInput).
+#
+#   gta2.ps1 start  [-Exe game|manager] [-Args '...'] [-GameDir dir]     prints the pid
+#   gta2.ps1 list                                   windows of the test processes
+#   gta2.ps1 shot   -Out file.png [-Id pid]         game: frame from inside the game (DirectDraw)
+#   gta2.ps1 wshot  -Out file.png [-Title regex]    any window (dialogs, GTA2 Manager): PrintWindow
+#   gta2.ps1 keys   -Keys 'enter down down esc' [-Id pid] [-Hold ms] [-Pause ms]   game keyboard
+#   gta2.ps1 click  -X n -Y n [-Title regex] [-Right]  window messages, client coordinates
+#   gta2.ps1 cmd    -Id n [-Title regex]            WM_COMMAND (button id)
+#   gta2.ps1 text   -Id n -Text s [-Title regex]    WM_SETTEXT on a dialog control
+#   gta2.ps1 tab    -Id n [-Title regex]            property sheet page (GTA2 Manager tabs)
+#   gta2.ps1 dump   [-Title regex]                  child controls (id, class, text)
+#   gta2.ps1 stop
+param(
+    [Parameter(Position = 0, Mandatory)][ValidateSet('start', 'list', 'shot', 'wshot', 'keys', 'click', 'cmd', 'text', 'tab', 'dump', 'stop')][string]$Action,
+    [ValidateSet('game', 'manager')][string]$Exe = 'game',
+    [string]$Args = '',
+    [string]$GameDir,
+    [string]$Out,
+    [string]$Title = '.',
+    [int]$X, [int]$Y, [switch]$Right,
+    [string]$Keys, [int]$Hold = 120, [int]$Pause = 300,
+    [int]$Id, [string]$Text
+)
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path))
+if (-not $GameDir) { $GameDir = Join-Path $repo 'dist\GTA2' }
+$Desk = 'gta2-test'
+
+Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+public static class TestDesk {
+    [DllImport("user32", SetLastError=true, CharSet=CharSet.Unicode)] static extern IntPtr CreateDesktopW(string name, IntPtr dev, IntPtr mode, int flags, uint access, IntPtr sa);
+    [DllImport("user32", SetLastError=true, CharSet=CharSet.Unicode)] static extern IntPtr OpenDesktopW(string name, int flags, bool inherit, uint access);
+    [DllImport("user32", SetLastError=true)] static extern bool SetThreadDesktop(IntPtr d);
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32")] static extern bool EnumDesktopWindows(IntPtr d, EnumProc cb, IntPtr l);
+    [DllImport("user32")] static extern bool EnumChildWindows(IntPtr h, EnumProc cb, IntPtr l);
+    [DllImport("user32", CharSet=CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+    [DllImport("user32")] static extern int GetDlgCtrlID(IntPtr h);
+    [DllImport("user32")] static extern IntPtr GetDlgItem(IntPtr h, int id);
+    [DllImport("user32")] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, string l);
+    [DllImport("user32")] static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] struct STARTUPINFO {
+        public int cb; public string reserved, desktop, title; public int x, y, w, h, xc, yc, fill, flags; public short show, r2; public IntPtr r3, i, o, e; }
+    [StructLayout(LayoutKind.Sequential)] struct PROCINFO { public IntPtr hp, ht; public int pid, tid; }
+    [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool CreateProcessW(string app, StringBuilder cmd, IntPtr pa, IntPtr ta, bool inh, int flags, IntPtr env, string dir, ref STARTUPINFO si, out PROCINFO pi);
+    [DllImport("kernel32")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
+    [DllImport("kernel32")] static extern bool GetExitCodeProcess(IntPtr h, out uint code);
+    const uint DESKTOP_ALL = 0x01FF;
+
+    public static int Start(string desk, string exe, string args, string dir) {
+        IntPtr h = CreateDesktopW(desk, IntPtr.Zero, IntPtr.Zero, 0, DESKTOP_ALL | 0x000F0000, IntPtr.Zero);
+        if (h == IntPtr.Zero) throw new Exception("CreateDesktop failed " + Marshal.GetLastWin32Error());
+        // the desktop lives as long as a process uses it; our handle is left open on purpose
+        var si = new STARTUPINFO(); si.cb = Marshal.SizeOf(si); si.desktop = "WinSta0\\" + desk;
+        PROCINFO pi;
+        var cmd = new StringBuilder("\"" + exe + "\" " + args);
+        if (!CreateProcessW(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, dir, ref si, out pi))
+            throw new Exception("CreateProcess failed " + Marshal.GetLastWin32Error());
+        CloseHandle(pi.ht);
+        if (WaitForSingleObject(pi.hp, 2000) == 0) { uint code; GetExitCodeProcess(pi.hp, out code); CloseHandle(pi.hp); throw new Exception(String.Format("process exited at once, code 0x{0:X8}", code)); }
+        CloseHandle(pi.hp);
+        return pi.pid;
+    }
+
+    // runs fn on a fresh thread attached to the test desktop
+    static T OnDesk<T>(string desk, Func<IntPtr, T> fn) {
+        T result = default(T); Exception err = null;
+        var t = new Thread(() => {
+            try {
+                IntPtr d = OpenDesktopW(desk, 0, false, DESKTOP_ALL);
+                if (d == IntPtr.Zero) throw new Exception("test desktop not found (nothing started?)");
+                if (!SetThreadDesktop(d)) throw new Exception("SetThreadDesktop " + Marshal.GetLastWin32Error());
+                result = fn(d);
+            } catch (Exception e) { err = e; }
+        });
+        t.Start(); t.Join();
+        if (err != null) throw err;
+        return result;
+    }
+
+    static string Txt(IntPtr h) { var s = new StringBuilder(256); GetWindowTextW(h, s, 256); return s.ToString(); }
+    static string Cls(IntPtr h) { var s = new StringBuilder(256); GetClassNameW(h, s, 256); return s.ToString(); }
+
+    static List<IntPtr> Tops(IntPtr d, int[] pids) {
+        var list = new List<IntPtr>();
+        EnumDesktopWindows(d, (h, l) => {
+            uint pid; GetWindowThreadProcessId(h, out pid);
+            if (IsWindowVisible(h) && Array.IndexOf(pids, (int)pid) >= 0) list.Add(h);
+            return true; }, IntPtr.Zero);
+        return list;
+    }
+
+    static IntPtr Find(IntPtr d, int[] pids, string title) {
+        foreach (var h in Tops(d, pids))
+            if (System.Text.RegularExpressions.Regex.IsMatch(Txt(h), title)) return h;
+        throw new Exception("no window matching '" + title + "'");
+    }
+
+    public static string List(string desk, int[] pids) {
+        return OnDesk(desk, d => {
+            var sb = new StringBuilder();
+            foreach (var h in Tops(d, pids)) { RECT r; GetWindowRect(h, out r); uint pid; GetWindowThreadProcessId(h, out pid);
+                sb.AppendFormat("{0:X8} pid {1} [{2}] '{3}' {4}x{5}\n", h.ToInt64(), pid, Cls(h), Txt(h), r.R - r.L, r.B - r.T); }
+            return sb.ToString(); });
+    }
+
+    public static string Dump(string desk, int[] pids, string title) {
+        return OnDesk(desk, d => {
+            var w = Find(d, pids, title); var sb = new StringBuilder();
+            EnumChildWindows(w, (h, l) => { sb.AppendFormat("{0,6} [{1}] '{2}'{3}\n", GetDlgCtrlID(h), Cls(h), Txt(h), IsWindowVisible(h) ? "" : " (hidden)"); return true; }, IntPtr.Zero);
+            return sb.ToString(); });
+    }
+
+    public static void WShot(string desk, int[] pids, string title, string file) {
+        OnDesk(desk, d => {
+            var w = Find(d, pids, title); RECT r; GetWindowRect(w, out r);
+            using (var bmp = new Bitmap(Math.Max(1, r.R - r.L), Math.Max(1, r.B - r.T))) {
+                using (var g = Graphics.FromImage(bmp)) { IntPtr dc = g.GetHdc(); PrintWindow(w, dc, 2); g.ReleaseHdc(dc); }
+                bmp.Save(file, ImageFormat.Png);
+            }
+            return 0; });
+    }
+
+    public static void Click(string desk, int[] pids, string title, int x, int y, bool right) {
+        OnDesk(desk, d => {
+            var w = Find(d, pids, title); IntPtr lp = (IntPtr)((y << 16) | (x & 0xFFFF));
+            PostMessageW(w, 0x0200, IntPtr.Zero, lp);
+            PostMessageW(w, right ? 0x0204u : 0x0201u, (IntPtr)(right ? 2 : 1), lp);
+            Thread.Sleep(60);
+            PostMessageW(w, right ? 0x0205u : 0x0202u, IntPtr.Zero, lp);
+            return 0; });
+    }
+
+    public static void Cmd(string desk, int[] pids, string title, int id) {
+        OnDesk(desk, d => { var w = Find(d, pids, title); PostMessageW(w, 0x0111, (IntPtr)id, GetDlgItem(w, id)); return 0; });
+    }
+
+    public static void Tab(string desk, int[] pids, string title, int index) {
+        OnDesk(desk, d => { var w = Find(d, pids, title); SendMessageW(w, 0x0465, (IntPtr)index, IntPtr.Zero); return 0; });   // PSM_SETCURSEL
+    }
+
+    public static void SetText(string desk, int[] pids, string title, int id, string text) {
+        OnDesk(desk, d => { var w = Find(d, pids, title); SendMessageW(GetDlgItem(w, id), 0x000C, IntPtr.Zero, text); return 0; });
+    }
+}
+'@
+
+# DirectInput key codes for -Keys
+$dik = @{ esc = 0x01; enter = 0x1C; space = 0x39; up = 0xC8; down = 0xD0; left = 0xCB; right = 0xCD; tab = 0x0F;
+          bksp = 0x0E; f1 = 0x3B; f2 = 0x3C; ctrl = 0x1D; alt = 0x38; shift = 0x2A }
+$i = 2; foreach ($c in '1234567890'.ToCharArray()) { $dik["$c"] = $i++ }
+$rows = @{ 0x10 = 'qwertyuiop'; 0x1E = 'asdfghjkl'; 0x2C = 'zxcvbnm' }
+foreach ($k in $rows.Keys) { $i = $k; foreach ($c in $rows[$k].ToCharArray()) { $dik["$c"] = $i++ } }
+
+function Get-TestPids {
+    @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($GameDir, [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object Id)
+}
+function Get-GamePid {
+    if ($Id) { return $Id }
+    $p = @(Get-Process gta2 -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($GameDir, [StringComparison]::OrdinalIgnoreCase) })
+    if ($p.Count -ne 1) { throw "$($p.Count) game processes running: pass -Id" }
+    $p[0].Id
+}
+$pids = [int[]]@(Get-TestPids)
+switch ($Action) {
+    'start' {
+        $env:GTA2_TEST = '1'          # dplayx.dll test mode
+        $file = if ($Exe -eq 'game') { 'gta2.exe' } else { 'gta2 manager.exe' }
+        $p = [TestDesk]::Start($Desk, (Join-Path $GameDir $file), $Args, $GameDir)
+        "started $file pid $p"
+    }
+    'list' { [TestDesk]::List($Desk, $pids) }
+    'dump' { [TestDesk]::Dump($Desk, $pids, $Title) }
+    'wshot' { [TestDesk]::WShot($Desk, $pids, $Title, [IO.Path]::GetFullPath($Out)); "saved $Out" }
+    'shot' {
+        $gp = Get-GamePid
+        $out = [IO.Path]::GetFullPath($Out)
+        $bmp = [IO.Path]::ChangeExtension($out, '.bmp')
+        Remove-Item $bmp -ErrorAction SilentlyContinue
+        $req = Join-Path $GameDir "gta2-test-$gp.shot"
+        Set-Content $req $bmp -Encoding ASCII
+        for ($i = 0; $i -lt 50 -and (Test-Path $req); $i++) { Start-Sleep -Milliseconds 100 }
+        if (Test-Path $req) { Remove-Item $req; throw 'no frame drawn within 5 s' }
+        Add-Type -AssemblyName System.Drawing
+        $img = [Drawing.Image]::FromFile($bmp); $img.Save($out, [Drawing.Imaging.ImageFormat]::Png); $img.Dispose()
+        Remove-Item $bmp
+        "saved $Out"
+    }
+    'keys' {
+        $gp = Get-GamePid
+        $lines = foreach ($k in ($Keys -split '\s+' | Where-Object { $_ })) {
+            $name = $k.ToLower(); $hold = $Hold
+            if ($name -match '^(.+)\*(\d+)$') { $name = $Matches[1]; $hold = [int]$Matches[2] }   # key*ms holds longer
+            if (-not $dik.ContainsKey($name)) { throw "unknown key '$name'" }
+            '{0:X2} {1} {2}' -f $dik[$name], $hold, $Pause
+        }
+        Set-Content (Join-Path $GameDir "gta2-test-$gp.keys") $lines -Encoding ASCII
+        "sent $(@($lines).Count) keys to pid $gp"
+    }
+    'click' { [TestDesk]::Click($Desk, $pids, $Title, $X, $Y, [bool]$Right) }
+    'cmd' { [TestDesk]::Cmd($Desk, $pids, $Title, $Id) }
+    'text' { [TestDesk]::SetText($Desk, $pids, $Title, $Id, $Text) }
+    'tab' { [TestDesk]::Tab($Desk, $pids, $Title, $Id) }
+    'stop' {
+        foreach ($p in $pids) { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue }
+        Remove-Item (Join-Path $GameDir 'gta2-test-*') -ErrorAction SilentlyContinue
+        "stopped $($pids.Count) process(es)"
+    }
+}
