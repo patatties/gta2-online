@@ -66,6 +66,20 @@ FRAGS, TIME LIMIT, COPS, GAME SPEED; JOINER LOBBY), USING IDIRECTPLAY3 (UNICODE)
 - [ ] Test: two PCs on a real LAN (Windows will ask once to allow gta2.exe through the firewall), then Steam with two accounts
 - [ ] Full network game (frag/tag/score) without desync
 
+## Single exe (2026-12-04)
+
+- [x] `dist\GTA2.exe` (~385 MB): launcher (mod/launcher) + archive of the whole folder (mod/tools/pack.ps1,
+      format mod/dplay/pak.h). Writes only the programs to `%TEMP%\GTA2-run` (fixed path so Windows Firewall
+      remembers gta2.exe; a second instance at the same time uses `GTA2-run-<pid>`), starts GTA2 Manager (or
+      gta2.exe when arguments are given), waits for every game process (job object) and removes the folder
+- [x] dplayx.dll (mod/dplay/vfs.c) hooks the file functions of the game modules: data straight from the exe,
+      everything written goes to `Documents\My Games\GTA2` (player saves, gta2-settings.ini, log, test\*.log)
+- [x] Tested (test mode, own saves folder dist\test-saves): Manager, GTA2 from the Manager, main menu, level 1,
+      saves written, two instances at once, cleanup after exit. Existing saves/settings copied once by hand
+- [x] Icon: taken from gta2.exe at build time (not stored in the repo)
+- [ ] Network game from the single exe (same dplayx.dll; not run yet)
+- [ ] dgVoodooCpl is not in GTA2.exe (its changes would be lost with the temporary folder)
+
 ## To do – other
 
 - [ ] Fullscreen widescreen: user to try (1920x1080, 3440x1440); HUD/view OK?
@@ -76,7 +90,7 @@ FRAGS, TIME LIMIT, COPS, GAME SPEED; JOINER LOBBY), USING IDIRECTPLAY3 (UNICODE)
 - [x] Intro movie crashed (binkw32.dll+E7C8, user's fullscreen 1920x1080, 2026-12-04): Bink draws into the
       DirectDraw primary surface and centered the movie with the desktop size from GetSystemMetrics/
       GetDeviceCaps (3440x1440), past the end of the 1920x1080 surface. Bink now gets the primary surface's
-      size and depth (mod/dplay/bink.c). Window: movie plays, right colors. Fullscreen: user to confirm
+      size and depth (mod/dplay/bink.c). Window: movie plays, right colors. Fullscreen: works (user, 2026-12-04; frame kept inside the screen in BinkBufferLock)
 - [ ] Check fullscreen play with dgVoodoo on the user's screen (resolution, aspect, mouse)
 - [ ] Decide what `gta2 manager.exe` / `gta2.exe` start defaults should be in a fresh folder
       (fullscreen, resolution, language)

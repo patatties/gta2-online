@@ -433,11 +433,13 @@ void testmode_init(void)
     real_FindWindowExA = hooks_original("user32.dll", "FindWindowExA");
     real_GetProcAddress = hooks_original("kernel32.dll", "GetProcAddress");
     InitializeCriticalSection(&g_lock);
-    snprintf(g_shot_req, sizeof g_shot_req, "%s\\gta2-test-%lu.shot", g_game_dir, GetCurrentProcessId());
-    snprintf(g_keys_req, sizeof g_keys_req, "%s\\gta2-test-%lu.keys", g_game_dir, GetCurrentProcessId());
+    char dir[MAX_PATH];   /* requests and marker: GTA2_TEST_DIR (set by the test helper), else the game folder */
+    if (!GetEnvironmentVariableA("GTA2_TEST_DIR", dir, sizeof dir)) lstrcpynA(dir, g_game_dir, sizeof dir);
+    snprintf(g_shot_req, sizeof g_shot_req, "%s\\gta2-test-%lu.shot", dir, GetCurrentProcessId());
+    snprintf(g_keys_req, sizeof g_keys_req, "%s\\gta2-test-%lu.keys", dir, GetCurrentProcessId());
     {   /* marker: the test helper only touches processes that have one, never the user's own game */
         char run[MAX_PATH];
-        snprintf(run, sizeof run, "%s\\gta2-test-%lu.run", g_game_dir, GetCurrentProcessId());
+        snprintf(run, sizeof run, "%s\\gta2-test-%lu.run", dir, GetCurrentProcessId());
         CloseHandle(CreateFileA(run, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL));
     }
     int vol = 10;

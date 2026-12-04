@@ -2,7 +2,8 @@
 # keyboard (or with -Hidden on an invisible desktop). Started with GTA2_TEST=1, dplayx.dll runs
 # in test mode: 10% volume, screenshots from inside the game, scripted keyboard (DirectInput).
 #
-#   gta2.ps1 start  [-Exe game|manager] [-GameArgs '...'] [-GameDir dir] [-Hidden]   prints the pid;
+#   gta2.ps1 start  [-Exe game|manager|single] [-GameArgs '...'] [-GameDir dir] [-Hidden]   prints the pid;
+#                   single: dist\GTA2.exe (one-file build; GTA2 Manager unless -GameArgs), saves in dist\test-saves
 #                   visible window top left that never takes focus, mouse or keyboard (-Hidden: invisible desktop)
 #   gta2.ps1 list                                   windows of the test processes
 #   gta2.ps1 shot   -Out file.png [-Id pid]         game: frame from inside the game (DirectDraw)
@@ -17,7 +18,7 @@
 #   gta2.ps1 stop
 param(
     [Parameter(Position = 0, Mandatory)][ValidateSet('start', 'list', 'shot', 'wshot', 'keys', 'click', 'cmd', 'text', 'tab', 'select', 'dump', 'stop')][string]$Action,
-    [ValidateSet('game', 'manager')][string]$Exe = 'game',
+    [ValidateSet('game', 'manager', 'single')][string]$Exe = 'game',
     [string]$GameArgs = '',
     [string]$GameDir,
     [string]$Out,
@@ -221,7 +222,7 @@ foreach ($k in $rows.Keys) { $i = $k; foreach ($c in $rows[$k].ToCharArray()) { 
 function Get-TestPids {
     # only processes in test mode (dplayx.dll writes gta2-test-<pid>.run): the user's own GTA2 is never touched
     @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
-        $_.Path -and $_.Path.StartsWith($GameDir, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path (Join-Path $GameDir "gta2-test-$($_.Id).run"))
+        $_.Path -and ($_.Path.StartsWith($GameDir, [StringComparison]::OrdinalIgnoreCase) -or $_.Path -match '\\GTA2-run(-\d+)?\\') -and (Test-Path (Join-Path $GameDir "gta2-test-$($_.Id).run"))
     } | ForEach-Object Id)
 }
 function Get-GamePid {
@@ -240,9 +241,15 @@ if ($Action -ne 'start' -and $pids.Count) {
 switch ($Action) {
     'start' {
         $env:GTA2_TEST = '1'          # dplayx.dll test mode
+        $env:GTA2_TEST_DIR = $GameDir # marker and requests (the single exe runs its programs from a temporary folder)
         if (-not $Hidden) { $env:GTA2_TEST_POS = $Pos }   # visible: never activated, at -Pos (default top left)
         $Desk = if ($Hidden) { 'gta2-test' } else { 'Default' }
         $file = if ($Exe -eq 'game') { 'gta2.exe' } else { 'gta2 manager.exe' }
+        if ($Exe -eq 'single') {      # dist\GTA2.exe, with its own saves folder (never the user's Documents\My Games\GTA2)
+            $file = '..\GTA2.exe'
+            $env:GTA2_SAVES = Join-Path (Split-Path $GameDir) 'test-saves'
+            $before = @(Get-TestPids)
+        }
         if ($Hidden) { $p = [TestDesk]::Start($Desk, (Join-Path $GameDir $file), $GameArgs, $GameDir) }
         else {
             # Started through WMI, so the process does not inherit foreground rights from VS Code (a process
@@ -253,6 +260,14 @@ switch ($Action) {
             $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = $GameDir; ProcessStartupInformation = $si }
             if ($r.ReturnValue -ne 0) { throw "Win32_Process.Create failed: $($r.ReturnValue)" }
             $p = [int]$r.ProcessId
+        }
+        if ($Exe -eq 'single') {      # the launcher starts the game program; that one is the test process
+            for ($i = 0; $i -lt 100; $i++) {
+                $new = @(Get-TestPids | Where-Object { $before -notcontains $_ })
+                if ($new.Count) { $p = $new[0]; break }
+                Start-Sleep -Milliseconds 100
+            }
+            if (-not $new.Count) { throw 'GTA2.exe started no game program within 10 s' }
         }
         "started $file pid $p"
         if (-not $Hidden) {

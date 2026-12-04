@@ -1,4 +1,4 @@
-# Builds the portable GTA2 folder (dist\GTA2) from Rockstar's GTA2INSTALLER.exe, without running
+﻿# Builds the portable GTA2 folder (dist\GTA2) from Rockstar's GTA2INSTALLER.exe, without running
 # the installer: no registry keys, no files outside the folder.
 #   1. game files: extracted from the installer (only the first time, or with -Fresh)
 #   2. dplayx.dll (mod\dplay): portable settings + DirectPlay replacement with LAN and Steam
@@ -51,7 +51,7 @@ if (-not $cc) { throw 'llvm-mingw not found: unpack an llvm-mingw ucrt-x86_64 re
 $src = Get-ChildItem (Join-Path $mod 'dplay\*.c') | ForEach-Object FullName
 $dll = Join-Path $build 'dplayx.dll'
 $ErrorActionPreference = 'Continue'   # compiler warnings go to stderr
-& $cc -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -shared -s -static "-DGTA2_VERSION_RAW=$version" "-Wl,-Map=$(Join-Path $build dplayx.map)" -o $dll @src (Join-Path $mod 'dplay\dplayx.def') -lws2_32 -lole32 -luuid -lgdi32 2>&1 | ForEach-Object { "$_" }
+& $cc -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -shared -s -static "-DGTA2_VERSION_RAW=$version" "-Wl,-Map=$(Join-Path $build dplayx.map)" -o $dll @src (Join-Path $mod 'dplay\dplayx.def') -lws2_32 -lole32 -luuid -lgdi32 -lshlwapi 2>&1 | ForEach-Object { "$_" }
 $ok = $LASTEXITCODE -eq 0
 $ErrorActionPreference = 'Stop'
 if (-not $ok) { throw 'dplayx.dll build failed' }
@@ -104,3 +104,64 @@ if (-not (Test-Path $attr3)) { Copy-Item (Join-Path $GameDir 'data\attract\attr1
 
 # ---- 5. Steam: Valve's 32-bit steam_api.dll (redistributable), used when Steam is running
 Install-Built (Join-Path $mod 'steam\steam_api.dll') (Join-Path $GameDir 'steam_api.dll')
+
+# ---- 6. GTA2.exe: the whole game in one file (mod/launcher + archive, mod/tools/pack.ps1). Starts GTA2
+# Manager from a temporary folder; data is read straight from the exe (mod/dplay/vfs.c); saves, settings
+# and log in Documents\My Games\GTA2. Contains Rockstar's files: dist\ only, never in git.
+$launcherDir = Join-Path $mod 'launcher'
+$lbuild = Join-Path $build 'launcher'
+New-Item -ItemType Directory -Force $lbuild | Out-Null
+# icon: the one of gta2.exe (taken from its resources, not stored in the repo)
+$ico = Join-Path $lbuild 'gta2.ico'
+if (-not (Test-Path $ico)) {
+    Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Runtime.InteropServices;
+public static class IconOut {
+    [DllImport("kernel32", CharSet=CharSet.Unicode)] static extern IntPtr LoadLibraryExW(string f, IntPtr h, uint fl);
+    [DllImport("kernel32")] static extern IntPtr FindResourceW(IntPtr m, IntPtr name, IntPtr type);
+    [DllImport("kernel32")] static extern IntPtr LoadResource(IntPtr m, IntPtr r);
+    [DllImport("kernel32")] static extern IntPtr LockResource(IntPtr r);
+    [DllImport("kernel32")] static extern int SizeofResource(IntPtr m, IntPtr r);
+    delegate bool EnumName(IntPtr m, IntPtr type, IntPtr name, IntPtr l);
+    [DllImport("kernel32")] static extern bool EnumResourceNamesW(IntPtr m, IntPtr type, EnumName cb, IntPtr l);
+    static byte[] Res(IntPtr m, IntPtr name, int type) {
+        IntPtr r = FindResourceW(m, name, (IntPtr)type); int n = SizeofResource(m, r);
+        byte[] b = new byte[n]; Marshal.Copy(LockResource(LoadResource(m, r)), b, 0, n); return b;
+    }
+    public static void Save(string exe, string ico) {
+        IntPtr m = LoadLibraryExW(exe, IntPtr.Zero, 2);
+        IntPtr first = IntPtr.Zero;
+        EnumResourceNamesW(m, (IntPtr)14, (a, t, n, l) => { first = n; return false; }, IntPtr.Zero);
+        byte[] g = Res(m, first, 14);                    // GRPICONDIR: 6 bytes + 14 per image
+        int count = BitConverter.ToUInt16(g, 4);
+        var imgs = new byte[count][];
+        for (int i = 0; i < count; i++) imgs[i] = Res(m, (IntPtr)BitConverter.ToUInt16(g, 6 + i * 14 + 12), 3);
+        using (var w = new BinaryWriter(File.Create(ico))) {
+            w.Write(g, 0, 6);
+            int off = 6 + 16 * count;
+            for (int i = 0; i < count; i++) { w.Write(g, 6 + i * 14, 12); w.Write(off); off += imgs[i].Length; }
+            foreach (var b in imgs) w.Write(b);
+        }
+    }
+}
+'@
+    [IconOut]::Save((Join-Path $GameDir 'gta2.exe'), $ico)
+}
+Set-Content (Join-Path $lbuild 'launcher.rc') '1 ICON "gta2.ico"' -Encoding ASCII
+$windres = Join-Path (Split-Path $cc) 'i686-w64-mingw32-windres.exe'
+$res = Join-Path $lbuild 'launcher-res.o'
+$launcherExe = Join-Path $lbuild 'GTA2-launcher.exe'
+$ErrorActionPreference = 'Continue'
+Push-Location $lbuild
+& $windres launcher.rc -o $res 2>&1 | ForEach-Object { "$_" }
+$ok = $LASTEXITCODE -eq 0
+Pop-Location
+if ($ok) { & $cc -O2 -Wall -mwindows -s -static -o $launcherExe (Join-Path $launcherDir 'launcher.c') $res -lshell32 2>&1 | ForEach-Object { "$_" }; $ok = $LASTEXITCODE -eq 0 }
+$ErrorActionPreference = 'Stop'
+if (-not $ok) { throw 'launcher build failed' }
+# everything of the folder except what the player or a test run made there, and dgVoodooCpl (its changes
+# would be lost with the temporary folder)
+$skip = '^(gta2-online\.log|gta2-settings\.ini|gta2-test-.*|dgVoodooCpl\.exe|player[\\/].*)$'
+$files = Get-ChildItem $GameDir -Recurse -File | ForEach-Object { $_.FullName.Substring($GameDir.Length + 1) } | Where-Object { $_ -notmatch $skip }
+$extract = $files | Where-Object { $_ -notmatch '[\\/]' -and $_ -notmatch '\.(txt|ico)$' }   # programs + configs; data stays in the exe
+& (Join-Path $mod 'tools\pack.ps1') -Launcher $launcherExe -GameDir $GameDir -Out (Join-Path $repo 'dist\GTA2.exe') -Files $files -Extract $extract

@@ -7,7 +7,7 @@
 #include <psapi.h>
 #include <string.h>
 
-#define MAX_HOOKS 64
+#define MAX_HOOKS 128
 static HookDef g_hooks[MAX_HOOKS];
 static int g_count;
 static CRITICAL_SECTION g_lock;

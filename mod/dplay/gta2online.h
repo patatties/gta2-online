@@ -35,6 +35,10 @@ void patches_apply(void);
 
 void bink_init(void);
 
+/* vfs.c: single-exe build (GTA2.exe): game data read from the exe, writes go to the saves folder */
+void vfs_init(void);
+const char *vfs_saves_dir(void);   /* NULL in the folder build */
+
 /* managerui.c */
 void managerui_init(void);
 

@@ -1,6 +1,7 @@
 /* gta2-online dplayx.dll: loaded by gta2.exe and GTA2 Manager instead of Windows' DirectPlay.
  *
- * - portable registry (portreg.c): settings in gta2-settings.ini in the game folder
+ * - portable registry (portreg.c): settings in gta2-settings.ini in the game folder (single exe: in
+ *   Documents\My Games\GTA2, see vfs.c)
  * - DirectPlay 4 replacement with LAN and Steam transports (dplay.c)
  */
 #include "gta2online.h"
@@ -113,7 +114,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         GetModuleFileNameA(inst, g_game_dir, sizeof g_game_dir);
         char *slash = strrchr(g_game_dir, '\\');
         if (slash) *slash = 0;
-        snprintf(g_log, sizeof g_log, "%s\\gta2-online.log", g_game_dir);
+        const char *saves = vfs_saves_dir();      /* single exe: log and settings in Documents\My Games\GTA2 */
+        snprintf(g_log, sizeof g_log, "%s\\gta2-online.log", saves ? saves : g_game_dir);
         char exe[MAX_PATH];
         GetModuleFileNameA(NULL, exe, sizeof exe);
         const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
@@ -124,7 +126,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
 
         AddVectoredExceptionHandler(1, fault_logger);
         ses_init();
-        portreg_init(g_game_dir);
+        vfs_init();
+        portreg_init(saves ? saves : g_game_dir);
         real_CoCreateInstance = hooks_original("ole32.dll", "CoCreateInstance");
         static const HookDef com[] = { { "ole32.dll", "CoCreateInstance", (void *)h_CoCreateInstance } };
         hooks_register(com, 1);

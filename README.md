@@ -18,6 +18,12 @@ powershell -ExecutionPolicy Bypass -File mod\build.ps1
 The result is `dist\GTA2`. Start `gta2.exe` to play, or `gta2 manager.exe` for settings and network games.
 `dgVoodooCpl.exe` in the folder changes the graphics wrapper settings.
 
+The build also makes **`dist\GTA2.exe`**: the whole game in one file (~385 MB). Copy it anywhere and
+start it: it opens GTA2 Manager (with arguments, e.g. `GTA2.exe -N`, it starts the game itself). Saves,
+settings and the log go to `Documents\My Games\GTA2`; nothing else is written except a temporary folder
+with the programs (`%TEMP%\GTA2-run`), removed when the game exits. It contains Rockstar's files, so it is
+for your own use and is never part of this repository.
+
 Needs llvm-mingw (portable C compiler) in `mod\tools\llvm-mingw`. dgVoodoo2 is downloaded from its
 official GitHub release on the first build.
 
@@ -26,7 +32,8 @@ official GitHub release on the first build.
 | Path | What |
 |------|------|
 | `mod/dplay` | our `dplayx.dll`: portable settings, DirectPlay replacement (LAN/Steam), test mode |
-| `mod/tools` | installer and InstallShield cabinet extractors |
+| `mod/launcher` | `GTA2.exe` launcher (single-file build); the game reads its data from the exe through `mod/dplay/vfs.c` |
+| `mod/tools` | installer and InstallShield cabinet extractors, `pack.ps1` (builds `GTA2.exe`) |
 | `mod/test/gta2.ps1` | test helper: visible test windows that never take focus, mouse or keyboard; in-game screenshots, scripted keys (only touches its own test processes) |
 | `goal.md`, `to-do.md` | goals and work list |
 
