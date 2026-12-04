@@ -1,7 +1,7 @@
 # gta2-online
 
-GTA2 (Rockstar's 2004 freeware release) as a portable folder for Windows 10/11, with multiplayer over
-LAN and Steam (work in progress, see `to-do.md`).
+GTA2 as a portable folder for Windows 10/11, with multiplayer over LAN and Steam (work in progress,
+see `to-do.md`). Rockstar offered a free download of the game, but [explicitly said it was **not freeware** and prohibited third-party mirrors without written permission](https://web.archive.org/web/20120119105457/www.rockstargames.com/classics/?id=3). You need your own legitimately obtained copy of the installer.
 
 - No installer run, no registry keys, no Windows DirectPlay feature: everything stays in one folder you
   can copy to another PC.

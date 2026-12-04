@@ -1,6 +1,6 @@
 # Instructions for Claude (GTA2 Online)
 
-GTA2 (Rockstar's freeware release) as a portable game for Windows 10/11, with multiplayer over LAN and Steam.
+GTA2 as a portable game for Windows 10/11, with multiplayer over LAN and Steam. Rockstar's previously free download was **not freeware**; its official terms prohibited third-party mirrors without written permission. Never describe a full build containing Rockstar assets as freely redistributable.
 The user talks to you in Dutch. Answer in Dutch. Code, comments, commits and docs are in English.
 
 **This repo is PUBLIC.** Never commit Rockstar's game files, the installer, a full build, or personal data
