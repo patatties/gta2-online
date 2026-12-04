@@ -66,6 +66,35 @@ static int WINAPI h_SetDDPrimary(void *surf)
     return real_SetDDPrimary(surf);
 }
 
+/* BINKBUFFER (Bink 1.x), the fields used here */
+enum { BB_WIDTH = 0, BB_HEIGHT = 1, BB_BUFFER = 5, BB_PITCH = 6, BB_SCREENW = 9, BB_SCREENH = 10, BB_DESTX = 20, BB_DESTY = 21 };
+
+/* gta2.exe locks the Bink buffer and copies each frame to buf->Buffer. Bink points that into the primary
+ * surface at (destx, desty); if that does not fit on the screen, the movie goes to the screen's center. */
+static int (WINAPI *real_BufferLock)(DWORD *);
+static int WINAPI h_BufferLock(DWORD *b)
+{
+    int r = real_BufferLock(b);
+    int w, h, bits;
+    if (r && b && b[BB_BUFFER] && primary_mode(&w, &h, &bits) && bits >= 8) {
+        int bpp = bits / 8;
+        int dx = (int)b[BB_DESTX], dy = (int)b[BB_DESTY], bw = (int)b[BB_WIDTH], bh = (int)b[BB_HEIGHT];
+        long pitch = (long)b[BB_PITCH];
+        static int logged;
+        if (!logged++)
+            gl_log("bink: frame at %d,%d (%dx%d) on a %dx%d screen, pitch %ld, screen size Bink uses %lux%lu",
+                   dx, dy, bw, bh, w, h, pitch, b[BB_SCREENW], b[BB_SCREENH]);
+        if (dx < 0 || dy < 0 || dx + bw > w || dy + bh > h) {
+            BYTE *base = (BYTE *)b[BB_BUFFER] - (long)dy * pitch - (long)dx * bpp;
+            int nx = w > bw ? (w - bw) / 2 : 0, ny = h > bh ? (h - bh) / 2 : 0;
+            b[BB_BUFFER] = (DWORD)(base + (long)ny * pitch + (long)nx * bpp);
+            b[BB_DESTX] = (DWORD)nx; b[BB_DESTY] = (DWORD)ny;
+            if (logged == 1) gl_log("bink: frame moved to %d,%d to stay on the screen", nx, ny);
+        }
+    }
+    return r;
+}
+
 void bink_init(void)
 {
     char exe[MAX_PATH];
@@ -77,10 +106,12 @@ void bink_init(void)
     wsprintfA(path, "%s\\binkw32.dll", g_game_dir);
     g_bink = LoadLibraryA(path);                /* already loaded: gta2.exe imports it */
     real_SetDDPrimary = g_bink ? (void *)GetProcAddress(g_bink, "_BinkBufferSetDDPrimary@4") : NULL;
+    real_BufferLock = g_bink ? (void *)GetProcAddress(g_bink, "_BinkBufferLock@4") : NULL;
     static const HookDef hooks[] = {
         { "gdi32.dll", "GetDeviceCaps", (void *)h_GetDeviceCaps, 0 },
         { "user32.dll", "GetSystemMetrics", (void *)h_GetSystemMetrics, 0 },
         { "binkw32.dll", "_BinkBufferSetDDPrimary@4", (void *)h_SetDDPrimary, 0 },
+        { "binkw32.dll", "_BinkBufferLock@4", (void *)h_BufferLock, 0 },
     };
-    hooks_register(hooks, real_SetDDPrimary ? 3 : 2);
+    hooks_register(hooks, real_SetDDPrimary && real_BufferLock ? 4 : 2);
 }
