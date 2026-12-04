@@ -130,7 +130,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         hooks_register(com, 1);
         testmode_init();
         patches_apply();
-        compat_init();
+        bink_init();
         managerui_init();
         hooks_apply_all();
     } else if (reason == DLL_PROCESS_DETACH) {

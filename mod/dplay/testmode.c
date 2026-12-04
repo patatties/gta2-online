@@ -435,6 +435,11 @@ void testmode_init(void)
     InitializeCriticalSection(&g_lock);
     snprintf(g_shot_req, sizeof g_shot_req, "%s\\gta2-test-%lu.shot", g_game_dir, GetCurrentProcessId());
     snprintf(g_keys_req, sizeof g_keys_req, "%s\\gta2-test-%lu.keys", g_game_dir, GetCurrentProcessId());
+    {   /* marker: the test helper only touches processes that have one, never the user's own game */
+        char run[MAX_PATH];
+        snprintf(run, sizeof run, "%s\\gta2-test-%lu.run", g_game_dir, GetCurrentProcessId());
+        CloseHandle(CreateFileA(run, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL));
+    }
     int vol = 10;
     if (GetEnvironmentVariableA("GTA2_TEST_VOLUME", v, sizeof v)) vol = atoi(v);
     gl_log("test mode: volume %d%%, requests %s / .keys", vol, g_shot_req);
@@ -443,7 +448,8 @@ void testmode_init(void)
     /* windowed; settings go to gta2-test-settings.ini (portreg.c) */
 
     portreg_override_dword("Screen", "start_mode", 0);
-    portreg_override_dword("Screen", "do_play_movie", 0);   /* the intro movie crashes in a window (binkw32), see to-do.md */
+    if (!GetEnvironmentVariableA("GTA2_TEST_MOVIE", v, sizeof v))   /* GTA2_TEST_MOVIE=1: with the intro movie */
+        portreg_override_dword("Screen", "do_play_movie", 0);   /* the intro movie crashed (binkw32), see to-do.md */
 
     static const HookDef hooks[] = {
         { "ddraw.dll", "DirectDrawCreate", (void *)h_DirectDrawCreate, 0 },

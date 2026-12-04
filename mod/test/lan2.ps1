@@ -10,7 +10,7 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 function T { & $t @args }
 function New-Pid($exe) {   # newest process of the game folder with this exe name, started after $since
     for ($i = 0; $i -lt 50; $i++) {
-        $p = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$game\$exe" -and $_.StartTime -gt $since } | Sort-Object StartTime | Select-Object -Last 1
+        $p = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$game\$exe" -and $_.StartTime -gt $since -and (Test-Path (Join-Path $game "gta2-test-$($_.Id).run")) } | Sort-Object StartTime | Select-Object -Last 1
         if ($p) { return $p.Id }
         Start-Sleep -Milliseconds 200
     }

@@ -219,11 +219,14 @@ $rows = @{ 0x10 = 'qwertyuiop'; 0x1E = 'asdfghjkl'; 0x2C = 'zxcvbnm' }
 foreach ($k in $rows.Keys) { $i = $k; foreach ($c in $rows[$k].ToCharArray()) { $dik["$c"] = $i++ } }
 
 function Get-TestPids {
-    @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($GameDir, [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object Id)
+    # only processes in test mode (dplayx.dll writes gta2-test-<pid>.run): the user's own GTA2 is never touched
+    @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.Path -and $_.Path.StartsWith($GameDir, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path (Join-Path $GameDir "gta2-test-$($_.Id).run"))
+    } | ForEach-Object Id)
 }
 function Get-GamePid {
     if ($Id) { return $Id }
-    $p = @(Get-Process gta2 -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($GameDir, [StringComparison]::OrdinalIgnoreCase) })
+    $p = @(Get-Process gta2 -ErrorAction SilentlyContinue | Where-Object { $pids -contains $_.Id })
     if ($p.Count -ne 1) { throw "$($p.Count) game processes running: pass -Id" }
     $p[0].Id
 }
@@ -292,7 +295,8 @@ switch ($Action) {
     'select' { [TestDesk]::Select($Desk, $pids, $Title, $Id, $X) }
     'stop' {
         foreach ($p in $pids) { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue }
-        Remove-Item (Join-Path $GameDir 'gta2-test-*.shot'), (Join-Path $GameDir 'gta2-test-*.keys') -ErrorAction SilentlyContinue   # gta2-test-settings.ini stays
+        Start-Sleep -Milliseconds 300
+        Remove-Item (Join-Path $GameDir 'gta2-test-*.shot'), (Join-Path $GameDir 'gta2-test-*.keys'), (Join-Path $GameDir 'gta2-test-*.run') -ErrorAction SilentlyContinue   # gta2-test-settings.ini stays
         "stopped $($pids.Count) process(es)"
     }
 }

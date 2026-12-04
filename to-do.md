@@ -73,8 +73,10 @@ FRAGS, TIME LIMIT, COPS, GAME SPEED; JOINER LOBBY), USING IDIRECTPLAY3 (UNICODE)
       window size, Dmavideo fails for anything but 640x480 and the game falls back to 640x480 (and to
       fullscreen when that fails too: that is how start_mode once flipped to 1). Find out why (Dmavideo
       Vid_SetMode windowed path) or check on the real desktop
-- [ ] Intro movie crashes in windowed mode (binkw32.dll+E7C8, write past a buffer); tests skip the movie.
-      Check fullscreen, then fix windowed
+- [x] Intro movie crashed (binkw32.dll+E7C8, user's fullscreen 1920x1080, 2026-12-04): Bink draws into the
+      DirectDraw primary surface and centered the movie with the desktop size from GetSystemMetrics/
+      GetDeviceCaps (3440x1440), past the end of the 1920x1080 surface. Bink now gets the primary surface's
+      size and depth (mod/dplay/bink.c). Window: movie plays, right colors. Fullscreen: user to confirm
 - [ ] Check fullscreen play with dgVoodoo on the user's screen (resolution, aspect, mouse)
 - [ ] Decide what `gta2 manager.exe` / `gta2.exe` start defaults should be in a fresh folder
       (fullscreen, resolution, language)

@@ -48,23 +48,3 @@ void patches_apply(void)
     }
 }
 
-/* ---------------------------------------------------------------- compatibility hooks */
-
-/* GTA2 allows window mode only on a 16-bit desktop (GetDeviceCaps(BITSPIXEL) == 16, see readme.txt);
- * every modern desktop is 32-bit, so windowed games fell back to fullscreen. dgVoodoo draws the
- * game's 16-bit image in a 32-bit window without problems. */
-static int WINAPI h_GetDeviceCaps(HDC dc, int index)
-{
-    int r = GetDeviceCaps(dc, index);
-    return index == BITSPIXEL && r > 16 ? 16 : r;
-}
-
-void compat_init(void)
-{
-    char exe[MAX_PATH];
-    GetModuleFileNameA(NULL, exe, sizeof exe);
-    const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
-    if (_stricmp(base, "gta2.exe")) return;
-    static const HookDef hooks[] = { { "gdi32.dll", "GetDeviceCaps", (void *)h_GetDeviceCaps, 0 } };
-    hooks_register(hooks, 1);
-}

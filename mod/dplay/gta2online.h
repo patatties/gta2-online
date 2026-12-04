@@ -32,7 +32,8 @@ void portreg_set_volatile(void);
 
 /* patches.c */
 void patches_apply(void);
-void compat_init(void);
+
+void bink_init(void);
 
 /* managerui.c */
 void managerui_init(void);
