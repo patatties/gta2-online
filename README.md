@@ -27,7 +27,7 @@ official GitHub release on the first build.
 |------|------|
 | `mod/dplay` | our `dplayx.dll`: portable settings, DirectPlay replacement (LAN/Steam), test mode |
 | `mod/tools` | installer and InstallShield cabinet extractors |
-| `mod/test/gta2.ps1` | test helper: runs the game on an invisible desktop, screenshots, scripted keys |
+| `mod/test/gta2.ps1` | test helper: visible test windows that never take focus, mouse or keyboard; in-game screenshots, scripted keys (only touches its own test processes) |
 | `goal.md`, `to-do.md` | goals and work list |
 
 Rockstar's game files are never part of this repository. Valve's `mod/steam/steam_api.dll` is included for Steam transport, but is not part of our MIT-licensed code.
