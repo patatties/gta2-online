@@ -128,6 +128,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         ses_init();
         vfs_init();
         portreg_init(saves ? saves : g_game_dir);
+        unlock_levels(saves ? saves : g_game_dir);
         real_CoCreateInstance = hooks_original("ole32.dll", "CoCreateInstance");
         static const HookDef com[] = { { "ole32.dll", "CoCreateInstance", (void *)h_CoCreateInstance } };
         hooks_register(com, 1);

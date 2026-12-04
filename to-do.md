@@ -1,4 +1,4 @@
-# GTA2 – to-do
+﻿# GTA2 â€“ to-do
 
 Goal: see `goal.md`. Portable folder on Windows 11, multiplayer over **LAN** and **Steam** in the game's
 own screens. Rules: only files inside the game folder, no registry, Rockstar files never in git.
@@ -80,7 +80,7 @@ FRAGS, TIME LIMIT, COPS, GAME SPEED; JOINER LOBBY), USING IDIRECTPLAY3 (UNICODE)
 - [ ] Network game from the single exe (same dplayx.dll; not run yet)
 - [ ] dgVoodooCpl is not in GTA2.exe (its changes would be lost with the temporary folder)
 
-## To do – other
+## To do â€“ other
 
 - [ ] Fullscreen widescreen: user to try (1920x1080, 3440x1440); HUD/view OK?
 - [ ] Windowed mode stays 640x480 whatever resolution is chosen: gta2.exe calls Vid_SetMode(-2) with the

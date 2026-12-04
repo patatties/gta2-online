@@ -39,6 +39,9 @@ void bink_init(void);
 void vfs_init(void);
 const char *vfs_saves_dir(void);   /* NULL in the folder build */
 
+/* unlock.c: every singleplayer level opened in the player slots (gta2.exe only) */
+void unlock_levels(const char *dir);
+
 /* managerui.c */
 void managerui_init(void);
 
