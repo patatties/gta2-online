@@ -1,0 +1,1082 @@
+/* DirectPlay session logic: sessions, players, groups, messages.
+ *
+ * Star topology: the host owns the session; every machine keeps a full copy of the players and
+ * groups. A client sends everything to the host, the host applies it and passes it on to the other
+ * clients. DPIDs are (machine << 16) | counter, machine 1 is the host, so every machine makes its
+ * own IDs. The transport (net.c, later Steam) only moves frames between machines.
+ */
+#include "gta2online.h"
+#include <winsock2.h>
+#include <stdio.h>
+#include <string.h>
+#include <objbase.h>
+#include <dplay.h>
+
+#define MAGIC 0x31443247u   /* "G2D1" */
+enum { M_QUERY = 1, M_INFO, M_JOIN, M_JOIN_OK, M_JOIN_FAIL, M_ADD, M_DEL, M_DATA, M_NAME, M_SESS, M_GADD, M_GDEL,
+       M_APP, M_CHAT, M_BYE };
+
+/* ---------------------------------------------------------------- state */
+
+#define MAX_ENT 256
+#define MAX_MEMBERS 64
+typedef struct {
+    DPID id;
+    BOOL group, local;
+    DWORD flags;
+    WCHAR *shortn, *longn;
+    BYTE *data; DWORD size;          /* shared ("remote") data */
+    BYTE *ldata; DWORD lsize;        /* local data */
+    HANDLE event;
+    DPID parent;
+    DPID members[MAX_MEMBERS]; int nmem;
+} Ent;
+
+typedef struct QMsg {
+    DWORD sys;                        /* 0 = application message, else DPSYS_* */
+    DPID from, to;
+    BYTE *data; DWORD size;           /* app data, or entity data for sys messages */
+    Ent snap;                         /* entity snapshot (names, ids) for sys messages */
+    DPID a, b;                        /* group/player for add/delete, chat to */
+    WCHAR *text;                      /* chat text / session name */
+    DPSESSIONDESC2 desc;
+    DWORD cur;
+    struct QMsg *next;
+} QMsg;
+
+typedef struct {
+    DPSESSIONDESC2 desc;              /* string pointers unused, see name */
+    WCHAR name[64];
+    BOOL haspass;
+    DWORD ip; WORD port;              /* host address (LAN) */
+    DWORD seen;                       /* GetTickCount of the last answer */
+} Found;
+
+static struct {
+    CRITICAL_SECTION lock;
+    BOOL net;                         /* LAN transport started */
+    BOOL open, host;
+    WORD machine, next_machine;
+    DWORD counter;
+    DPSESSIONDESC2 desc;
+    WCHAR name[64], pass[64];
+    int host_peer;                    /* client: connection to the host */
+    WORD peer_machine[16];            /* host: machine of each connection, 0 = not joined */
+    Ent *ent[MAX_ENT]; int nent;
+    QMsg *qhead, *qtail; DWORD qcount;
+    Found found[32]; int nfound;
+    BOOL async; DWORD last_query; GUID query_app;
+    HANDLE join_event; HRESULT join_result;
+} S;
+
+static BOOL g_init;
+static void ensure_init(void)
+{
+    if (g_init) return;
+    g_init = TRUE;
+    InitializeCriticalSection(&S.lock);
+    S.join_event = CreateEventA(NULL, FALSE, FALSE, NULL);
+    S.host_peer = -1;
+}
+
+/* ---------------------------------------------------------------- strings */
+
+static WCHAR *wdup(const WCHAR *s) { if (!s) return NULL; size_t n = wcslen(s) + 1; WCHAR *d = malloc(n * 2); memcpy(d, s, n * 2); return d; }
+
+/* a string from the application: WCHAR for Unicode interfaces, char for ANSI */
+static WCHAR *app_str(const void *s, BOOL w)
+{
+    if (!s) return NULL;
+    if (w) return wdup(s);
+    int n = MultiByteToWideChar(CP_ACP, 0, s, -1, NULL, 0);
+    WCHAR *d = malloc(n * 2);
+    MultiByteToWideChar(CP_ACP, 0, s, -1, d, n);
+    return d;
+}
+
+/* bytes a string takes in the output (with terminator), W or A */
+static DWORD out_len(const WCHAR *s, BOOL w)
+{
+    if (!s) return 0;
+    return w ? (DWORD)(wcslen(s) + 1) * 2 : (DWORD)WideCharToMultiByte(CP_ACP, 0, s, -1, NULL, 0, NULL, NULL);
+}
+
+/* writes a string at *p (advancing it), returns its address */
+static void *out_str(const WCHAR *s, BOOL w, BYTE **p)
+{
+    if (!s) return NULL;
+    void *at = *p;
+    DWORD n = out_len(s, w);
+    if (w) memcpy(*p, s, n); else WideCharToMultiByte(CP_ACP, 0, s, -1, (char *)*p, (int)n, NULL, NULL);
+    *p += n;
+    return at;
+}
+
+/* ---------------------------------------------------------------- entities */
+
+static Ent *find_ent(DPID id)
+{
+    for (int i = 0; i < S.nent; i++) if (S.ent[i]->id == id) return S.ent[i];
+    return NULL;
+}
+
+static void free_ent(Ent *e)
+{
+    free(e->shortn); free(e->longn); free(e->data); free(e->ldata);
+    free(e);
+}
+
+static void remove_ent(DPID id)
+{
+    for (int i = 0; i < S.nent; i++)
+        if (S.ent[i]->id == id) { free_ent(S.ent[i]); S.ent[i] = S.ent[--S.nent]; break; }
+    for (int i = 0; i < S.nent; i++) {          /* and from every group */
+        Ent *g = S.ent[i];
+        for (int k = 0; k < g->nmem; k++) if (g->members[k] == id) { g->members[k] = g->members[--g->nmem]; k--; }
+    }
+}
+
+static DWORD player_count(void)
+{
+    DWORD n = 0;
+    for (int i = 0; i < S.nent; i++) if (!S.ent[i]->group) n++;
+    return n;
+}
+
+static BOOL in_group(Ent *g, DPID id)
+{
+    for (int k = 0; k < g->nmem; k++) if (g->members[k] == id) return TRUE;
+    return FALSE;
+}
+
+static void set_blob(BYTE **dst, DWORD *dsize, const void *src, DWORD size)
+{
+    free(*dst);
+    *dst = size ? malloc(size) : NULL;
+    if (size) memcpy(*dst, src, size);
+    *dsize = size;
+}
+
+/* ---------------------------------------------------------------- wire format */
+
+typedef struct { BYTE *p; DWORD n, cap; } WBuf;
+static void w_raw(WBuf *b, const void *d, DWORD n)
+{
+    if (b->n + n > b->cap) { b->cap = (b->n + n) * 2 + 256; b->p = realloc(b->p, b->cap); }
+    memcpy(b->p + b->n, d, n); b->n += n;
+}
+static void w_u8(WBuf *b, BYTE v) { w_raw(b, &v, 1); }
+static void w_u32(WBuf *b, DWORD v) { w_raw(b, &v, 4); }
+static void w_guid(WBuf *b, const GUID *g) { w_raw(b, g, sizeof *g); }
+static void w_wstr(WBuf *b, const WCHAR *s) { DWORD n = s ? (DWORD)wcslen(s) : 0; w_u32(b, n); w_raw(b, s, n * 2); }
+static void w_blob(WBuf *b, const void *d, DWORD n) { w_u32(b, n); w_raw(b, d, n); }
+static WBuf w_begin(BYTE type) { WBuf b = { 0 }; w_u32(&b, MAGIC); w_u8(&b, type); return b; }
+
+typedef struct { const BYTE *p; DWORD n, at; BOOL bad; } RBuf;
+static const BYTE *r_raw(RBuf *r, DWORD n) { if (r->at + n > r->n) { r->bad = TRUE; return NULL; } const BYTE *p = r->p + r->at; r->at += n; return p; }
+static BYTE r_u8(RBuf *r) { const BYTE *p = r_raw(r, 1); return p ? *p : 0; }
+static DWORD r_u32(RBuf *r) { const BYTE *p = r_raw(r, 4); return p ? *(const DWORD *)p : 0; }
+static void r_guid(RBuf *r, GUID *g) { const BYTE *p = r_raw(r, sizeof *g); if (p) memcpy(g, p, sizeof *g); else memset(g, 0, sizeof *g); }
+static WCHAR *r_wstr(RBuf *r)
+{
+    DWORD n = r_u32(r);
+    if (n > 4096) { r->bad = TRUE; return NULL; }
+    const BYTE *p = r_raw(r, n * 2);
+    if (!p) return NULL;
+    WCHAR *s = malloc((n + 1) * 2);
+    memcpy(s, p, n * 2); s[n] = 0;
+    return s;
+}
+static BYTE *r_blob(RBuf *r, DWORD *size)
+{
+    DWORD n = r_u32(r);
+    const BYTE *p = r_raw(r, n);
+    *size = p ? n : 0;
+    if (!p || !n) return NULL;
+    BYTE *d = malloc(n); memcpy(d, p, n);
+    return d;
+}
+
+static void w_desc(WBuf *b, const DPSESSIONDESC2 *d, const WCHAR *name, BOOL haspass)
+{
+    w_guid(b, &d->guidInstance); w_guid(b, &d->guidApplication);
+    w_u32(b, d->dwFlags); w_u32(b, d->dwMaxPlayers); w_u32(b, d->dwCurrentPlayers);
+    w_u32(b, d->dwUser1); w_u32(b, d->dwUser2); w_u32(b, d->dwUser3); w_u32(b, d->dwUser4);
+    w_wstr(b, name); w_u8(b, (BYTE)haspass);
+}
+static void r_desc(RBuf *r, DPSESSIONDESC2 *d, WCHAR *name, BOOL *haspass)
+{
+    memset(d, 0, sizeof *d);
+    d->dwSize = sizeof *d;
+    r_guid(r, &d->guidInstance); r_guid(r, &d->guidApplication);
+    d->dwFlags = r_u32(r); d->dwMaxPlayers = r_u32(r); d->dwCurrentPlayers = r_u32(r);
+    d->dwUser1 = r_u32(r); d->dwUser2 = r_u32(r); d->dwUser3 = r_u32(r); d->dwUser4 = r_u32(r);
+    WCHAR *n = r_wstr(r);
+    lstrcpynW(name, n ? n : L"", 64);
+    free(n);
+    BOOL hp = r_u8(r);
+    if (haspass) *haspass = hp;
+}
+
+static void w_ent(WBuf *b, const Ent *e)
+{
+    w_u8(b, (BYTE)e->group); w_u32(b, e->id); w_u32(b, e->flags);
+    w_wstr(b, e->shortn); w_wstr(b, e->longn); w_blob(b, e->data, e->size);
+    w_u32(b, e->parent); w_u32(b, e->nmem);
+    for (int k = 0; k < e->nmem; k++) w_u32(b, e->members[k]);
+}
+static Ent *r_ent(RBuf *r)
+{
+    Ent *e = calloc(1, sizeof *e);
+    e->group = r_u8(r); e->id = r_u32(r); e->flags = r_u32(r);
+    e->shortn = r_wstr(r); e->longn = r_wstr(r); e->data = r_blob(r, &e->size);
+    e->parent = r_u32(r);
+    DWORD n = r_u32(r);
+    for (DWORD k = 0; k < n && !r->bad; k++) { DPID m = r_u32(r); if (e->nmem < MAX_MEMBERS) e->members[e->nmem++] = m; }
+    if (r->bad) { free_ent(e); return NULL; }
+    return e;
+}
+
+/* ---------------------------------------------------------------- message queue */
+
+static void signal_locals(void)
+{
+    for (int i = 0; i < S.nent; i++) if (S.ent[i]->local && S.ent[i]->event) SetEvent(S.ent[i]->event);
+}
+
+static void queue(QMsg *m)
+{
+    m->next = NULL;
+    if (S.qtail) S.qtail->next = m; else S.qhead = m;
+    S.qtail = m;
+    S.qcount++;
+    signal_locals();
+}
+
+static QMsg *sysmsg(DWORD type) { QMsg *m = calloc(1, sizeof *m); m->sys = type; m->from = DPID_SYSMSG; return m; }
+
+static void snap_ent(QMsg *m, const Ent *e)
+{
+    m->snap = *e;
+    m->snap.shortn = wdup(e->shortn); m->snap.longn = wdup(e->longn);
+    m->snap.data = NULL; m->snap.ldata = NULL;
+    set_blob(&m->snap.data, &m->snap.size, e->data, e->size);
+    set_blob(&m->snap.ldata, &m->snap.lsize, e->ldata, e->lsize);
+}
+
+static void free_msg(QMsg *m)
+{
+    free(m->data); free(m->snap.shortn); free(m->snap.longn); free(m->snap.data); free(m->snap.ldata); free(m->text);
+    free(m);
+}
+
+static void clear_queue(void)
+{
+    while (S.qhead) { QMsg *m = S.qhead; S.qhead = m->next; free_msg(m); }
+    S.qtail = NULL; S.qcount = 0;
+}
+
+/* delivers an application message to the local players it is meant for */
+static void deliver_app(DPID from, DPID to, const BYTE *data, DWORD size)
+{
+    Ent *target = to ? find_ent(to) : NULL;
+    for (int i = 0; i < S.nent; i++) {
+        Ent *e = S.ent[i];
+        if (!e->local || e->group || e->id == from) continue;
+        if (to == DPID_ALLPLAYERS || e->id == to || (target && target->group && in_group(target, e->id))) {
+            QMsg *m = calloc(1, sizeof *m);
+            m->from = from; m->to = e->id;
+            set_blob(&m->data, &m->size, data, size);
+            queue(m);
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- sending to other machines */
+
+/* host: to every joined client except one; client: to the host */
+static void send_out(const WBuf *b, int except_peer)
+{
+    if (!S.open) return;
+    if (S.host) {
+        for (int p = 0; p < 16; p++) if (S.peer_machine[p] && p != except_peer) net_send(p, b->p, b->n);
+    } else if (S.host_peer >= 0) net_send(S.host_peer, b->p, b->n);
+}
+
+static void bcast_desc_update(void)
+{
+    if (!S.host) return;
+    S.desc.dwCurrentPlayers = player_count();
+}
+
+/* ---------------------------------------------------------------- applying messages (from other machines) */
+
+static void apply(BYTE type, RBuf *r, int from_peer)
+{
+    switch (type) {
+    case M_ADD: {
+        Ent *e = r_ent(r);
+        if (!e) return;
+        if (find_ent(e->id) || S.nent >= MAX_ENT) { free_ent(e); return; }
+        S.ent[S.nent++] = e;
+        bcast_desc_update();
+        QMsg *m = sysmsg(DPSYS_CREATEPLAYERORGROUP);
+        snap_ent(m, e);
+        m->cur = player_count();
+        queue(m);
+        break;
+    }
+    case M_DEL: {
+        DPID id = r_u32(r);
+        Ent *e = find_ent(id);
+        if (!e) return;
+        QMsg *m = sysmsg(DPSYS_DESTROYPLAYERORGROUP);
+        snap_ent(m, e);
+        queue(m);
+        remove_ent(id);
+        bcast_desc_update();
+        break;
+    }
+    case M_DATA: {
+        DPID id = r_u32(r);
+        DWORD size;
+        BYTE *d = r_blob(r, &size);
+        Ent *e = find_ent(id);
+        if (e && !r->bad) {
+            free(e->data); e->data = d; e->size = size;
+            QMsg *m = sysmsg(DPSYS_SETPLAYERORGROUPDATA);
+            snap_ent(m, e);
+            queue(m);
+        } else free(d);
+        break;
+    }
+    case M_NAME: {
+        DPID id = r_u32(r);
+        WCHAR *s = r_wstr(r), *l = r_wstr(r);
+        Ent *e = find_ent(id);
+        if (e && !r->bad) {
+            free(e->shortn); free(e->longn); e->shortn = s; e->longn = l;
+            QMsg *m = sysmsg(DPSYS_SETPLAYERORGROUPNAME);
+            snap_ent(m, e);
+            queue(m);
+        } else { free(s); free(l); }
+        break;
+    }
+    case M_SESS: {
+        WCHAR name[64];
+        DPSESSIONDESC2 d;
+        r_desc(r, &d, name, NULL);
+        if (r->bad) return;
+        S.desc = d;
+        lstrcpynW(S.name, name, 64);
+        QMsg *m = sysmsg(DPSYS_SETSESSIONDESC);
+        m->desc = d; m->text = wdup(name);
+        queue(m);
+        break;
+    }
+    case M_GADD: case M_GDEL: {
+        DPID g = r_u32(r), p = r_u32(r);
+        Ent *ge = find_ent(g);
+        if (!ge) return;
+        if (type == M_GADD && !in_group(ge, p) && ge->nmem < MAX_MEMBERS) ge->members[ge->nmem++] = p;
+        if (type == M_GDEL) for (int k = 0; k < ge->nmem; k++) if (ge->members[k] == p) { ge->members[k] = ge->members[--ge->nmem]; break; }
+        QMsg *m = sysmsg(type == M_GADD ? DPSYS_ADDPLAYERTOGROUP : DPSYS_DELETEPLAYERFROMGROUP);
+        m->a = g; m->b = p;
+        queue(m);
+        break;
+    }
+    case M_APP: {
+        DPID from = r_u32(r), to = r_u32(r);
+        DWORD size;
+        BYTE *d = r_blob(r, &size);
+        if (!r->bad) deliver_app(from, to, d, size);
+        free(d);
+        break;
+    }
+    case M_CHAT: {
+        DPID from = r_u32(r), to = r_u32(r);
+        WCHAR *text = r_wstr(r);
+        if (r->bad) { free(text); return; }
+        Ent *target = to ? find_ent(to) : NULL;
+        for (int i = 0; i < S.nent; i++) {
+            Ent *e = S.ent[i];
+            if (!e->local || e->group || e->id == from) continue;
+            if (to == DPID_ALLPLAYERS || e->id == to || (target && target->group && in_group(target, e->id))) {
+                QMsg *m = sysmsg(DPSYS_CHAT);
+                m->a = from; m->b = to; m->to = e->id; m->text = wdup(text);
+                queue(m);
+            }
+        }
+        free(text);
+        break;
+    }
+    }
+    (void)from_peer;
+}
+
+/* ---------------------------------------------------------------- transport callbacks (net thread) */
+
+static void reply_info(const struct sockaddr_in *to)
+{
+    WBuf b = w_begin(M_INFO);
+    w_u32(&b, net_tcp_port());
+    S.desc.dwCurrentPlayers = player_count();
+    w_desc(&b, &S.desc, S.name, S.pass[0] != 0);
+    net_send_udp(to, b.p, b.n);
+    free(b.p);
+}
+
+void net_on_udp(const struct sockaddr_in *from, const BYTE *data, DWORD len)
+{
+    RBuf r = { data, len, 0, FALSE };
+    if (r_u32(&r) != MAGIC) return;
+    BYTE type = r_u8(&r);
+    EnterCriticalSection(&S.lock);
+    if (type == M_QUERY && S.open && S.host) {
+        GUID app;
+        r_guid(&r, &app);
+        static const GUID null_guid;
+        if (!r.bad && (IsEqualGUID(&app, &null_guid) || IsEqualGUID(&app, &S.desc.guidApplication))) reply_info(from);
+    } else if (type == M_INFO) {
+        DWORD port = r_u32(&r);
+        Found f = { 0 };
+        r_desc(&r, &f.desc, f.name, &f.haspass);
+        if (!r.bad && !(S.open && S.host && IsEqualGUID(&f.desc.guidInstance, &S.desc.guidInstance))) {
+            f.ip = from->sin_addr.s_addr; f.port = (WORD)port; f.seen = GetTickCount();
+            int i;
+            for (i = 0; i < S.nfound; i++) if (IsEqualGUID(&S.found[i].desc.guidInstance, &f.desc.guidInstance)) break;
+            if (i == S.nfound && S.nfound < 32) S.nfound++;
+            if (i < 32) S.found[i] = f;
+        }
+    }
+    LeaveCriticalSection(&S.lock);
+}
+
+void net_on_tcp(int peer, const BYTE *data, DWORD len)
+{
+    RBuf r = { data, len, 0, FALSE };
+    if (r_u32(&r) != MAGIC) return;
+    BYTE type = r_u8(&r);
+    EnterCriticalSection(&S.lock);
+    if (S.host) {
+        if (type == M_JOIN) {
+            GUID inst;
+            r_guid(&r, &inst);
+            WCHAR *pass = r_wstr(&r);
+            HRESULT fail = DP_OK;
+            if (!S.open || !IsEqualGUID(&inst, &S.desc.guidInstance)) fail = DPERR_NOSESSIONS;
+            else if (S.desc.dwFlags & (DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED)) fail = DPERR_NONEWPLAYERS;
+            else if (S.desc.dwMaxPlayers && player_count() >= S.desc.dwMaxPlayers) fail = DPERR_NONEWPLAYERS;
+            else if (S.pass[0] && (!pass || wcscmp(pass, S.pass))) fail = DPERR_INVALIDPASSWORD;
+            free(pass);
+            if (fail) {
+                WBuf b = w_begin(M_JOIN_FAIL); w_u32(&b, (DWORD)fail);
+                net_send(peer, b.p, b.n); free(b.p);
+                gl_log("session: join refused (%lX)", (DWORD)fail);
+            } else {
+                WORD m = S.next_machine++;
+                S.peer_machine[peer] = m;
+                WBuf b = w_begin(M_JOIN_OK);
+                w_u32(&b, m);
+                S.desc.dwCurrentPlayers = player_count();
+                w_desc(&b, &S.desc, S.name, S.pass[0] != 0);
+                w_u32(&b, S.nent);
+                for (int i = 0; i < S.nent; i++) w_ent(&b, S.ent[i]);
+                net_send(peer, b.p, b.n); free(b.p);
+                gl_log("session: machine %u joined (connection %d)", m, peer);
+            }
+        } else if (S.peer_machine[peer]) {
+            apply(type, &r, peer);
+            /* pass it on to the other clients */
+            WBuf b = { (BYTE *)data, len, len };
+            send_out(&b, peer);
+        }
+    } else if (peer == S.host_peer) {
+        if (type == M_JOIN_OK) {
+            S.machine = (WORD)r_u32(&r);
+            r_desc(&r, &S.desc, S.name, NULL);
+            DWORD n = r_u32(&r);
+            for (DWORD i = 0; i < n && !r.bad; i++) {
+                Ent *e = r_ent(&r);
+                if (e && S.nent < MAX_ENT) S.ent[S.nent++] = e; else if (e) free_ent(e);
+            }
+            S.join_result = r.bad ? DPERR_GENERIC : DP_OK;
+            SetEvent(S.join_event);
+        } else if (type == M_JOIN_FAIL) {
+            S.join_result = (HRESULT)r_u32(&r);
+            SetEvent(S.join_event);
+        } else apply(type, &r, peer);
+    }
+    LeaveCriticalSection(&S.lock);
+}
+
+void net_on_peer_lost(int peer)
+{
+    EnterCriticalSection(&S.lock);
+    if (S.host && S.peer_machine[peer]) {
+        WORD m = S.peer_machine[peer];
+        S.peer_machine[peer] = 0;
+        gl_log("session: machine %u left", m);
+        for (int i = S.nent - 1; i >= 0; i--) {         /* its players and groups go */
+            Ent *e = S.ent[i];
+            if ((e->id >> 16) != m) continue;
+            WBuf b = w_begin(M_DEL); w_u32(&b, e->id);
+            RBuf r = { b.p, b.n, 5, FALSE };
+            apply(M_DEL, &r, -1);
+            send_out(&b, -1);
+            free(b.p);
+        }
+    } else if (!S.host && peer == S.host_peer && S.open) {
+        S.host_peer = -1;
+        gl_log("session: host lost");
+        queue(sysmsg(DPSYS_SESSIONLOST));
+        S.join_result = DPERR_CONNECTIONLOST;
+        SetEvent(S.join_event);
+    }
+    LeaveCriticalSection(&S.lock);
+}
+
+void net_on_tick(void)
+{
+    EnterCriticalSection(&S.lock);
+    if (S.async && GetTickCount() - S.last_query > 1000) {
+        S.last_query = GetTickCount();
+        WBuf b = w_begin(M_QUERY); w_guid(&b, &S.query_app);
+        net_broadcast(b.p, b.n); free(b.p);
+    }
+    LeaveCriticalSection(&S.lock);
+}
+
+/* ---------------------------------------------------------------- DirectPlay methods */
+
+static BOOL start_net(void)
+{
+    if (!S.net) S.net = net_lan_start();
+    return S.net;
+}
+
+static void fill_desc_out(const DPSESSIONDESC2 *d, const WCHAR *name, BOOL w, DPSESSIONDESC2 *out, BYTE **strs)
+{
+    *out = *d;
+    out->dwSize = sizeof *out;
+    out->lpszSessionName = NULL; out->lpszPassword = NULL;
+    void *s = out_str(name, w, strs);
+    if (w) out->lpszSessionName = s; else out->lpszSessionNameA = s;
+}
+
+HRESULT ses_EnumSessions(BOOL w, DPSESSIONDESC2 *sd, DWORD timeout, LPDPENUMSESSIONSCALLBACK2 cb, void *ctx, DWORD flags)
+{
+    ensure_init();
+    if (flags & DPENUMSESSIONS_STOPASYNC) { EnterCriticalSection(&S.lock); S.async = FALSE; LeaveCriticalSection(&S.lock); return DP_OK; }
+    if (!cb) return DPERR_INVALIDPARAMS;
+    if (!start_net()) return DPERR_UNAVAILABLE;
+    EnterCriticalSection(&S.lock);
+    S.query_app = sd ? sd->guidApplication : (GUID){ 0 };
+    BOOL first = !S.async;
+    if (flags & DPENUMSESSIONS_ASYNC) S.async = TRUE;
+    if (first || !(flags & DPENUMSESSIONS_ASYNC)) {
+        S.last_query = GetTickCount();
+        WBuf b = w_begin(M_QUERY); w_guid(&b, &S.query_app);
+        net_broadcast(b.p, b.n); free(b.p);
+    }
+    LeaveCriticalSection(&S.lock);
+    if (!(flags & DPENUMSESSIONS_ASYNC)) Sleep(timeout ? (timeout > 5000 ? 5000 : timeout) : 1000);
+
+    for (;;) {
+        Found list[32];
+        int n = 0;
+        EnterCriticalSection(&S.lock);
+        DWORD now = GetTickCount();
+        for (int i = 0; i < S.nfound; i++) {
+            Found *f = &S.found[i];
+            if (now - f->seen > 4000) continue;                         /* gone */
+            if ((flags & DPENUMSESSIONS_AVAILABLE) || !(flags & DPENUMSESSIONS_ALL)) {
+                if (f->desc.dwFlags & (DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED)) continue;
+                if (f->desc.dwMaxPlayers && f->desc.dwCurrentPlayers >= f->desc.dwMaxPlayers) continue;
+            }
+            if (f->haspass && !(flags & DPENUMSESSIONS_PASSWORDREQUIRED)) continue;
+            list[n++] = *f;
+        }
+        LeaveCriticalSection(&S.lock);
+        for (int i = 0; i < n; i++) {
+            BYTE strs[256], *p = strs;
+            DPSESSIONDESC2 out;
+            fill_desc_out(&list[i].desc, list[i].name, w, &out, &p);
+            DWORD t = 0;
+            if (!cb(&out, &t, 0, ctx)) return DP_OK;
+        }
+        DWORD t = timeout;
+        if (!cb(NULL, &t, DPESC_TIMEDOUT, ctx) || (flags & DPENUMSESSIONS_ASYNC)) return DP_OK;
+        Sleep(t ? (t > 5000 ? 5000 : t) : 1000);                       /* sync: the app wants to wait longer */
+    }
+}
+
+HRESULT ses_Open(BOOL w, DPSESSIONDESC2 *sd, DWORD flags)
+{
+    ensure_init();
+    if (!sd) return DPERR_INVALIDPARAMS;
+    if (!start_net()) return DPERR_UNAVAILABLE;
+    EnterCriticalSection(&S.lock);
+    if (S.open) { LeaveCriticalSection(&S.lock); return DPERR_ALREADYINITIALIZED; }
+    S.async = FALSE;
+    if (flags & DPOPEN_CREATE) {
+        S.desc = *sd;
+        S.desc.dwSize = sizeof S.desc;
+        CoCreateGuid(&S.desc.guidInstance);
+        WCHAR *n = app_str(w ? (void *)sd->lpszSessionName : (void *)sd->lpszSessionNameA, w);
+        WCHAR *pw = app_str(w ? (void *)sd->lpszPassword : (void *)sd->lpszPasswordA, w);
+        lstrcpynW(S.name, n ? n : L"", 64); lstrcpynW(S.pass, pw ? pw : L"", 64);
+        free(n); free(pw);
+        S.desc.lpszSessionName = NULL; S.desc.lpszPassword = NULL;
+        S.host = TRUE; S.open = TRUE; S.machine = 1; S.next_machine = 2; S.counter = 0;
+        memset(S.peer_machine, 0, sizeof S.peer_machine);
+        gl_log("session: hosting '%ls', max %lu players, flags %lX, user %lX %lX %lX %lX", S.name, S.desc.dwMaxPlayers,
+               S.desc.dwFlags, S.desc.dwUser1, S.desc.dwUser2, S.desc.dwUser3, S.desc.dwUser4);
+        LeaveCriticalSection(&S.lock);
+        return DP_OK;
+    }
+    /* join a session found by EnumSessions */
+    Found f;
+    int i;
+    for (i = 0; i < S.nfound; i++) if (IsEqualGUID(&S.found[i].desc.guidInstance, &sd->guidInstance)) break;
+    if (i == S.nfound) { LeaveCriticalSection(&S.lock); gl_log("session: join: unknown session"); return DPERR_NOSESSIONS; }
+    f = S.found[i];
+    LeaveCriticalSection(&S.lock);
+
+    int peer = net_connect(f.ip, f.port);
+    if (peer < 0) return DPERR_NOCONNECTION;
+    EnterCriticalSection(&S.lock);
+    S.host = FALSE; S.host_peer = peer; S.open = TRUE;
+    ResetEvent(S.join_event);
+    S.join_result = DPERR_TIMEOUT;
+    WCHAR *pw = app_str(w ? (void *)sd->lpszPassword : (void *)sd->lpszPasswordA, w);
+    WBuf b = w_begin(M_JOIN); w_guid(&b, &f.desc.guidInstance); w_wstr(&b, pw);
+    free(pw);
+    net_send(peer, b.p, b.n); free(b.p);
+    LeaveCriticalSection(&S.lock);
+    WaitForSingleObject(S.join_event, 8000);
+    EnterCriticalSection(&S.lock);
+    HRESULT r = S.join_result;
+    if (r != DP_OK) { S.open = FALSE; net_close_peer(peer); S.host_peer = -1; }
+    else gl_log("session: joined '%ls' as machine %u, %d players/groups", S.name, S.machine, S.nent);
+    LeaveCriticalSection(&S.lock);
+    return r;
+}
+
+HRESULT ses_Close(void)
+{
+    ensure_init();
+    EnterCriticalSection(&S.lock);
+    if (S.open) {
+        WBuf b = w_begin(M_BYE); send_out(&b, -1); free(b.p);
+        net_close_peers();
+        gl_log("session: closed");
+    }
+    S.open = FALSE; S.host = FALSE; S.host_peer = -1; S.async = FALSE;
+    while (S.nent) free_ent(S.ent[--S.nent]);
+    clear_queue();
+    LeaveCriticalSection(&S.lock);
+    return DP_OK;
+}
+
+static HRESULT create_ent(BOOL w, BOOL group, DPID *out, const DPNAME *name, HANDLE ev, const void *data, DWORD size, DWORD flags, DPID parent)
+{
+    ensure_init();
+    if (!out) return DPERR_INVALIDPARAMS;
+    EnterCriticalSection(&S.lock);
+    if (!S.open) { LeaveCriticalSection(&S.lock); return DPERR_INVALIDOBJECT; }
+    if (S.nent >= MAX_ENT) { LeaveCriticalSection(&S.lock); return DPERR_CANTCREATEPLAYER; }
+    Ent *e = calloc(1, sizeof *e);
+    e->id = ((DPID)S.machine << 16) | ++S.counter;
+    e->group = group; e->local = TRUE; e->flags = flags; e->event = ev; e->parent = parent;
+    if (name) {
+        e->shortn = app_str(w ? (void *)name->lpszShortName : (void *)name->lpszShortNameA, w);
+        e->longn = app_str(w ? (void *)name->lpszLongName : (void *)name->lpszLongNameA, w);
+    }
+    set_blob(&e->data, &e->size, data, size);
+    S.ent[S.nent++] = e;
+    bcast_desc_update();
+    WBuf b = w_begin(M_ADD); w_ent(&b, e); send_out(&b, -1); free(b.p);
+    *out = e->id;
+    gl_log("session: %s %lX '%ls' created", group ? "group" : "player", e->id, e->shortn ? e->shortn : L"");
+    LeaveCriticalSection(&S.lock);
+    return DP_OK;
+}
+
+HRESULT ses_CreatePlayer(BOOL w, DPID *out, const DPNAME *name, HANDLE ev, const void *data, DWORD size, DWORD flags)
+{ return create_ent(w, FALSE, out, name, ev, data, size, flags, 0); }
+
+HRESULT ses_CreateGroup(BOOL w, DPID *out, const DPNAME *name, const void *data, DWORD size, DWORD flags)
+{ return create_ent(w, TRUE, out, name, NULL, data, size, flags, 0); }
+
+HRESULT ses_Destroy(DPID id, BOOL group)
+{
+    EnterCriticalSection(&S.lock);
+    Ent *e = find_ent(id);
+    if (!e || e->group != group) { LeaveCriticalSection(&S.lock); return group ? DPERR_INVALIDGROUP : DPERR_INVALIDPLAYER; }
+    remove_ent(id);
+    bcast_desc_update();
+    WBuf b = w_begin(M_DEL); w_u32(&b, id); send_out(&b, -1); free(b.p);
+    LeaveCriticalSection(&S.lock);
+    return DP_OK;
+}
+
+HRESULT ses_GroupMember(DPID g, DPID p, BOOL add)
+{
+    EnterCriticalSection(&S.lock);
+    Ent *ge = find_ent(g);
+    if (!ge || !ge->group) { LeaveCriticalSection(&S.lock); return DPERR_INVALIDGROUP; }
+    if (!find_ent(p)) { LeaveCriticalSection(&S.lock); return DPERR_INVALIDPLAYER; }
+    if (add && !in_group(ge, p) && ge->nmem < MAX_MEMBERS) ge->members[ge->nmem++] = p;
+    if (!add) for (int k = 0; k < ge->nmem; k++) if (ge->members[k] == p) { ge->members[k] = ge->members[--ge->nmem]; break; }
+    WBuf b = w_begin(add ? M_GADD : M_GDEL); w_u32(&b, g); w_u32(&b, p); send_out(&b, -1); free(b.p);
+    /* this machine gets the system message too: GTA2 finds its own player slot through it */
+    QMsg *m = sysmsg(add ? DPSYS_ADDPLAYERTOGROUP : DPSYS_DELETEPLAYERFROMGROUP);
+    m->a = g; m->b = p;
+    queue(m);
+    LeaveCriticalSection(&S.lock);
+    return DP_OK;
+}
+
+HRESULT ses_SetData(DPID id, BOOL group, const void *data, DWORD size, DWORD flags)
+{
+    EnterCriticalSection(&S.lock);
+    Ent *e = find_ent(id);
+    if (!e || e->group != group) { LeaveCriticalSection(&S.lock); return group ? DPERR_INVALIDGROUP : DPERR_INVALIDPLAYER; }
+    if (flags & DPSET_LOCAL) set_blob(&e->ldata, &e->lsize, data, size);
+    else {
+        set_blob(&e->data, &e->size, data, size);
+        WBuf b = w_begin(M_DATA); w_u32(&b, id); w_blob(&b, data, size); send_out(&b, -1); free(b.p);
+    }
+    LeaveCriticalSection(&S.lock);
+    return DP_OK;
+}
+
+HRESULT ses_GetData(DPID id, BOOL group, void *data, DWORD *size, DWORD flags)
+{
+    if (!size) return DPERR_INVALIDPARAMS;
+    EnterCriticalSection(&S.lock);
+    Ent *e = find_ent(id);
+    if (!e || e->group != group) { LeaveCriticalSection(&S.lock); return group ? DPERR_INVALIDGROUP : DPERR_INVALIDPLAYER; }
+    BYTE *d = (flags & DPGET_LOCAL) ? e->ldata : e->data;
+    DWORD n = (flags & DPGET_LOCAL) ? e->lsize : e->size;
+    HRESULT r = DP_OK;
+    if (!data || *size < n) r = DPERR_BUFFERTOOSMALL; else if (n) memcpy(data, d, n);
+    *size = n;
+    LeaveCriticalSection(&S.lock);
+    return r;
+}
+
+HRESULT ses_SetName(BOOL w, DPID id, BOOL group, const DPNAME *name)
+{
+    EnterCriticalSection(&S.lock);
+    Ent *e = find_ent(id);
+    if (!e || e->group != group) { LeaveCriticalSection(&S.lock); return group ? DPERR_INVALIDGROUP : DPERR_INVALIDPLAYER; }
+    free(e->shortn); free(e->longn);
+    e->shortn = name ? app_str(w ? (void *)name->lpszShortName : (void *)name->lpszShortNameA, w) : NULL;
+    e->longn = name ? app_str(w ? (void *)name->lpszLongName : (void *)name->lpszLongNameA, w) : NULL;
+    WBuf b = w_begin(M_NAME); w_u32(&b, id); w_wstr(&b, e->shortn); w_wstr(&b, e->longn); send_out(&b, -1); free(b.p);
+    LeaveCriticalSection(&S.lock);
+    return DP_OK;
+}
+
+HRESULT ses_GetName(BOOL w, DPID id, BOOL group, void *data, DWORD *size)
+{
+    if (!size) return DPERR_INVALIDPARAMS;
+    EnterCriticalSection(&S.lock);
+    Ent *e = find_ent(id);
+    if (!e || e->group != group) { LeaveCriticalSection(&S.lock); return group ? DPERR_INVALIDGROUP : DPERR_INVALIDPLAYER; }
+    DWORD need = sizeof(DPNAME) + out_len(e->shortn, w) + out_len(e->longn, w);
+    HRESULT r = DP_OK;
+    if (!data || *size < need) r = DPERR_BUFFERTOOSMALL;
+    else {
+        DPNAME *n = data;
+        BYTE *p = (BYTE *)(n + 1);
+        n->dwSize = sizeof *n; n->dwFlags = 0;
+        n->lpszShortName = out_str(e->shortn, w, &p);
+        n->lpszLongName = out_str(e->longn, w, &p);
+    }
+    *size = need;
+    LeaveCriticalSection(&S.lock);
+    return r;
+}
+
+HRESULT ses_GetSessionDesc(BOOL w, void *data, DWORD *size)
+{
+    if (!size) return DPERR_INVALIDPARAMS;
+    EnterCriticalSection(&S.lock);
+    if (!S.open) { LeaveCriticalSection(&S.lock); return DPERR_NOSESSIONS; }
+    S.desc.dwCurrentPlayers = player_count();
+    DWORD need = sizeof(DPSESSIONDESC2) + out_len(S.name, w);
+    HRESULT r = DP_OK;
+    if (!data || *size < need) r = DPERR_BUFFERTOOSMALL;
+    else { BYTE *p = (BYTE *)data + sizeof(DPSESSIONDESC2); fill_desc_out(&S.desc, S.name, w, data, &p); }
+    *size = need;
+    LeaveCriticalSection(&S.lock);
+    return r;
+}
+
+HRESULT ses_SetSessionDesc(BOOL w, const DPSESSIONDESC2 *sd)
+{
+    if (!sd) return DPERR_INVALIDPARAMS;
+    EnterCriticalSection(&S.lock);
+    if (!S.open || !S.host) { LeaveCriticalSection(&S.lock); return DPERR_ACCESSDENIED; }
+    GUID inst = S.desc.guidInstance;
+    S.desc = *sd;
+    S.desc.guidInstance = inst;
+    S.desc.lpszSessionName = NULL; S.desc.lpszPassword = NULL;
+    WCHAR *n = app_str(w ? (void *)sd->lpszSessionName : (void *)sd->lpszSessionNameA, w);
+    if (n) { lstrcpynW(S.name, n, 64); free(n); }
+    S.desc.dwCurrentPlayers = player_count();
+    gl_log("session: desc set, flags %lX max %lu user %lX %lX %lX %lX", S.desc.dwFlags, S.desc.dwMaxPlayers,
+           S.desc.dwUser1, S.desc.dwUser2, S.desc.dwUser3, S.desc.dwUser4);
+    WBuf b = w_begin(M_SESS); w_desc(&b, &S.desc, S.name, S.pass[0] != 0); send_out(&b, -1); free(b.p);
+    LeaveCriticalSection(&S.lock);
+    return DP_OK;
+}
+
+HRESULT ses_EnumEnts(BOOL w, BOOL groups, DPID ingroup, LPDPENUMPLAYERSCALLBACK2 cb, void *ctx, DWORD flags)
+{
+    if (!cb) return DPERR_INVALIDPARAMS;
+    if (flags & DPENUMPLAYERS_SESSION) return DPERR_UNSUPPORTED;     /* players of a session we are not in */
+    DPID ids[MAX_ENT];
+    int n = 0;
+    EnterCriticalSection(&S.lock);
+    Ent *g = ingroup ? find_ent(ingroup) : NULL;
+    if (ingroup && (!g || !g->group)) { LeaveCriticalSection(&S.lock); return DPERR_INVALIDGROUP; }
+    for (int i = 0; i < S.nent; i++) {
+        Ent *e = S.ent[i];
+        if (e->group != groups) continue;
+        if (g && !in_group(g, e->id)) continue;
+        if ((flags & DPENUMPLAYERS_LOCAL) && !e->local) continue;
+        if ((flags & DPENUMPLAYERS_REMOTE) && e->local) continue;
+        ids[n++] = e->id;
+    }
+    LeaveCriticalSection(&S.lock);
+    for (int i = 0; i < n; i++) {
+        /* take a copy of the name: the callback may call back into us */
+        EnterCriticalSection(&S.lock);
+        Ent *e = find_ent(ids[i]);
+        if (!e) { LeaveCriticalSection(&S.lock); continue; }
+        BYTE buf[sizeof(DPNAME) + 1024], *p = buf + sizeof(DPNAME);
+        DPNAME *name = (DPNAME *)buf;
+        name->dwSize = sizeof *name; name->dwFlags = 0;
+        name->lpszShortName = out_len(e->shortn, w) < 500 ? out_str(e->shortn, w, &p) : NULL;
+        name->lpszLongName = out_len(e->longn, w) < 500 ? out_str(e->longn, w, &p) : NULL;
+        DWORD fl = e->local ? DPENUMPLAYERS_LOCAL : DPENUMPLAYERS_REMOTE;
+        LeaveCriticalSection(&S.lock);
+        if (!cb(ids[i], groups ? DPPLAYERTYPE_GROUP : DPPLAYERTYPE_PLAYER, name, fl, ctx)) break;
+    }
+    return DP_OK;
+}
+
+HRESULT ses_Send(DPID from, DPID to, DWORD flags, const void *data, DWORD size)
+{
+    EnterCriticalSection(&S.lock);
+    if (!S.open) { LeaveCriticalSection(&S.lock); return DPERR_INVALIDOBJECT; }
+    Ent *f = find_ent(from);
+    if (from && (!f || !f->local)) { LeaveCriticalSection(&S.lock); return DPERR_INVALIDPLAYER; }
+    if (to && !find_ent(to)) { LeaveCriticalSection(&S.lock); return DPERR_INVALIDPLAYER; }
+    deliver_app(from, to, data, size);                           /* local players */
+    Ent *t = to ? find_ent(to) : NULL;
+    if (!t || !t->local || t->group) {                           /* and the other machines */
+        WBuf b = w_begin(M_APP); w_u32(&b, from); w_u32(&b, to); w_blob(&b, data, size);
+        send_out(&b, -1); free(b.p);
+    }
+    LeaveCriticalSection(&S.lock);
+    return DP_OK;
+}
+
+HRESULT ses_Chat(BOOL w, DPID from, DPID to, const DPCHAT *chat)
+{
+    if (!chat) return DPERR_INVALIDPARAMS;
+    WCHAR *text = app_str(w ? (void *)chat->lpszMessage : (void *)chat->lpszMessageA, w);
+    EnterCriticalSection(&S.lock);
+    WBuf b = w_begin(M_CHAT); w_u32(&b, from); w_u32(&b, to); w_wstr(&b, text);
+    RBuf r = { b.p, b.n, 5, FALSE };
+    apply(M_CHAT, &r, -1);                                      /* local players */
+    send_out(&b, -1); free(b.p);
+    LeaveCriticalSection(&S.lock);
+    free(text);
+    return DP_OK;
+}
+
+/* ---------------------------------------------------------------- Receive: system messages are built in the app's buffer */
+
+static DWORD render(const QMsg *m, BOOL w, BYTE *out)
+{
+    /* out == NULL: only the size */
+    BYTE *p;
+    switch (m->sys) {
+    case 0:
+        if (out) memcpy(out, m->data, m->size);
+        return m->size;
+    case DPSYS_CREATEPLAYERORGROUP: {
+        DWORD need = sizeof(DPMSG_CREATEPLAYERORGROUP) + m->snap.size + out_len(m->snap.shortn, w) + out_len(m->snap.longn, w);
+        if (!out) return need;
+        DPMSG_CREATEPLAYERORGROUP *c = (void *)out;
+        memset(c, 0, sizeof *c);
+        p = out + sizeof *c;
+        c->dwType = m->sys; c->dwPlayerType = m->snap.group ? DPPLAYERTYPE_GROUP : DPPLAYERTYPE_PLAYER;
+        c->dpId = m->snap.id; c->dwCurrentPlayers = m->cur;
+        if (m->snap.size) { c->lpData = p; memcpy(p, m->snap.data, m->snap.size); p += m->snap.size; }
+        c->dwDataSize = m->snap.size;
+        c->dpnName.dwSize = sizeof(DPNAME);
+        c->dpnName.lpszShortName = out_str(m->snap.shortn, w, &p);
+        c->dpnName.lpszLongName = out_str(m->snap.longn, w, &p);
+        c->dpIdParent = m->snap.parent; c->dwFlags = m->snap.flags;
+        return need;
+    }
+    case DPSYS_DESTROYPLAYERORGROUP: {
+        DWORD need = sizeof(DPMSG_DESTROYPLAYERORGROUP) + m->snap.size + m->snap.lsize + out_len(m->snap.shortn, w) + out_len(m->snap.longn, w);
+        if (!out) return need;
+        DPMSG_DESTROYPLAYERORGROUP *c = (void *)out;
+        memset(c, 0, sizeof *c);
+        p = out + sizeof *c;
+        c->dwType = m->sys; c->dwPlayerType = m->snap.group ? DPPLAYERTYPE_GROUP : DPPLAYERTYPE_PLAYER;
+        c->dpId = m->snap.id;
+        if (m->snap.lsize) { c->lpLocalData = p; memcpy(p, m->snap.ldata, m->snap.lsize); p += m->snap.lsize; }
+        c->dwLocalDataSize = m->snap.lsize;
+        if (m->snap.size) { c->lpRemoteData = p; memcpy(p, m->snap.data, m->snap.size); p += m->snap.size; }
+        c->dwRemoteDataSize = m->snap.size;
+        c->dpnName.dwSize = sizeof(DPNAME);
+        c->dpnName.lpszShortName = out_str(m->snap.shortn, w, &p);
+        c->dpnName.lpszLongName = out_str(m->snap.longn, w, &p);
+        c->dpIdParent = m->snap.parent; c->dwFlags = m->snap.flags;
+        return need;
+    }
+    case DPSYS_SETPLAYERORGROUPDATA: {
+        DWORD need = sizeof(DPMSG_SETPLAYERORGROUPDATA) + m->snap.size;
+        if (!out) return need;
+        DPMSG_SETPLAYERORGROUPDATA *c = (void *)out;
+        c->dwType = m->sys; c->dwPlayerType = m->snap.group ? DPPLAYERTYPE_GROUP : DPPLAYERTYPE_PLAYER;
+        c->dpId = m->snap.id; c->dwDataSize = m->snap.size;
+        c->lpData = m->snap.size ? out + sizeof *c : NULL;
+        if (m->snap.size) memcpy(out + sizeof *c, m->snap.data, m->snap.size);
+        return need;
+    }
+    case DPSYS_SETPLAYERORGROUPNAME: {
+        DWORD need = sizeof(DPMSG_SETPLAYERORGROUPNAME) + out_len(m->snap.shortn, w) + out_len(m->snap.longn, w);
+        if (!out) return need;
+        DPMSG_SETPLAYERORGROUPNAME *c = (void *)out;
+        memset(c, 0, sizeof *c);
+        p = out + sizeof *c;
+        c->dwType = m->sys; c->dwPlayerType = m->snap.group ? DPPLAYERTYPE_GROUP : DPPLAYERTYPE_PLAYER;
+        c->dpId = m->snap.id;
+        c->dpnName.dwSize = sizeof(DPNAME);
+        c->dpnName.lpszShortName = out_str(m->snap.shortn, w, &p);
+        c->dpnName.lpszLongName = out_str(m->snap.longn, w, &p);
+        return need;
+    }
+    case DPSYS_SETSESSIONDESC: {
+        DWORD need = sizeof(DPMSG_SETSESSIONDESC) + out_len(m->text, w);
+        if (!out) return need;
+        DPMSG_SETSESSIONDESC *c = (void *)out;
+        c->dwType = m->sys;
+        p = out + sizeof *c;
+        fill_desc_out(&m->desc, m->text, w, &c->dpDesc, &p);
+        return need;
+    }
+    case DPSYS_ADDPLAYERTOGROUP: case DPSYS_DELETEPLAYERFROMGROUP: {
+        if (!out) return sizeof(DPMSG_ADDPLAYERTOGROUP);
+        DPMSG_ADDPLAYERTOGROUP *c = (void *)out;
+        c->dwType = m->sys; c->dpIdGroup = m->a; c->dpIdPlayer = m->b;
+        return sizeof *c;
+    }
+    case DPSYS_CHAT: {
+        DWORD need = sizeof(DPMSG_CHAT) + sizeof(DPCHAT) + out_len(m->text, w);
+        if (!out) return need;
+        DPMSG_CHAT *c = (void *)out;
+        DPCHAT *ch = (DPCHAT *)(out + sizeof *c);
+        p = (BYTE *)(ch + 1);
+        c->dwType = m->sys; c->dwFlags = 0; c->idFromPlayer = m->a;
+        Ent *t = m->b ? find_ent(m->b) : NULL;
+        c->idToPlayer = (t && t->group) ? 0 : m->b; c->idToGroup = (t && t->group) ? m->b : 0;
+        c->lpChat = ch;
+        ch->dwSize = sizeof *ch; ch->dwFlags = 0;
+        ch->lpszMessage = out_str(m->text, w, &p);
+        return need;
+    }
+    default: {                       /* DPSYS_SESSIONLOST, DPSYS_HOST: only the type */
+        if (out) *(DWORD *)out = m->sys;
+        return sizeof(DWORD);
+    }
+    }
+}
+
+HRESULT ses_Receive(BOOL w, DPID *from, DPID *to, DWORD flags, void *data, DWORD *size)
+{
+    if (!size) return DPERR_INVALIDPARAMS;
+    EnterCriticalSection(&S.lock);
+    QMsg *prev = NULL, *m = S.qhead;
+    for (; m; prev = m, m = m->next) {
+        if ((flags & DPRECEIVE_TOPLAYER) && to && m->sys == 0 && m->to != *to) continue;
+        if ((flags & DPRECEIVE_FROMPLAYER) && from && m->from != *from) continue;
+        break;
+    }
+    if (!m) { LeaveCriticalSection(&S.lock); return DPERR_NOMESSAGES; }
+    DWORD need = render(m, w, NULL);
+    if (!data || *size < need) { *size = need; LeaveCriticalSection(&S.lock); return DPERR_BUFFERTOOSMALL; }
+    render(m, w, data);
+    *size = need;
+    if (from) *from = m->from;
+    if (to) *to = m->to;
+    if (!(flags & DPRECEIVE_PEEK)) {
+        if (prev) prev->next = m->next; else S.qhead = m->next;
+        if (S.qtail == m) S.qtail = prev;
+        S.qcount--;
+        free_msg(m);
+    }
+    LeaveCriticalSection(&S.lock);
+    return DP_OK;
+}
+
+HRESULT ses_GetMessageCount(DPID player, DWORD *count)
+{
+    if (!count) return DPERR_INVALIDPARAMS;
+    EnterCriticalSection(&S.lock);
+    DWORD n = 0;
+    for (QMsg *m = S.qhead; m; m = m->next) if (!player || m->sys || m->to == player) n++;
+    *count = n;
+    LeaveCriticalSection(&S.lock);
+    return DP_OK;
+}
+
+HRESULT ses_GetCaps(DPCAPS *caps, BOOL player_local)
+{
+    if (!caps || caps->dwSize < sizeof *caps) return DPERR_INVALIDPARAMS;
+    EnterCriticalSection(&S.lock);
+    memset(caps, 0, sizeof *caps);
+    caps->dwSize = sizeof *caps;
+    caps->dwFlags = DPCAPS_GUARANTEEDSUPPORTED | DPCAPS_GUARANTEEDOPTIMIZED | (S.host ? DPCAPS_ISHOST : 0);
+    caps->dwMaxBufferSize = 65536;
+    caps->dwMaxPlayers = 64;
+    caps->dwHundredBaud = 1000000;
+    caps->dwLatency = 20;
+    caps->dwMaxLocalPlayers = 16;
+    caps->dwHeaderLength = 16;
+    caps->dwTimeout = 5000;
+    (void)player_local;
+    LeaveCriticalSection(&S.lock);
+    return DP_OK;
+}
+
+HRESULT ses_GetFlags(DPID id, BOOL group, DWORD *flags)
+{
+    if (!flags) return DPERR_INVALIDPARAMS;
+    EnterCriticalSection(&S.lock);
+    Ent *e = find_ent(id);
+    if (!e || e->group != group) { LeaveCriticalSection(&S.lock); return group ? DPERR_INVALIDGROUP : DPERR_INVALIDPLAYER; }
+    *flags = e->flags | (e->local ? DPPLAYER_LOCAL : 0);
+    LeaveCriticalSection(&S.lock);
+    return DP_OK;
+}
+
+BOOL ses_is_local(DPID id)
+{
+    EnterCriticalSection(&S.lock);
+    Ent *e = find_ent(id);
+    BOOL r = e && e->local;
+    LeaveCriticalSection(&S.lock);
+    return r;
+}

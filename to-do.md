@@ -20,9 +20,10 @@ own screens. Rules: only files inside the game folder, no registry, Rockstar fil
 - [x] Fix: `data\attract\attr3.rep` missing in Rockstar's release (game stopped after idling in the menu);
       build adds a copy of attr1.rep
 - [x] Singleplayer tested: main menu, level 1 plays (windowed, test desktop)
-- [x] Test tooling `mod/test/gta2.ps1`: invisible desktop, 10% volume on every audio session of the
-      process, in-game screenshots (DirectDraw Blt/Flip), scripted DirectInput keyboard, windowed forced,
-      cursor never clipped/moved (also not by dgVoodoo), settings file not written during tests
+- [x] Test tooling `mod/test/gta2.ps1`: visible test windows that never take focus, mouse or keyboard (started
+      through WMI so they get no foreground rights; focus checked for 8 s, stopped if taken), 10% volume on
+      every audio session, in-game screenshots (DirectDraw), scripted DirectInput keyboard, windowed forced
+      (a fullscreen request stops the test), own gta2-test-settings.ini. -Hidden: invisible desktop
 - [x] Crash log in `gta2-online.log` (faults with module+offset and a stack scan)
 - [x] GTA2 Manager tidied (mod/dplay/managerui.c, at runtime, exe untouched): Video keeps Resolution,
       Display Mode, Lighting, Gamma, Exploding Scores, Play Movie; hidden: Frame Rate Limiter (stays on),
@@ -31,17 +32,29 @@ own screens. Rules: only files inside the game folder, no registry, Rockstar fil
 - [x] Widescreen resolutions: dgVoodoo ExtraEnumeratedResolutions (desktop + 16:9/21:9) and an in-memory
       patch of GTA2 Manager's exact-4:3 filter (mod/dplay/patches.c, original bytes checked)
 
-## To do – multiplayer (LAN + Steam)
+## Multiplayer (LAN + Steam)
 
-- [ ] Map DirectPlay use: GTA2 Manager (`CoCreateInstance(CLSID_DirectPlay, IID_IDirectPlay3)` (Unicode),
-      EnumConnections for "Protocols Available", connection blob stored as Network\UseConnection /
-      UseProtocol) and gta2.exe (DirectPlayCreate, DirectPlayLobbyCreateW, sessions, players, messages)
-- [ ] Implement IDirectPlay4(A/W) + IDirectPlayLobby3(A/W) subset in our dplayx.dll, logging every call
-- [ ] Service providers "LAN" and "Steam" only (IPX/TCP/modem/serial removed); "Protocol Connection Data"
-      panel needs no input for either
-- [ ] LAN transport: UDP broadcast discovery + direct UDP (reuse the FIFA 98 design)
+How GTA2 does network games: GTA2 Manager > Network lists the protocols (IDirectPlay3::EnumConnections),
+stores the chosen one as NetworkSEPROTOCOL / USECONNECTION AND STARTS `GTA2.EXE -N`. THE GAME OPENS ITS
+OWN "NETWORK GTA2" DIALOG (GAME LIST, JOIN/CREATE, NAME; HOST LOBBY WITH PLAYERS, CHAT, MAP, GAME TYPE,
+FRAGS, TIME LIMIT, COPS, GAME SPEED; JOINER LOBBY), USING IDIRECTPLAY3 (UNICODE) WITH ONE GROUP
+("GBH GROUP") WHOSE GROUP DATA (288 BYTES) CARRIES THE GAME SETTINGS.
+
+- [X] OWN DIRECTPLAY (MOD/DPLAY/DPLAY.C + SESSION.C): IDIRECTPLAY 1-4 (A/W) AND IDIRECTPLAYLOBBY 1-3,
+      SESSIONS, PLAYERS, GROUPS, GROUP/PLAYER DATA, SESSION DESC, CHAT, SYSTEM MESSAGES, MESSAGE QUEUE,
+      PLAYER EVENTS. STAR TOPOLOGY VIA THE HOST; DPIDS (MACHINE << 16) | N
+- [X] ONLY "LAN" (AND LATER "STEAM") IN PROTOCOLS AVAILABLE; IPX/TCP/MODEM/SERIAL GONE
+- [X] GTA2 NEEDS DPSYS_ADDPLAYERTOGROUP FOR ITS OWN PLAYER TOO (FINDS ITS PLAYER SLOT; HOST COUNTS ITSELF,
+      OTHERWISE START STAYS DISABLED)
+- [X] LAN TRANSPORT (MOD/DPLAY/NET.C): UDP DISCOVERY (EACH GAME ITS OWN PORT 24680-24687, QUERIES GO TO
+      ALL, BROADCAST + LOOPBACK), TCP PER CLIENT TO THE HOST. TESTS STAY ON 127.0.0.1 (NO FIREWALL PROMPT)
+- [X] WINDOWED MODE ON A 32-BIT DESKTOP: GTA2 ONLY ALLOWED A WINDOW ON A 16-BIT DESKTOP AND OTHERWISE WENT
+      FULLSCREEN; GTA2.EXE NOW SEES 16 BIT (GETDEVICECAPS HOOK)
+- [X] TESTED (2026-12-04, TWO INSTANCES ON ONE PC, MOD/TEST/LAN2.PS1): GAME FOUND, JOIN, LOBBY ON BOTH,
+      SETTINGS SYNCED, CHAT, START, FRAG GAME RUNS ON BOTH WITH TWO PLAYERS, SCRIPTED MOVEMENT, NO FAULTS
 - [ ] Steam transport: steam_api.dll (32-bit), friends lobby + invite, `ISteamNetworkingMessages`
-- [ ] Test: two instances on one PC (test desktop), then two PCs, then Steam with two accounts
+- [ ] Test: two PCs on a real LAN (Windows will ask once to allow gta2.exe through the firewall), then Steam with two accounts
+- [ ] Steam transport hidden in the protocol list until it works
 - [ ] Full network game (frag/tag/score) without desync
 
 ## To do – other

@@ -1,0 +1,209 @@
+/* LAN transport for the DirectPlay replacement.
+ *
+ * - discovery: UDP broadcast on port GTA2_LAN_PORT (SO_REUSEADDR, so several game instances on one PC
+ *   all hear it); hosts answer the sender directly.
+ * - sessions: one TCP connection per client to the host (reliable, ordered, any message size),
+ *   frames are [u32 length][payload].
+ * A background thread does all receiving and calls back into dplay.c (net_on_*).
+ */
+#include "gta2online.h"
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <stdio.h>
+#include <string.h>
+
+#define MAX_PEERS 16
+
+typedef struct { SOCKET s; BYTE *buf; DWORD len, cap; BOOL used; } Peer;
+
+static SOCKET g_udp = INVALID_SOCKET, g_listen = INVALID_SOCKET;
+static Peer g_peers[MAX_PEERS];
+static HANDLE g_thread;
+static volatile BOOL g_run;
+static CRITICAL_SECTION g_send_lock;
+static WORD g_tcp_port;
+
+WORD net_tcp_port(void) { return g_tcp_port; }
+
+static int add_peer(SOCKET s)
+{
+    for (int i = 0; i < MAX_PEERS; i++)
+        if (!g_peers[i].used) {
+            BOOL on = TRUE;
+            setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (char *)&on, sizeof on);
+            int big = 1 << 20;
+            setsockopt(s, SOL_SOCKET, SO_SNDBUF, (char *)&big, sizeof big);
+            g_peers[i] = (Peer){ s, NULL, 0, 0, TRUE };
+            return i;
+        }
+    closesocket(s);
+    return -1;
+}
+
+static void drop_peer(int i, BOOL notify)
+{
+    if (!g_peers[i].used) return;
+    closesocket(g_peers[i].s);
+    free(g_peers[i].buf);
+    g_peers[i] = (Peer){ INVALID_SOCKET, NULL, 0, 0, FALSE };
+    if (notify) net_on_peer_lost(i);
+}
+
+static DWORD WINAPI net_thread(LPVOID unused)
+{
+    static BYTE udpbuf[65536];
+    while (g_run) {
+        fd_set rd;
+        FD_ZERO(&rd);
+        if (g_udp != INVALID_SOCKET) FD_SET(g_udp, &rd);
+        if (g_listen != INVALID_SOCKET) FD_SET(g_listen, &rd);
+        for (int i = 0; i < MAX_PEERS; i++) if (g_peers[i].used) FD_SET(g_peers[i].s, &rd);
+        struct timeval tv = { 0, 50000 };
+        if (select(0, &rd, NULL, NULL, &tv) <= 0) { net_on_tick(); continue; }
+
+        if (g_udp != INVALID_SOCKET && FD_ISSET(g_udp, &rd)) {
+            struct sockaddr_in from;
+            int fl = sizeof from;
+            int n = recvfrom(g_udp, (char *)udpbuf, sizeof udpbuf, 0, (struct sockaddr *)&from, &fl);
+            if (n > 0) net_on_udp(&from, udpbuf, (DWORD)n);
+        }
+        if (g_listen != INVALID_SOCKET && FD_ISSET(g_listen, &rd)) {
+            SOCKET c = accept(g_listen, NULL, NULL);
+            if (c != INVALID_SOCKET) {
+                int i = add_peer(c);
+                if (i >= 0) gl_log("net: peer %d connected", i);
+            }
+        }
+        for (int i = 0; i < MAX_PEERS; i++) {
+            Peer *p = &g_peers[i];
+            if (!p->used || !FD_ISSET(p->s, &rd)) continue;
+            if (p->cap - p->len < 65536) { p->cap = p->cap * 2 + 65536; p->buf = realloc(p->buf, p->cap); }
+            int n = recv(p->s, (char *)p->buf + p->len, (int)(p->cap - p->len), 0);
+            if (n <= 0) { gl_log("net: peer %d closed", i); drop_peer(i, TRUE); continue; }
+            p->len += (DWORD)n;
+            for (;;) {                                   /* complete frames */
+                if (p->len < 4) break;
+                DWORD flen = *(DWORD *)p->buf;
+                if (flen > (16u << 20)) { gl_log("net: peer %d bad frame", i); drop_peer(i, TRUE); break; }
+                if (p->len < 4 + flen) break;
+                net_on_tcp(i, p->buf + 4, flen);
+                if (!p->used) break;                     /* dropped by the handler */
+                memmove(p->buf, p->buf + 4 + flen, p->len - 4 - flen);
+                p->len -= 4 + flen;
+            }
+        }
+        net_on_tick();
+    }
+    return 0;
+}
+
+/* Test runs (GTA2_TEST=1) stay on 127.0.0.1: no firewall question on the user's screen. */
+static BOOL loopback_only(void)
+{
+    char t[4];
+    return GetEnvironmentVariableA("GTA2_TEST", t, sizeof t) && t[0] == '1';
+}
+
+BOOL net_lan_start(void)
+{
+    if (g_run) return TRUE;
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    InitializeCriticalSection(&g_send_lock);
+    DWORD bind_ip = loopback_only() ? htonl(INADDR_LOOPBACK) : INADDR_ANY;
+
+    /* discovery: the first free port of GTA2_LAN_PORT..+GTA2_LAN_PORTS-1, so several games on one PC
+       each have their own; queries go to all of them */
+    g_udp = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    BOOL on = TRUE;
+    setsockopt(g_udp, SOL_SOCKET, SO_BROADCAST, (char *)&on, sizeof on);
+    struct sockaddr_in a = { 0 };
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = bind_ip;
+    int port;
+    for (port = GTA2_LAN_PORT; port < GTA2_LAN_PORT + GTA2_LAN_PORTS; port++) {
+        a.sin_port = htons((u_short)port);
+        if (!bind(g_udp, (struct sockaddr *)&a, sizeof a)) break;
+    }
+    if (port == GTA2_LAN_PORT + GTA2_LAN_PORTS) gl_log("net: no free discovery port (%d)", WSAGetLastError());
+
+    g_listen = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    a.sin_port = 0;
+    bind(g_listen, (struct sockaddr *)&a, sizeof a);
+    listen(g_listen, 8);
+    int al = sizeof a;
+    getsockname(g_listen, (struct sockaddr *)&a, &al);
+    g_tcp_port = ntohs(a.sin_port);
+
+    g_run = TRUE;
+    g_thread = CreateThread(NULL, 0, net_thread, NULL, 0, NULL);
+    gl_log("net: LAN up%s, discovery UDP %d, session TCP %u", loopback_only() ? " (test: loopback only)" : "", port, g_tcp_port);
+    return g_udp != INVALID_SOCKET && g_listen != INVALID_SOCKET;
+}
+void net_stop(void)
+{
+    if (!g_run) return;
+    g_run = FALSE;
+    if (g_thread && GetCurrentThreadId() != GetThreadId(g_thread)) WaitForSingleObject(g_thread, 2000);
+    CloseHandle(g_thread);
+    g_thread = NULL;
+    for (int i = 0; i < MAX_PEERS; i++) drop_peer(i, FALSE);
+    closesocket(g_udp); closesocket(g_listen);
+    g_udp = g_listen = INVALID_SOCKET;
+}
+
+/* drops all session connections, keeps discovery running */
+void net_close_peers(void)
+{
+    for (int i = 0; i < MAX_PEERS; i++) drop_peer(i, FALSE);
+}
+
+void net_close_peer(int peer)
+{
+    if (peer >= 0 && peer < MAX_PEERS) drop_peer(peer, FALSE);
+}
+
+void net_broadcast(const void *data, DWORD len)
+{
+    struct sockaddr_in a = { 0 };
+    a.sin_family = AF_INET;
+    for (int port = GTA2_LAN_PORT; port < GTA2_LAN_PORT + GTA2_LAN_PORTS; port++) {
+        a.sin_port = htons((u_short)port);
+        if (!loopback_only()) {
+            a.sin_addr.s_addr = INADDR_BROADCAST;
+            sendto(g_udp, data, (int)len, 0, (struct sockaddr *)&a, sizeof a);
+        }
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);     /* other games on this PC, also without a network */
+        sendto(g_udp, data, (int)len, 0, (struct sockaddr *)&a, sizeof a);
+    }
+}
+
+void net_send_udp(const struct sockaddr_in *to, const void *data, DWORD len)
+{
+    sendto(g_udp, data, (int)len, 0, (const struct sockaddr *)to, sizeof *to);
+}
+
+int net_connect(DWORD ip, WORD port)
+{
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    struct sockaddr_in a = { 0 };
+    a.sin_family = AF_INET;
+    a.sin_port = htons(port);
+    a.sin_addr.s_addr = ip;
+    if (connect(s, (struct sockaddr *)&a, sizeof a)) {
+        gl_log("net: connect %s:%u failed (%d)", inet_ntoa(a.sin_addr), port, WSAGetLastError());
+        closesocket(s);
+        return -1;
+    }
+    return add_peer(s);
+}
+
+BOOL net_send(int peer, const void *data, DWORD len)
+{
+    if (peer < 0 || peer >= MAX_PEERS || !g_peers[peer].used) return FALSE;
+    EnterCriticalSection(&g_send_lock);
+    BOOL ok = send(g_peers[peer].s, (const char *)&len, 4, 0) == 4 &&
+              send(g_peers[peer].s, (const char *)data, (int)len, 0) == (int)len;
+    LeaveCriticalSection(&g_send_lock);
+    return ok;
+}

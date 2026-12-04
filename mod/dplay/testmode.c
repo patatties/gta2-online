@@ -368,6 +368,58 @@ static DWORD WINAPI quiet_thread(LPVOID p)
     }
 }
 
+/* visible test windows (GTA2_TEST_POS="x,y"): placed at x,y and never activated */
+static int g_pos_x, g_pos_y;
+static HWND (WINAPI *real_CreateWindowExA)(DWORD, LPCSTR, LPCSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
+static HWND WINAPI h_CreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR name, DWORD style, int x, int y, int w, int h,
+                                     HWND parent, HMENU menu, HINSTANCE inst, LPVOID param)
+{
+    if (!parent && !(style & WS_CHILD)) { x = g_pos_x; y = g_pos_y; ex &= ~WS_EX_TOPMOST; }
+    return real_CreateWindowExA(ex, cls, name, style, x, y, w, h, parent, menu, inst, param);
+}
+static BOOL WINAPI h_SetForegroundWindow(HWND h) { (void)h; return TRUE; }
+static HWND WINAPI h_SetActiveWindow(HWND h) { (void)h; return NULL; }
+static HWND WINAPI h_SetFocus(HWND h) { (void)h; return NULL; }
+
+/* several game instances on one PC (two players in a test): the game's "already running" checks see nothing */
+static HANDLE WINAPI h_OpenMutexA(DWORD access, BOOL inherit, LPCSTR name)
+{
+    gl_log("test: OpenMutexA(%s) -> not found", name ? name : "");
+    SetLastError(ERROR_FILE_NOT_FOUND);
+    return NULL;
+}
+static HWND (WINAPI *real_FindWindowExA)(HWND, HWND, LPCSTR, LPCSTR);
+static HWND WINAPI h_FindWindowExA(HWND parent, HWND after, LPCSTR cls, LPCSTR title)
+{
+    char c[64] = "";
+    if (cls && (ULONG_PTR)cls > 0xFFFF) lstrcpynA(c, cls, sizeof c);
+    gl_log("test: FindWindowExA(%s, %s)", c, title ? title : "");
+    return real_FindWindowExA(parent, after, cls, title);
+}
+
+/* safety net: a test instance never goes fullscreen (it would take the user's screen). gta2.exe gets the
+   renderer's Vid_SetMode through GetProcAddress; mode -2 is a window, anything else is fullscreen. */
+static int (WINAPI *real_Vid_SetMode)(void *, HWND, int);
+static int WINAPI h_Vid_SetMode(void *dev, HWND w, int mode)
+{
+    if (mode != -2) {
+        gl_log("test: the game asked for fullscreen (mode %d): test stopped to keep the user's screen free", mode);
+        TerminateProcess(GetCurrentProcess(), 3);
+    }
+    int r = real_Vid_SetMode(dev, w, mode);
+    RECT rc = { 0 };
+    GetClientRect(w, &rc);
+    gl_log("test: Vid_SetMode(window) -> %d, client %ldx%ld", r, rc.right, rc.bottom);
+    return r;
+}
+static FARPROC (WINAPI *real_GetProcAddress)(HMODULE, LPCSTR);
+static FARPROC WINAPI h_GetProcAddress(HMODULE m, LPCSTR name)
+{
+    FARPROC f = real_GetProcAddress(m, name);
+    if (f && (ULONG_PTR)name > 0xFFFF && !strcmp(name, "Vid_SetMode")) { real_Vid_SetMode = (void *)f; return (FARPROC)h_Vid_SetMode; }
+    return f;
+}
+
 static BOOL WINAPI h_ClipCursor(const RECT *r) { (void)r; return TRUE; }
 static BOOL WINAPI h_SetCursorPos(int x, int y) { (void)x; (void)y; return TRUE; }
 static HWND WINAPI h_SetCapture(HWND h) { (void)h; return NULL; }
@@ -378,6 +430,8 @@ void testmode_init(void)
 {
     char v[16];
     if (!GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) || v[0] != '1') return;
+    real_FindWindowExA = hooks_original("user32.dll", "FindWindowExA");
+    real_GetProcAddress = hooks_original("kernel32.dll", "GetProcAddress");
     InitializeCriticalSection(&g_lock);
     snprintf(g_shot_req, sizeof g_shot_req, "%s\\gta2-test-%lu.shot", g_game_dir, GetCurrentProcessId());
     snprintf(g_keys_req, sizeof g_keys_req, "%s\\gta2-test-%lu.keys", g_game_dir, GetCurrentProcessId());
@@ -386,8 +440,8 @@ void testmode_init(void)
     gl_log("test mode: volume %d%%, requests %s / .keys", vol, g_shot_req);
     CloseHandle(CreateThread(NULL, 0, quiet_thread, (LPVOID)(INT_PTR)vol, 0, NULL));
 
-    /* windowed, and the settings file is left alone */
-    portreg_set_volatile();
+    /* windowed; settings go to gta2-test-settings.ini (portreg.c) */
+
     portreg_override_dword("Screen", "start_mode", 0);
     portreg_override_dword("Screen", "do_play_movie", 0);   /* the intro movie crashes in a window (binkw32), see to-do.md */
 
@@ -398,6 +452,26 @@ void testmode_init(void)
         { "user32.dll", "ClipCursor", (void *)h_ClipCursor, 1 },
         { "user32.dll", "SetCursorPos", (void *)h_SetCursorPos, 1 },
         { "user32.dll", "SetCapture", (void *)h_SetCapture, 1 },
+        { "kernel32.dll", "OpenMutexA", (void *)h_OpenMutexA, 0 },
+        { "kernel32.dll", "GetProcAddress", (void *)h_GetProcAddress, 0 },
+        { "user32.dll", "FindWindowExA", (void *)h_FindWindowExA, 0 },
     };
     hooks_register(hooks, sizeof hooks / sizeof *hooks);
+
+    char pos[32];
+    if (GetEnvironmentVariableA("GTA2_TEST_POS", pos, sizeof pos)) {
+        sscanf(pos, "%d,%d", &g_pos_x, &g_pos_y);
+        real_CreateWindowExA = hooks_original("user32.dll", "CreateWindowExA");
+        /* the window shows without activation (STARTUPINFO SW_SHOWNOACTIVATE from the test helper);
+           the game may not take the foreground or the keyboard focus (dgVoodoo is left alone: hooking
+           these in dgVoodoo made its window procedure recurse until the stack overflowed) */
+        static const HookDef win[] = {
+            { "user32.dll", "CreateWindowExA", (void *)h_CreateWindowExA, 0 },
+            { "user32.dll", "SetForegroundWindow", (void *)h_SetForegroundWindow, 0 },
+            { "user32.dll", "SetActiveWindow", (void *)h_SetActiveWindow, 0 },
+            { "user32.dll", "SetFocus", (void *)h_SetFocus, 0 },
+        };
+        hooks_register(win, sizeof win / sizeof *win);
+        gl_log("test mode: visible window at %d,%d, never activated", g_pos_x, g_pos_y);
+    }
 }

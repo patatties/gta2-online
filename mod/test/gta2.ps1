@@ -1,8 +1,9 @@
-# Test helper: runs GTA2 / GTA2 Manager on a separate, invisible desktop ("gta2-test"), so a test
-# never takes the user's screen, focus, mouse or keyboard. Started with GTA2_TEST=1, dplayx.dll runs
+# Test helper: runs GTA2 / GTA2 Manager as visible test windows that never take the user's focus, mouse or
+# keyboard (or with -Hidden on an invisible desktop). Started with GTA2_TEST=1, dplayx.dll runs
 # in test mode: 10% volume, screenshots from inside the game, scripted keyboard (DirectInput).
 #
-#   gta2.ps1 start  [-Exe game|manager] [-Args '...'] [-GameDir dir]     prints the pid
+#   gta2.ps1 start  [-Exe game|manager] [-Args '...'] [-GameDir dir] [-Hidden]   prints the pid;
+#                   visible window top left that never takes focus, mouse or keyboard (-Hidden: invisible desktop)
 #   gta2.ps1 list                                   windows of the test processes
 #   gta2.ps1 shot   -Out file.png [-Id pid]         game: frame from inside the game (DirectDraw)
 #   gta2.ps1 wshot  -Out file.png [-Title regex]    any window (dialogs, GTA2 Manager): PrintWindow
@@ -22,7 +23,10 @@ param(
     [string]$Title = '.',
     [int]$X, [int]$Y, [switch]$Right,
     [string]$Keys, [int]$Hold = 120, [int]$Pause = 300,
-    [int]$Id, [string]$Text
+    [int]$Id, [string]$Text,
+    [switch]$Hidden,         # start: run on the invisible desktop instead of the user's screen
+    [string]$Pos = '0,0',    # start: window position x,y on the user's screen
+    [int]$Proc               # window commands: only windows of this process (several instances)
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path))
@@ -42,12 +46,21 @@ public static class TestDesk {
     [DllImport("user32", SetLastError=true, CharSet=CharSet.Unicode)] static extern IntPtr CreateDesktopW(string name, IntPtr dev, IntPtr mode, int flags, uint access, IntPtr sa);
     [DllImport("user32", SetLastError=true, CharSet=CharSet.Unicode)] static extern IntPtr OpenDesktopW(string name, int flags, bool inherit, uint access);
     [DllImport("user32", SetLastError=true)] static extern bool SetThreadDesktop(IntPtr d);
+    [DllImport("user32")] static extern IntPtr GetThreadDesktop(uint tid);
+    [DllImport("kernel32")] static extern uint GetCurrentThreadId();
     delegate bool EnumProc(IntPtr h, IntPtr l);
     [DllImport("user32")] static extern bool EnumDesktopWindows(IntPtr d, EnumProc cb, IntPtr l);
     [DllImport("user32")] static extern bool EnumChildWindows(IntPtr h, EnumProc cb, IntPtr l);
     [DllImport("user32", CharSet=CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
     [DllImport("user32", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
     [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32")] static extern IntPtr GetForegroundWindow();
+    // samples the foreground window for ms milliseconds; returns how often it belonged to process pid
+    public static int ForegroundHits(int pid, int ms) {
+        int hits = 0;
+        for (int t = 0; t < ms && hits == 0; t += 100) { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); if (p == pid) hits++; Thread.Sleep(100); }
+        return hits;
+    }
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32")] static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
@@ -70,10 +83,15 @@ public static class TestDesk {
     const uint DESKTOP_ALL = 0x01FF;
 
     public static int Start(string desk, string exe, string args, string dir) {
-        IntPtr h = CreateDesktopW(desk, IntPtr.Zero, IntPtr.Zero, 0, DESKTOP_ALL | 0x000F0000, IntPtr.Zero);
-        if (h == IntPtr.Zero) throw new Exception("CreateDesktop failed " + Marshal.GetLastWin32Error());
-        // the desktop lives as long as a process uses it; our handle is left open on purpose
-        var si = new STARTUPINFO(); si.cb = Marshal.SizeOf(si); si.desktop = "WinSta0\\" + desk;
+        var si = new STARTUPINFO(); si.cb = Marshal.SizeOf(si);
+        if (desk != "Default") {
+            IntPtr h = CreateDesktopW(desk, IntPtr.Zero, IntPtr.Zero, 0, DESKTOP_ALL | 0x000F0000, IntPtr.Zero);
+            if (h == IntPtr.Zero) throw new Exception("CreateDesktop failed " + Marshal.GetLastWin32Error());
+            // the desktop lives as long as a process uses it; our handle is left open on purpose
+            si.desktop = "WinSta0\\" + desk;
+        } else {
+            si.flags = 1; si.show = 4;   // STARTF_USESHOWWINDOW + SW_SHOWNOACTIVATE: the first ShowWindow does not activate
+        }
         PROCINFO pi;
         var cmd = new StringBuilder("\"" + exe + "\" " + args);
         if (!CreateProcessW(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, dir, ref si, out pi))
@@ -89,9 +107,13 @@ public static class TestDesk {
         T result = default(T); Exception err = null;
         var t = new Thread(() => {
             try {
-                IntPtr d = OpenDesktopW(desk, 0, false, DESKTOP_ALL);
-                if (d == IntPtr.Zero) throw new Exception("test desktop not found (nothing started?)");
-                if (!SetThreadDesktop(d)) throw new Exception("SetThreadDesktop " + Marshal.GetLastWin32Error());
+                IntPtr d;
+                if (desk == "Default") d = GetThreadDesktop(GetCurrentThreadId());   // the user's own desktop
+                else {
+                    d = OpenDesktopW(desk, 0, false, DESKTOP_ALL);
+                    if (d == IntPtr.Zero) throw new Exception("test desktop not found (nothing started?)");
+                    if (!SetThreadDesktop(d)) throw new Exception("SetThreadDesktop " + Marshal.GetLastWin32Error());
+                }
                 result = fn(d);
             } catch (Exception e) { err = e; }
         });
@@ -187,12 +209,34 @@ function Get-GamePid {
     $p[0].Id
 }
 $pids = [int[]]@(Get-TestPids)
+if ($Proc) { $pids = [int[]]@($Proc) }
+# window commands: the test windows are on the user's desktop, or on the invisible one (-Hidden start)
+if ($Action -ne 'start' -and $pids.Count) {
+    $Desk = 'Default'
+    try { if ([TestDesk]::List('Default', $pids) -notmatch '\S') { $Desk = 'gta2-test' } } catch { }
+}
 switch ($Action) {
     'start' {
         $env:GTA2_TEST = '1'          # dplayx.dll test mode
+        if (-not $Hidden) { $env:GTA2_TEST_POS = $Pos }   # visible: never activated, at -Pos (default top left)
+        $Desk = if ($Hidden) { 'gta2-test' } else { 'Default' }
         $file = if ($Exe -eq 'game') { 'gta2.exe' } else { 'gta2 manager.exe' }
-        $p = [TestDesk]::Start($Desk, (Join-Path $GameDir $file), $Args, $GameDir)
+        if ($Hidden) { $p = [TestDesk]::Start($Desk, (Join-Path $GameDir $file), $Args, $GameDir) }
+        else {
+            # Started through WMI, so the process does not inherit foreground rights from VS Code (a process
+            # started by the active app may activate its first window); it also shows without activation.
+            $envs = [string[]]@(Get-ChildItem env: | ForEach-Object { "$($_.Name)=$($_.Value)" })
+            $si = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]4; EnvironmentVariables = $envs }
+            $cmd = '"' + (Join-Path $GameDir $file) + '" ' + $Args
+            $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = $GameDir; ProcessStartupInformation = $si }
+            if ($r.ReturnValue -ne 0) { throw "Win32_Process.Create failed: $($r.ReturnValue)" }
+            $p = [int]$r.ProcessId
+        }
         "started $file pid $p"
+        if (-not $Hidden) {
+            $hits = [TestDesk]::ForegroundHits($p, 8000)
+            if ($hits) { Stop-Process -Id $p -Force; throw "test window took the foreground: stopped it" } else { 'focus check: never in the foreground (8 s)' }
+        }
     }
     'list' { [TestDesk]::List($Desk, $pids) }
     'dump' { [TestDesk]::Dump($Desk, $pids, $Title) }
@@ -228,7 +272,7 @@ switch ($Action) {
     'tab' { [TestDesk]::Tab($Desk, $pids, $Title, $Id) }
     'stop' {
         foreach ($p in $pids) { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue }
-        Remove-Item (Join-Path $GameDir 'gta2-test-*') -ErrorAction SilentlyContinue
+        Remove-Item (Join-Path $GameDir 'gta2-test-*.shot'), (Join-Path $GameDir 'gta2-test-*.keys') -ErrorAction SilentlyContinue   # gta2-test-settings.ini stays
         "stopped $($pids.Count) process(es)"
     }
 }

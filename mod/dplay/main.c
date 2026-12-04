@@ -38,57 +38,19 @@ void gl_log(const char *fmt, ...)
 static const GUID CLSID_DirectPlay_ = { 0xD1EB6D20, 0x8923, 0x11D0, { 0x9D, 0x97, 0x00, 0xA0, 0xC9, 0x0A, 0x43, 0xCB } };
 static const GUID CLSID_DirectPlayLobby_ = { 0x2FE8F810, 0xB2A5, 0x11D0, { 0xA7, 0x87, 0x00, 0x00, 0xF8, 0x03, 0xAB, 0xFC } };
 
-static void guid_str(REFGUID g, char *out)
-{
-    sprintf(out, "{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}", g->Data1, g->Data2, g->Data3,
-            g->Data4[0], g->Data4[1], g->Data4[2], g->Data4[3], g->Data4[4], g->Data4[5], g->Data4[6], g->Data4[7]);
-}
-
-#define DPERR_UNAVAILABLE ((HRESULT)0x8877021C)
 
 static HRESULT WINAPI (*real_CoCreateInstance)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID *);
 
 static HRESULT WINAPI h_CoCreateInstance(REFCLSID clsid, LPUNKNOWN outer, DWORD ctx, REFIID iid, LPVOID *out)
 {
-    if (IsEqualGUID(clsid, &CLSID_DirectPlay_) || IsEqualGUID(clsid, &CLSID_DirectPlayLobby_)) {
-        char c[40], i[40];
-        guid_str(clsid, c); guid_str(iid, i);
-        gl_log("CoCreateInstance %s %s -> not available yet", c, i);
-        if (out) *out = NULL;
-        return REGDB_E_CLASSNOTREG;
-    }
+    /* DirectPlay comes from this DLL, never from Windows (its DirectPlay feature stays off) */
+    if (IsEqualGUID(clsid, &CLSID_DirectPlay_)) return outer ? CLASS_E_NOAGGREGATION : dp_create(iid, out, FALSE);
+    if (IsEqualGUID(clsid, &CLSID_DirectPlayLobby_)) return outer ? CLASS_E_NOAGGREGATION : dp_create(iid, out, TRUE);
     return real_CoCreateInstance(clsid, outer, ctx, iid, out);
 }
 
 /* ---------------------------------------------------------------- dplayx exports (see dplayx.def) */
 
-HRESULT WINAPI DirectPlayCreate(GUID *sp, void **out, IUnknown *outer)
-{
-    (void)sp; (void)outer;
-    gl_log("DirectPlayCreate -> not available yet");
-    if (out) *out = NULL;
-    return DPERR_UNAVAILABLE;
-}
-
-HRESULT WINAPI DirectPlayLobbyCreateA(GUID *sp, void **out, IUnknown *outer, void *data, DWORD size)
-{
-    (void)sp; (void)outer; (void)data; (void)size;
-    gl_log("DirectPlayLobbyCreateA -> not available yet");
-    if (out) *out = NULL;
-    return DPERR_UNAVAILABLE;
-}
-
-HRESULT WINAPI DirectPlayLobbyCreateW(GUID *sp, void **out, IUnknown *outer, void *data, DWORD size)
-{
-    (void)sp; (void)outer; (void)data; (void)size;
-    gl_log("DirectPlayLobbyCreateW -> not available yet");
-    if (out) *out = NULL;
-    return DPERR_UNAVAILABLE;
-}
-
-HRESULT WINAPI DirectPlayEnumerateA(void *cb, void *ctx) { (void)cb; (void)ctx; return DPERR_UNAVAILABLE; }
-HRESULT WINAPI DirectPlayEnumerateW(void *cb, void *ctx) { (void)cb; (void)ctx; return DPERR_UNAVAILABLE; }
-HRESULT WINAPI DirectPlayEnumerate(void *cb, void *ctx) { (void)cb; (void)ctx; return DPERR_UNAVAILABLE; }
 HRESULT WINAPI DllCanUnloadNow(void) { return S_FALSE; }
 HRESULT WINAPI DllGetClassObject(REFCLSID c, REFIID i, void **out) { (void)c; (void)i; if (out) *out = NULL; return CLASS_E_CLASSNOTAVAILABLE; }
 HRESULT WINAPI DllRegisterServer(void) { return S_OK; }     /* never touches the registry */
@@ -167,6 +129,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         hooks_register(com, 1);
         testmode_init();
         patches_apply();
+        compat_init();
         managerui_init();
         hooks_apply_all();
     } else if (reason == DLL_PROCESS_DETACH) {

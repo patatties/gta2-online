@@ -192,8 +192,8 @@ void portreg_set_volatile(void) { g_volatile = TRUE; }
 static void save_file(void)
 {
     if (!g_dirty || g_volatile) return;
-    char tmp[MAX_PATH + 8];
-    snprintf(tmp, sizeof tmp, "%s.tmp", g_file);
+    char tmp[MAX_PATH + 24];
+    snprintf(tmp, sizeof tmp, "%s.%lu.tmp", g_file, GetCurrentProcessId());   /* the manager and the game may both save */
     FILE *f = fopen(tmp, "wb");
     if (!f) { gl_log("registry: cannot write %s", tmp); return; }
     fputs("REGEDIT4\r\n\r\n; GTA2 settings, kept in the game folder instead of the Windows registry (gta2-online).\r\n"
@@ -217,7 +217,11 @@ static void save_file(void)
         }
     }
     fclose(f);
-    if (MoveFileExA(tmp, g_file, MOVEFILE_REPLACE_EXISTING)) {
+    /* the file can be held for a moment by another process (OneDrive, the other GTA2 program) */
+    BOOL ok = FALSE;
+    for (int i = 0; i < 20 && !(ok = MoveFileExA(tmp, g_file, MOVEFILE_REPLACE_EXISTING)); i++) Sleep(50);
+    if (!ok && CopyFileA(tmp, g_file, FALSE)) { DeleteFileA(tmp); ok = TRUE; }
+    if (ok) {
         WIN32_FILE_ATTRIBUTE_DATA fa;
         if (GetFileAttributesExA(g_file, GetFileExInfoStandard, &fa)) g_loaded_time = fa.ftLastWriteTime;
         g_dirty = FALSE;
@@ -405,7 +409,10 @@ static LONG WINAPI h_RegQueryValueExA(HKEY h, LPCSTR name, LPDWORD res, LPDWORD 
     for (int i = 0; i < g_nover; i++) {
         size_t pl = strlen(path), kl = strlen(g_over[i].key);
         if (name && !_stricmp(name, g_over[i].name) && pl > kl && path[pl - kl - 1] == '\\' && !_stricmp(path + pl - kl, g_over[i].key))
+        {
+            gl_log("registry: %s : %s forced to %lu (test)", path, name, g_over[i].value);
             return copy_out(REG_DWORD, (BYTE *)&g_over[i].value, 4, type, data, size);
+        }
     }
     EnterCriticalSection(&g_lock);
     RegKey *k = find_key(path);
@@ -527,6 +534,14 @@ void portreg_init(const char *game_dir)
 {
     InitializeCriticalSection(&g_lock);
     snprintf(g_file, sizeof g_file, "%s\\gta2-settings.ini", game_dir);
+    char t[4];
+    if (GetEnvironmentVariableA("GTA2_TEST", t, sizeof t) && t[0] == '1') {
+        /* test runs use their own copy, shared by GTA2 Manager and the game it starts */
+        char real[MAX_PATH];
+        lstrcpynA(real, g_file, sizeof real);
+        snprintf(g_file, sizeof g_file, "%s\\gta2-test-settings.ini", game_dir);
+        if (GetFileAttributesA(g_file) == INVALID_FILE_ATTRIBUTES) CopyFileA(real, g_file, TRUE);
+    }
     HMODULE adv = LoadLibraryA("advapi32.dll");
     real_RegOpenKeyExA = (void *)GetProcAddress(adv, "RegOpenKeyExA");
     real_RegQueryValueExA = (void *)GetProcAddress(adv, "RegQueryValueExA");

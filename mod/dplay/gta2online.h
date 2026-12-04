@@ -32,9 +32,33 @@ void portreg_set_volatile(void);
 
 /* patches.c */
 void patches_apply(void);
+void compat_init(void);
 
 /* managerui.c */
 void managerui_init(void);
+
+/* dplay.c */
+HRESULT dp_create(REFIID iid, void **out, BOOL lobby);
+void guid_to_str(const GUID *g, char *out);
+
+/* net.c: LAN transport */
+#define GTA2_LAN_PORT 24680
+#define GTA2_LAN_PORTS 8
+struct sockaddr_in;
+BOOL net_lan_start(void);
+void net_stop(void);
+void net_close_peers(void);
+void net_close_peer(int peer);
+int net_connect(DWORD ip, WORD port);
+BOOL net_send(int peer, const void *data, DWORD len);
+void net_broadcast(const void *data, DWORD len);
+void net_send_udp(const struct sockaddr_in *to, const void *data, DWORD len);
+WORD net_tcp_port(void);
+/* session.c: called by the transport thread */
+void net_on_udp(const struct sockaddr_in *from, const BYTE *data, DWORD len);
+void net_on_tcp(int peer, const BYTE *data, DWORD len);
+void net_on_peer_lost(int peer);
+void net_on_tick(void);
 
 /* testmode.c */
 void testmode_init(void);
