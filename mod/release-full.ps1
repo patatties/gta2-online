@@ -30,3 +30,10 @@ if ($exists) {
     if ($LASTEXITCODE -ne 0) { throw 'release failed' }
 }
 "uploaded GTA2.exe $version ($commit) to $target release '$tag'"
+
+# and a copy in the user's OneDrive (Personal) folder Full-games
+$od = if ($env:OneDriveConsumer) { $env:OneDriveConsumer } else { Join-Path $env:USERPROFILE 'OneDrive' }
+$dest = Join-Path $od 'Full-games'
+New-Item -ItemType Directory -Force $dest | Out-Null
+Copy-Item $exe $dest -Force
+"copied $(Split-Path -Leaf $exe) to $dest"
