@@ -51,8 +51,11 @@ public static class TestDesk {
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32")] static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+    [DllImport("user32")] static extern bool RedrawWindow(IntPtr h, IntPtr r, IntPtr rgn, uint flags);
     [DllImport("user32")] static extern int GetDlgCtrlID(IntPtr h);
     [DllImport("user32")] static extern IntPtr GetDlgItem(IntPtr h, int id);
+    [DllImport("user32")] static extern IntPtr GetParent(IntPtr h);
+    [DllImport("user32")] static extern int MapWindowPoints(IntPtr from, IntPtr to, ref RECT r, int n);
     [DllImport("user32")] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
     [DllImport("user32", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, string l);
     [DllImport("user32")] static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
@@ -126,13 +129,16 @@ public static class TestDesk {
     public static string Dump(string desk, int[] pids, string title) {
         return OnDesk(desk, d => {
             var w = Find(d, pids, title); var sb = new StringBuilder();
-            EnumChildWindows(w, (h, l) => { sb.AppendFormat("{0,6} [{1}] '{2}'{3}\n", GetDlgCtrlID(h), Cls(h), Txt(h), IsWindowVisible(h) ? "" : " (hidden)"); return true; }, IntPtr.Zero);
+            EnumChildWindows(w, (h, l) => { RECT r; GetWindowRect(h, out r); MapWindowPoints(IntPtr.Zero, GetParent(h), ref r, 2);
+                sb.AppendFormat("{0,6} [{1}] '{2}' {3},{4} {5}x{6}{7}\n", GetDlgCtrlID(h), Cls(h), Txt(h), r.L, r.T, r.R - r.L, r.B - r.T, IsWindowVisible(h) ? "" : " (hidden)"); return true; }, IntPtr.Zero);
             return sb.ToString(); });
     }
 
     public static void WShot(string desk, int[] pids, string title, string file) {
         OnDesk(desk, d => {
             var w = Find(d, pids, title); RECT r; GetWindowRect(w, out r);
+            RedrawWindow(w, IntPtr.Zero, IntPtr.Zero, 0x0001 | 0x0004 | 0x0080 | 0x0100);   // INVALIDATE|ERASE|ALLCHILDREN|UPDATENOW
+            Thread.Sleep(200);
             using (var bmp = new Bitmap(Math.Max(1, r.R - r.L), Math.Max(1, r.B - r.T))) {
                 using (var g = Graphics.FromImage(bmp)) { IntPtr dc = g.GetHdc(); PrintWindow(w, dc, 2); g.ReleaseHdc(dc); }
                 bmp.Save(file, ImageFormat.Png);

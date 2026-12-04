@@ -24,6 +24,12 @@ own screens. Rules: only files inside the game folder, no registry, Rockstar fil
       process, in-game screenshots (DirectDraw Blt/Flip), scripted DirectInput keyboard, windowed forced,
       cursor never clipped/moved (also not by dgVoodoo), settings file not written during tests
 - [x] Crash log in `gta2-online.log` (faults with module+offset and a stack scan)
+- [x] GTA2 Manager tidied (mod/dplay/managerui.c, at runtime, exe untouched): Video keeps Resolution,
+      Display Mode, Lighting, Gamma, Exploding Scores, Play Movie; hidden: Frame Rate Limiter (stays on),
+      renderer/device choice, "Having video problems?/Special Recognition". Audio: 3D Sound hidden.
+      Welcome and Control unchanged
+- [x] Widescreen resolutions: dgVoodoo ExtraEnumeratedResolutions (desktop + 16:9/21:9) and an in-memory
+      patch of GTA2 Manager's exact-4:3 filter (mod/dplay/patches.c, original bytes checked)
 
 ## To do – multiplayer (LAN + Steam)
 
@@ -40,6 +46,11 @@ own screens. Rules: only files inside the game folder, no registry, Rockstar fil
 
 ## To do – other
 
+- [ ] Fullscreen widescreen: user to try (1920x1080, 3440x1440); HUD/view OK?
+- [ ] Windowed mode stays 640x480 whatever resolution is chosen: gta2.exe calls Vid_SetMode(-2) with the
+      window size, Dmavideo fails for anything but 640x480 and the game falls back to 640x480 (and to
+      fullscreen when that fails too: that is how start_mode once flipped to 1). Find out why (Dmavideo
+      Vid_SetMode windowed path) or check on the real desktop
 - [ ] Intro movie crashes in windowed mode (binkw32.dll+E7C8, write past a buffer); tests skip the movie.
       Check fullscreen, then fix windowed
 - [ ] Check fullscreen play with dgVoodoo on the user's screen (resolution, aspect, mouse)

@@ -30,6 +30,12 @@ void portreg_shutdown(void);
 void portreg_override_dword(const char *key, const char *name, DWORD value);
 void portreg_set_volatile(void);
 
+/* patches.c */
+void patches_apply(void);
+
+/* managerui.c */
+void managerui_init(void);
+
 /* testmode.c */
 void testmode_init(void);
 

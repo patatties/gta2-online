@@ -139,6 +139,23 @@ static HRESULT WINAPI h_CreateSurface(void *self, void *desc, void **out, void *
     return r;
 }
 
+/* test mode: log the display modes the renderer sees */
+typedef HRESULT (WINAPI *EnumModesCb)(void *desc, void *ctx);
+typedef struct { EnumModesCb cb; void *ctx; } EnumCtx;
+static HRESULT WINAPI log_mode(void *desc, void *ctx)
+{
+    DWORD *d = desc;   /* DDSURFACEDESC: size, flags, height, width, ... pixel format at +0x48 (bits at +0x54) */
+    gl_log("test: mode %lux%lu %lu bpp", d[3], d[2], d[0x54 / 4]);
+    EnumCtx *c = ctx;
+    return c->cb(desc, c->ctx);
+}
+typedef HRESULT (WINAPI *EnumModes_t)(void *, DWORD, void *, void *, EnumModesCb);
+static HRESULT WINAPI h_EnumDisplayModes(void *self, DWORD flags, void *desc, void *ctx, EnumModesCb cb)
+{
+    EnumCtx c = { cb, ctx };
+    return ((EnumModes_t)vorig(self, 8))(self, flags, desc, &c, log_mode);
+}
+
 static HRESULT WINAPI h_DDQueryInterface(void *self, REFIID iid, void **out)
 {
     HRESULT r = ((QI_t)vorig(self, DD_QI))(self, iid, out);
@@ -148,6 +165,7 @@ static HRESULT WINAPI h_DDQueryInterface(void *self, REFIID iid, void **out)
     static const GUID dd7 = { 0x15E65EC0, 0x3B9C, 0x11D2, { 0xB9, 0x2F, 0x00, 0x60, 0x97, 0x97, 0xEA, 0x5B } };
     if (SUCCEEDED(r) && out && *out && (IsEqualGUID(iid, &dd2) || IsEqualGUID(iid, &dd4) || IsEqualGUID(iid, &dd7))) {
         vpatch(*out, DD_QI, (void *)h_DDQueryInterface);
+        vpatch(*out, 8, (void *)h_EnumDisplayModes);
         vpatch(*out, DD_CREATESURFACE, (void *)h_CreateSurface);
     }
     return r;
@@ -160,11 +178,12 @@ static HRESULT WINAPI h_DirectDrawCreate(GUID *g, void **out, IUnknown *outer)
     if (SUCCEEDED(r) && out && *out) {
         vpatch(*out, DD_QI, (void *)h_DDQueryInterface);
         vpatch(*out, DD_CREATESURFACE, (void *)h_CreateSurface);
+        vpatch(*out, 8, (void *)h_EnumDisplayModes);
     }
     return r;
 }
 
-/* ---------------------------------------------------------------- keyboard (DirectInput8) */
+/* ------------------------------------------------------------------ keyboard (DirectInput8) */
 
 enum { DI_CREATEDEVICE = 3, DEV_ACQUIRE = 7, DEV_GETSTATE = 9, DEV_GETDATA = 10, DEV_SETCOOP = 13 };
 typedef HRESULT (WINAPI *CreateDevice_t)(void *, REFGUID, void **, void *);

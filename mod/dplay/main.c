@@ -166,6 +166,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         static const HookDef com[] = { { "ole32.dll", "CoCreateInstance", (void *)h_CoCreateInstance } };
         hooks_register(com, 1);
         testmode_init();
+        patches_apply();
+        managerui_init();
         hooks_apply_all();
     } else if (reason == DLL_PROCESS_DETACH) {
         portreg_shutdown();

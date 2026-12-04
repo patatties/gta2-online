@@ -79,6 +79,8 @@ $overrides = @{
     'General'     = @{ 'ScalingMode' = 'stretched_ar'; 'KeepWindowAspectRatio' = 'true'; 'CaptureMouse' = 'true' }
     'DirectX'     = @{ 'dgVoodooWatermark' = 'false'; 'VideoCard' = 'internal3D'; 'VRAM' = '256';
                        'DisableAltEnterToToggleScreenMode' = 'false'; 'AppControlledScreenMode' = 'true' }
+    # widescreen: GTA2 renders at any resolution; 'max' is the desktop resolution
+    'DirectXExt'  = @{ 'ExtraEnumeratedResolutions' = 'max, 1280x720, 1366x768, 1600x900, 1920x1080, 2560x1080, 2560x1440, 3440x1440, 3840x2160' }
 }
 $conf = Join-Path $GameDir 'dgVoodoo.conf'
 if ($Fresh -or -not (Test-Path $conf)) {
