@@ -38,6 +38,7 @@ void compat_init(void);
 void managerui_init(void);
 
 /* dplay.c */
+extern const GUID GTA2_SP_LAN, GTA2_SP_STEAM;
 HRESULT dp_create(REFIID iid, void **out, BOOL lobby);
 void guid_to_str(const GUID *g, char *out);
 
@@ -54,7 +55,24 @@ BOOL net_send(int peer, const void *data, DWORD len);
 void net_broadcast(const void *data, DWORD len);
 void net_send_udp(const struct sockaddr_in *to, const void *data, DWORD len);
 WORD net_tcp_port(void);
+/* steam.c: Steam transport; Steam players are connections STEAM_PEER_BASE.. */
+#define STEAM_PEER_BASE 16
+BOOL steam_present(void);
+BOOL steam_start(void);
+int steam_connect(unsigned long long sid);
+BOOL steam_send_peer(int peer, const void *data, DWORD len);
+void steam_send_to(unsigned long long sid, const void *data, DWORD len);
+void steam_close_peer(int peer);
+void steam_close_peers(void);
+void steam_query(const void *data, DWORD len);
+void steam_host(BOOL on, const WCHAR *game_name);
+void steam_joinable(BOOL joinable);
+const char *steam_name(void);
+
 /* session.c: called by the transport thread */
+void net_on_steam(unsigned long long sid, int peer, const void *data, DWORD len);
+void ses_set_steam(BOOL steam);
+void ses_init(void);
 void net_on_udp(const struct sockaddr_in *from, const BYTE *data, DWORD len);
 void net_on_tcp(int peer, const BYTE *data, DWORD len);
 void net_on_peer_lost(int peer);

@@ -418,6 +418,37 @@ static LONG WINAPI h_RegQueryValueExA(HKEY h, LPCSTR name, LPDWORD res, LPDWORD 
     RegKey *k = find_key(path);
     RegValue *v = k ? find_value(k, name) : NULL;
     LONG r = ERROR_FILE_NOT_FOUND;
+    /* Steam games: the player name is the Steam name, as long as the name is still the default
+       (GTA2 Manager fills in the computer name) */
+    const char *sn = NULL;
+    if (name && !_stricmp(name, "PlayerName") && strlen(path) > 8 && !_stricmp(path + strlen(path) - 8, "\\Network")) {
+        /* the game reads the name before it picks the connection: start Steam now when it is the
+           protocol chosen in GTA2 Manager (UseProtocold = the Steam service provider) */
+        RegValue *proto = find_value(k, "UseProtocold");
+        if (proto && proto->size == sizeof(GUID) && IsEqualGUID((GUID *)proto->data, &GTA2_SP_STEAM)) {
+            LeaveCriticalSection(&g_lock);
+            steam_start();
+            EnterCriticalSection(&g_lock);
+            k = find_key(path);
+            v = k ? find_value(k, name) : NULL;
+        }
+        sn = steam_name();
+    }
+    if (sn) {
+        char pc[64] = "";
+        DWORD pcn = sizeof pc;
+        GetComputerNameA(pc, &pcn);
+        if (!v || v->type != REG_SZ || !v->size || !_stricmp((char *)v->data, pc)) {
+            WCHAR w[64];
+            char a[64];
+            MultiByteToWideChar(CP_UTF8, 0, sn, -1, w, 64);
+            WideCharToMultiByte(CP_ACP, 0, w, -1, a, sizeof a, NULL, NULL);
+            a[19] = 0;                                   /* the name box takes about 20 characters */
+            gl_log("registry: player name = Steam name '%s'", a);
+            LeaveCriticalSection(&g_lock);
+            return copy_out(REG_SZ, (BYTE *)a, (DWORD)strlen(a) + 1, type, data, size);
+        }
+    }
     if (v) r = copy_out(v->type, v->data, v->size, type, data, size);
     LeaveCriticalSection(&g_lock);
     if (v) return r;

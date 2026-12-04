@@ -345,7 +345,7 @@ static BOOL address_sp(const void *addr, DWORD size, GUID *sp)
 
 static BOOL steam_available(void)
 {
-    return FALSE;   /* TODO: Steam transport (steam_api.dll, running Steam client); hidden until it works */
+    return steam_present();   /* steam_api.dll in the folder and the Steam client running */
 }
 
 static HRESULT WINAPI DP_EnumConnections(void *self, LPCGUID app, LPDPENUMCONNECTIONSCALLBACK cb, LPVOID ctx, DWORD flags)
@@ -393,6 +393,12 @@ static HRESULT WINAPI DP_InitializeConnection(void *self, LPVOID conn, DWORD fla
     }
     dp->sp = sp;
     dp->initialized = TRUE;
+    ses_set_steam(IsEqualGUID(&sp, &GTA2_SP_STEAM));
+    if (IsEqualGUID(&sp, &GTA2_SP_STEAM) && !steam_start()) {      /* early: the player name comes from Steam */
+        dp->initialized = FALSE;
+        gl_log("DP::InitializeConnection Steam: Steam is not available");
+        return DPERR_UNAVAILABLE;
+    }
     gl_log("DP::InitializeConnection %s (%s) flags %lX", IsEqualGUID(&sp, &GTA2_SP_LAN) ? "LAN" : "Steam", s, flags);
     return DP_OK;
 }

@@ -49,6 +49,7 @@ typedef struct {
     WCHAR name[64];
     BOOL haspass;
     DWORD ip; WORD port;              /* host address (LAN) */
+    unsigned long long sid;           /* host Steam ID (Steam), 0 on LAN */
     DWORD seen;                       /* GetTickCount of the last answer */
 } Found;
 
@@ -61,7 +62,7 @@ static struct {
     DPSESSIONDESC2 desc;
     WCHAR name[64], pass[64];
     int host_peer;                    /* client: connection to the host */
-    WORD peer_machine[16];            /* host: machine of each connection, 0 = not joined */
+    WORD peer_machine[STEAM_PEER_BASE + 16];   /* host: machine of each connection, 0 = not joined */
     Ent *ent[MAX_ENT]; int nent;
     QMsg *qhead, *qtail; DWORD qcount;
     Found found[32]; int nfound;
@@ -70,7 +71,11 @@ static struct {
 } S;
 
 static BOOL g_init;
-static void ensure_init(void)
+void ses_init(void);
+static void ensure_init(void) { ses_init(); }
+
+/* called once when the DLL loads: the transport threads may call in before the game opens a session */
+void ses_init(void)
 {
     if (g_init) return;
     g_init = TRUE;
@@ -299,7 +304,7 @@ static void send_out(const WBuf *b, int except_peer)
 {
     if (!S.open) return;
     if (S.host) {
-        for (int p = 0; p < 16; p++) if (S.peer_machine[p] && p != except_peer) net_send(p, b->p, b->n);
+        for (int p = 0; p < STEAM_PEER_BASE + 16; p++) if (S.peer_machine[p] && p != except_peer) net_send(p, b->p, b->n);
     } else if (S.host_peer >= 0) net_send(S.host_peer, b->p, b->n);
 }
 
@@ -416,14 +421,42 @@ static void apply(BYTE type, RBuf *r, int from_peer)
 
 /* ---------------------------------------------------------------- transport callbacks (net thread) */
 
-static void reply_info(const struct sockaddr_in *to)
+static BOOL g_steam;          /* transport of this process: Steam (TRUE) or LAN, set by InitializeConnection */
+void ses_set_steam(BOOL steam) { g_steam = steam; }
+
+/* "find games" to everyone who may host: LAN broadcast or Steam friends */
+static void disc_send(const void *data, DWORD len)
 {
-    WBuf b = w_begin(M_INFO);
-    w_u32(&b, net_tcp_port());
-    S.desc.dwCurrentPlayers = player_count();
-    w_desc(&b, &S.desc, S.name, S.pass[0] != 0);
-    net_send_udp(to, b.p, b.n);
-    free(b.p);
+    if (g_steam) steam_query(data, len); else net_broadcast(data, len);
+}
+
+/* game discovery, LAN (from = UDP sender) or Steam (sid) */
+static void discovery(const struct sockaddr_in *from, unsigned long long sid, BYTE type, RBuf *r)
+{
+    if (type == M_QUERY && S.open && S.host) {
+        GUID app;
+        r_guid(r, &app);
+        static const GUID null_guid;
+        if (r->bad || !(IsEqualGUID(&app, &null_guid) || IsEqualGUID(&app, &S.desc.guidApplication))) return;
+        WBuf b = w_begin(M_INFO);
+        w_u32(&b, from ? net_tcp_port() : 0);
+        S.desc.dwCurrentPlayers = player_count();
+        w_desc(&b, &S.desc, S.name, S.pass[0] != 0);
+        if (from) net_send_udp(from, b.p, b.n); else steam_send_to(sid, b.p, b.n);
+        free(b.p);
+    } else if (type == M_INFO) {
+        DWORD port = r_u32(r);
+        Found f = { 0 };
+        r_desc(r, &f.desc, f.name, &f.haspass);
+        if (!r->bad && !(S.open && S.host && IsEqualGUID(&f.desc.guidInstance, &S.desc.guidInstance))) {
+            if (from) { f.ip = from->sin_addr.s_addr; f.port = (WORD)port; } else f.sid = sid;
+            f.seen = GetTickCount();
+            int i;
+            for (i = 0; i < S.nfound; i++) if (IsEqualGUID(&S.found[i].desc.guidInstance, &f.desc.guidInstance)) break;
+            if (i == S.nfound && S.nfound < 32) S.nfound++;
+            if (i < 32) S.found[i] = f;
+        }
+    }
 }
 
 void net_on_udp(const struct sockaddr_in *from, const BYTE *data, DWORD len)
@@ -432,24 +465,28 @@ void net_on_udp(const struct sockaddr_in *from, const BYTE *data, DWORD len)
     if (r_u32(&r) != MAGIC) return;
     BYTE type = r_u8(&r);
     EnterCriticalSection(&S.lock);
-    if (type == M_QUERY && S.open && S.host) {
-        GUID app;
-        r_guid(&r, &app);
-        static const GUID null_guid;
-        if (!r.bad && (IsEqualGUID(&app, &null_guid) || IsEqualGUID(&app, &S.desc.guidApplication))) reply_info(from);
-    } else if (type == M_INFO) {
-        DWORD port = r_u32(&r);
-        Found f = { 0 };
-        r_desc(&r, &f.desc, f.name, &f.haspass);
-        if (!r.bad && !(S.open && S.host && IsEqualGUID(&f.desc.guidInstance, &S.desc.guidInstance))) {
-            f.ip = from->sin_addr.s_addr; f.port = (WORD)port; f.seen = GetTickCount();
-            int i;
-            for (i = 0; i < S.nfound; i++) if (IsEqualGUID(&S.found[i].desc.guidInstance, &f.desc.guidInstance)) break;
-            if (i == S.nfound && S.nfound < 32) S.nfound++;
-            if (i < 32) S.found[i] = f;
-        }
-    }
+    discovery(from, 0, type, &r);
     LeaveCriticalSection(&S.lock);
+}
+
+/* a Steam message: discovery, or a session frame from a Steam player (a new one only with JOIN) */
+void net_on_steam(unsigned long long sid, int peer, const void *data, DWORD len)
+{
+    RBuf r = { data, len, 0, FALSE };
+    if (r_u32(&r) != MAGIC) return;
+    BYTE type = r_u8(&r);
+    if (type == M_QUERY || type == M_INFO) {
+        EnterCriticalSection(&S.lock);
+        discovery(NULL, sid, type, &r);
+        LeaveCriticalSection(&S.lock);
+        return;
+    }
+    if (peer < 0) {
+        if (type != M_JOIN) return;
+        peer = steam_connect(sid);
+        if (peer < 0) return;
+    }
+    net_on_tcp(peer, data, len);
 }
 
 void net_on_tcp(int peer, const BYTE *data, DWORD len)
@@ -542,7 +579,7 @@ void net_on_tick(void)
     if (S.async && GetTickCount() - S.last_query > 1000) {
         S.last_query = GetTickCount();
         WBuf b = w_begin(M_QUERY); w_guid(&b, &S.query_app);
-        net_broadcast(b.p, b.n); free(b.p);
+        disc_send(b.p, b.n); free(b.p);
     }
     LeaveCriticalSection(&S.lock);
 }
@@ -551,7 +588,7 @@ void net_on_tick(void)
 
 static BOOL start_net(void)
 {
-    if (!S.net) S.net = net_lan_start();
+    if (!S.net) S.net = g_steam ? steam_start() : net_lan_start();
     return S.net;
 }
 
@@ -577,7 +614,7 @@ HRESULT ses_EnumSessions(BOOL w, DPSESSIONDESC2 *sd, DWORD timeout, LPDPENUMSESS
     if (first || !(flags & DPENUMSESSIONS_ASYNC)) {
         S.last_query = GetTickCount();
         WBuf b = w_begin(M_QUERY); w_guid(&b, &S.query_app);
-        net_broadcast(b.p, b.n); free(b.p);
+        disc_send(b.p, b.n); free(b.p);
     }
     LeaveCriticalSection(&S.lock);
     if (!(flags & DPENUMSESSIONS_ASYNC)) Sleep(timeout ? (timeout > 5000 ? 5000 : timeout) : 1000);
@@ -629,6 +666,7 @@ HRESULT ses_Open(BOOL w, DPSESSIONDESC2 *sd, DWORD flags)
         free(n); free(pw);
         S.desc.lpszSessionName = NULL; S.desc.lpszPassword = NULL;
         S.host = TRUE; S.open = TRUE; S.machine = 1; S.next_machine = 2; S.counter = 0;
+        if (g_steam) steam_host(TRUE, S.name);
         memset(S.peer_machine, 0, sizeof S.peer_machine);
         gl_log("session: hosting '%ls', max %lu players, flags %lX, user %lX %lX %lX %lX", S.name, S.desc.dwMaxPlayers,
                S.desc.dwFlags, S.desc.dwUser1, S.desc.dwUser2, S.desc.dwUser3, S.desc.dwUser4);
@@ -643,7 +681,7 @@ HRESULT ses_Open(BOOL w, DPSESSIONDESC2 *sd, DWORD flags)
     f = S.found[i];
     LeaveCriticalSection(&S.lock);
 
-    int peer = net_connect(f.ip, f.port);
+    int peer = f.sid ? steam_connect(f.sid) : net_connect(f.ip, f.port);
     if (peer < 0) return DPERR_NOCONNECTION;
     EnterCriticalSection(&S.lock);
     S.host = FALSE; S.host_peer = peer; S.open = TRUE;
@@ -671,6 +709,7 @@ HRESULT ses_Close(void)
         WBuf b = w_begin(M_BYE); send_out(&b, -1); free(b.p);
         net_close_peers();
         gl_log("session: closed");
+        if (g_steam) steam_host(FALSE, NULL);
     }
     S.open = FALSE; S.host = FALSE; S.host_peer = -1; S.async = FALSE;
     while (S.nent) free_ent(S.ent[--S.nent]);
@@ -831,6 +870,7 @@ HRESULT ses_SetSessionDesc(BOOL w, const DPSESSIONDESC2 *sd)
     gl_log("session: desc set, flags %lX max %lu user %lX %lX %lX %lX", S.desc.dwFlags, S.desc.dwMaxPlayers,
            S.desc.dwUser1, S.desc.dwUser2, S.desc.dwUser3, S.desc.dwUser4);
     WBuf b = w_begin(M_SESS); w_desc(&b, &S.desc, S.name, S.pass[0] != 0); send_out(&b, -1); free(b.p);
+    if (g_steam) steam_joinable(!(S.desc.dwFlags & (DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED)));
     LeaveCriticalSection(&S.lock);
     return DP_OK;
 }

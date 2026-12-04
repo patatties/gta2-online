@@ -156,10 +156,12 @@ void net_stop(void)
 void net_close_peers(void)
 {
     for (int i = 0; i < MAX_PEERS; i++) drop_peer(i, FALSE);
+    steam_close_peers();
 }
 
 void net_close_peer(int peer)
 {
+    if (peer >= STEAM_PEER_BASE) { steam_close_peer(peer); return; }
     if (peer >= 0 && peer < MAX_PEERS) drop_peer(peer, FALSE);
 }
 
@@ -200,6 +202,7 @@ int net_connect(DWORD ip, WORD port)
 
 BOOL net_send(int peer, const void *data, DWORD len)
 {
+    if (peer >= STEAM_PEER_BASE) return steam_send_peer(peer, data, len);
     if (peer < 0 || peer >= MAX_PEERS || !g_peers[peer].used) return FALSE;
     EnterCriticalSection(&g_send_lock);
     BOOL ok = send(g_peers[peer].s, (const char *)&len, 4, 0) == 4 &&

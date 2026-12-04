@@ -123,6 +123,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         gl_log("gta2-online %s loaded, game folder %s", GTA2_VERSION, g_game_dir);
 
         AddVectoredExceptionHandler(1, fault_logger);
+        ses_init();
         portreg_init(g_game_dir);
         real_CoCreateInstance = hooks_original("ole32.dll", "CoCreateInstance");
         static const HookDef com[] = { { "ole32.dll", "CoCreateInstance", (void *)h_CoCreateInstance } };

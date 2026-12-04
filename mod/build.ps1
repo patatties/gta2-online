@@ -101,3 +101,6 @@ Write-Host "dgVoodoo2 $dgv in place"
 # attr1 and attr2: the game stopped with "Couldn't find attract mode file data\attract\attr3.rep".
 $attr3 = Join-Path $GameDir 'data\attract\attr3.rep'
 if (-not (Test-Path $attr3)) { Copy-Item (Join-Path $GameDir 'data\attract\attr1.rep') $attr3; Write-Host 'added data\attract\attr3.rep' }
+
+# ---- 5. Steam: Valve's 32-bit steam_api.dll (redistributable), used when Steam is running
+Install-Built (Join-Path $mod 'steam\steam_api.dll') (Join-Path $GameDir 'steam_api.dll')

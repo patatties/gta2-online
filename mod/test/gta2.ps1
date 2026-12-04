@@ -2,7 +2,7 @@
 # keyboard (or with -Hidden on an invisible desktop). Started with GTA2_TEST=1, dplayx.dll runs
 # in test mode: 10% volume, screenshots from inside the game, scripted keyboard (DirectInput).
 #
-#   gta2.ps1 start  [-Exe game|manager] [-Args '...'] [-GameDir dir] [-Hidden]   prints the pid;
+#   gta2.ps1 start  [-Exe game|manager] [-GameArgs '...'] [-GameDir dir] [-Hidden]   prints the pid;
 #                   visible window top left that never takes focus, mouse or keyboard (-Hidden: invisible desktop)
 #   gta2.ps1 list                                   windows of the test processes
 #   gta2.ps1 shot   -Out file.png [-Id pid]         game: frame from inside the game (DirectDraw)
@@ -12,12 +12,13 @@
 #   gta2.ps1 cmd    -Id n [-Title regex]            WM_COMMAND (button id)
 #   gta2.ps1 text   -Id n -Text s [-Title regex]    WM_SETTEXT on a dialog control
 #   gta2.ps1 tab    -Id n [-Title regex]            property sheet page (GTA2 Manager tabs)
+#   gta2.ps1 select -Id ctrl -X index [-Title regex]  pick a list or combo box item
 #   gta2.ps1 dump   [-Title regex]                  child controls (id, class, text)
 #   gta2.ps1 stop
 param(
-    [Parameter(Position = 0, Mandatory)][ValidateSet('start', 'list', 'shot', 'wshot', 'keys', 'click', 'cmd', 'text', 'tab', 'dump', 'stop')][string]$Action,
+    [Parameter(Position = 0, Mandatory)][ValidateSet('start', 'list', 'shot', 'wshot', 'keys', 'click', 'cmd', 'text', 'tab', 'select', 'dump', 'stop')][string]$Action,
     [ValidateSet('game', 'manager')][string]$Exe = 'game',
-    [string]$Args = '',
+    [string]$GameArgs = '',
     [string]$GameDir,
     [string]$Out,
     [string]$Title = '.',
@@ -186,6 +187,24 @@ public static class TestDesk {
         OnDesk(desk, d => { var w = Find(d, pids, title); SendMessageW(w, 0x0465, (IntPtr)index, IntPtr.Zero); return 0; });   // PSM_SETCURSEL
     }
 
+    // control with this id anywhere below the window (also on property sheet pages)
+    static IntPtr FindCtl(IntPtr w, int id) {
+        IntPtr found = IntPtr.Zero;
+        EnumChildWindows(w, (h, l) => { if (GetDlgCtrlID(h) == id && IsWindowVisible(h)) { found = h; return false; } return true; }, IntPtr.Zero);
+        return found;
+    }
+
+    // list box / combo box: select item index and tell the dialog (LBN_SELCHANGE / CBN_SELCHANGE)
+    public static void Select(string desk, int[] pids, string title, int id, int index) {
+        OnDesk(desk, d => {
+            var w = Find(d, pids, title); var c = FindCtl(w, id);
+            if (c == IntPtr.Zero) throw new Exception("no control " + id);
+            bool combo = Cls(c).ToLower().Contains("combo");
+            SendMessageW(c, combo ? 0x014Eu : 0x0186u, (IntPtr)index, IntPtr.Zero);          // CB_SETCURSEL / LB_SETCURSEL
+            PostMessageW(GetParent(c), 0x0111, (IntPtr)((1 << 16) | id), c);                   // WM_COMMAND, SELCHANGE = 1
+            return 0; });
+    }
+
     public static void SetText(string desk, int[] pids, string title, int id, string text) {
         OnDesk(desk, d => { var w = Find(d, pids, title); SendMessageW(GetDlgItem(w, id), 0x000C, IntPtr.Zero, text); return 0; });
     }
@@ -221,13 +240,13 @@ switch ($Action) {
         if (-not $Hidden) { $env:GTA2_TEST_POS = $Pos }   # visible: never activated, at -Pos (default top left)
         $Desk = if ($Hidden) { 'gta2-test' } else { 'Default' }
         $file = if ($Exe -eq 'game') { 'gta2.exe' } else { 'gta2 manager.exe' }
-        if ($Hidden) { $p = [TestDesk]::Start($Desk, (Join-Path $GameDir $file), $Args, $GameDir) }
+        if ($Hidden) { $p = [TestDesk]::Start($Desk, (Join-Path $GameDir $file), $GameArgs, $GameDir) }
         else {
             # Started through WMI, so the process does not inherit foreground rights from VS Code (a process
             # started by the active app may activate its first window); it also shows without activation.
             $envs = [string[]]@(Get-ChildItem env: | ForEach-Object { "$($_.Name)=$($_.Value)" })
             $si = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]4; EnvironmentVariables = $envs }
-            $cmd = '"' + (Join-Path $GameDir $file) + '" ' + $Args
+            $cmd = '"' + (Join-Path $GameDir $file) + '" ' + $GameArgs
             $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = $GameDir; ProcessStartupInformation = $si }
             if ($r.ReturnValue -ne 0) { throw "Win32_Process.Create failed: $($r.ReturnValue)" }
             $p = [int]$r.ProcessId
@@ -270,6 +289,7 @@ switch ($Action) {
     'cmd' { [TestDesk]::Cmd($Desk, $pids, $Title, $Id) }
     'text' { [TestDesk]::SetText($Desk, $pids, $Title, $Id, $Text) }
     'tab' { [TestDesk]::Tab($Desk, $pids, $Title, $Id) }
+    'select' { [TestDesk]::Select($Desk, $pids, $Title, $Id, $X) }
     'stop' {
         foreach ($p in $pids) { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue }
         Remove-Item (Join-Path $GameDir 'gta2-test-*.shot'), (Join-Path $GameDir 'gta2-test-*.keys') -ErrorAction SilentlyContinue   # gta2-test-settings.ini stays

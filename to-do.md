@@ -52,9 +52,18 @@ FRAGS, TIME LIMIT, COPS, GAME SPEED; JOINER LOBBY), USING IDIRECTPLAY3 (UNICODE)
       FULLSCREEN; GTA2.EXE NOW SEES 16 BIT (GETDEVICECAPS HOOK)
 - [X] TESTED (2026-12-04, TWO INSTANCES ON ONE PC, MOD/TEST/LAN2.PS1): GAME FOUND, JOIN, LOBBY ON BOTH,
       SETTINGS SYNCED, CHAT, START, FRAG GAME RUNS ON BOTH WITH TWO PLAYERS, SCRIPTED MOVEMENT, NO FAULTS
-- [ ] Steam transport: steam_api.dll (32-bit), friends lobby + invite, `ISteamNetworkingMessages`
+- [x] Steam transport (mod/dplay/steam.c, 2026-12-04): "Steam" in Protocols Available when steam_api.dll is
+      in the folder and Steam runs; host = friends-only Steam lobby + rich presence; "find games" goes to
+      friends in a lobby of this app and to friends whose invite / "Join game" was accepted; session frames
+      reliable over ISteamNetworkingMessages (relay, no port forwarding). Player name = Steam name while
+      the name is still the default (computer name)
+- [x] AppID: 480 (Spacewar). GTA2 has AppID 12180 but was delisted in May 2013 and the user's account
+      does not own it (SteamAPI_Init: "ConnectToGlobalUser failed"); friends could not buy it either.
+      steam_appid.txt in the folder can override it (then every player needs the same)
+- [ ] Steam join test: needs a second Steam account / a friend (Steam cannot deliver messages to yourself;
+      tested on one PC: Steam start, lobby creation, rich presence, Steam name)
+- [ ] Steam invite from inside the game (overlay invite dialog), e.g. on a lobby button
 - [ ] Test: two PCs on a real LAN (Windows will ask once to allow gta2.exe through the firewall), then Steam with two accounts
-- [ ] Steam transport hidden in the protocol list until it works
 - [ ] Full network game (frag/tag/score) without desync
 
 ## To do – other
