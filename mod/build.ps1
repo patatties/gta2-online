@@ -51,7 +51,7 @@ if (-not $cc) { throw 'llvm-mingw not found: unpack an llvm-mingw ucrt-x86_64 re
 $src = Get-ChildItem (Join-Path $mod 'dplay\*.c') | ForEach-Object FullName
 $dll = Join-Path $build 'dplayx.dll'
 $ErrorActionPreference = 'Continue'   # compiler warnings go to stderr
-& $cc -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -shared -s -static "-DGTA2_VERSION_RAW=$version" "-Wl,-Map=$(Join-Path $build dplayx.map)" -o $dll @src (Join-Path $mod 'dplay\dplayx.def') -lws2_32 -lole32 -luuid -lgdi32 -lshlwapi 2>&1 | ForEach-Object { "$_" }
+& $cc -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -shared -s -static "-DGTA2_VERSION_RAW=$version" "-Wl,-Map=$(Join-Path $build dplayx.map)" -o $dll @src (Join-Path $mod 'dplay\dplayx.def') -lws2_32 -lole32 -luuid -lgdi32 -lshlwapi -lwinmm 2>&1 | ForEach-Object { "$_" }
 $ok = $LASTEXITCODE -eq 0
 $ErrorActionPreference = 'Stop'
 if (-not $ok) { throw 'dplayx.dll build failed' }

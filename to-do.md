@@ -60,6 +60,7 @@ FRAGS, TIME LIMIT, COPS, GAME SPEED; JOINER LOBBY), USING IDIRECTPLAY3 (UNICODE)
 - [x] AppID: 480 (Spacewar). GTA2 has AppID 12180 but was delisted in May 2013 and the user's account
       does not own it (SteamAPI_Init: "ConnectToGlobalUser failed"); friends could not buy it either.
       steam_appid.txt in the folder can override it (then every player needs the same)
+- [x] Lower latency (v0.2.0, 2026-12-04): GTA2 waits each frame until every player's packets are in, so delay per message counts. Steam: sends without Nagle delay (k_nSteamNetworkingSend_NoNagle), receive thread checks every 1 ms with a 1 ms Windows timer while a Steam player is connected (was Sleep(1)/Sleep(10) at 15.6 ms resolution). LAN was already event-driven with TCP_NODELAY. LAN 2-instance test passed, Steam host/lobby OK; effect on a real Steam game still to measure
 - [ ] Steam join test: needs a second Steam account / a friend (Steam cannot deliver messages to yourself;
       tested on one PC: Steam start, lobby creation, rich presence, Steam name)
 - [ ] Steam invite from inside the game (overlay invite dialog), e.g. on a lobby button

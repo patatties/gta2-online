@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <mmsystem.h>   /* timeBeginPeriod */
 
 #define SAPI __cdecl
 #define STEAM_APPID_DEFAULT "480"
@@ -33,7 +34,9 @@ _Static_assert(offsetof(FriendGameInfo, lobby) == 16, "FriendGameInfo_t layout")
 enum { CB_RICH_JOIN = 337, CB_LOBBY_JOIN = 333, CB_LOBBY_CREATED = 513, CB_CALL_DONE = 703,
        CB_MSG_SESSION_REQUEST = 1251, CB_MSG_SESSION_FAILED = 1252 };
 #define ID_STEAMID 16                 /* k_ESteamNetworkingIdentityType_SteamID */
-#define SEND_RELIABLE (8 | 32)        /* reliable (ordered on a channel), auto-restart a broken session */
+/* reliable (ordered on a channel), no Nagle delay (GTA2 waits for every player's packets each frame, so
+ * each message must go out at once), auto-restart a broken session */
+#define SEND_RELIABLE (8 | 1 | 32)
 
 static struct {
     HMODULE dll; BOOL ready, tried; int32_t pipe; uint64_t me; uint32_t appid;
@@ -266,6 +269,9 @@ static void callbacks(void)
 
 static DWORD WINAPI steam_thread(LPVOID unused)
 {
+    /* Sleep(1) lasts up to 15.6 ms with Windows' default timer: too slow for GTA2, which waits for every
+     * player's packets each frame. 1 ms timer while this thread runs. */
+    timeBeginPeriod(1);
     for (;;) {
         EnterCriticalSection(&st.lock);
         callbacks();
@@ -291,15 +297,17 @@ static DWORD WINAPI steam_thread(LPVOID unused)
             st.Release(m);
         }
         /* a player we have not heard from for 30 s is gone (the lobby pings run all the time) */
+        BOOL active = FALSE;                 /* a Steam player connected: check every millisecond */
         for (int i = 0; i < MAX_SPEERS; i++) {
             EnterCriticalSection(&st.lock);
+            if (st.peers[i].used) active = TRUE;
             BOOL gone = st.peers[i].used && now - st.peers[i].last > 30000;
             if (gone) { gl_log("steam: %s timed out", st.FriendName(st.friends, st.peers[i].sid)); steam_close_peer(STEAM_PEER_BASE + i); }
             LeaveCriticalSection(&st.lock);
             if (gone) net_on_peer_lost(STEAM_PEER_BASE + i);
         }
         net_on_tick();
-        Sleep(n ? 1 : 10);
+        Sleep(n || active ? 1 : 10);
     }
     return 0;
 }
