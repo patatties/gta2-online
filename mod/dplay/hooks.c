@@ -23,15 +23,21 @@ void *hooks_original(const char *dll, const char *func)
     return m ? (void *)GetProcAddress(m, func) : NULL;
 }
 
-/* 0 = not ours, 1 = game module, 2 = dgVoodoo (DDraw.dll, D3DImm.dll) */
+/* 0 = not ours, 1 = game module, 2 = dgVoodoo (DDraw.dll, D3DImm.dll), 3 = RTX mod (gta2dx9*.dll) */
 static int in_game_dir(HMODULE m)
 {
     char path[MAX_PATH];
     if (!GetModuleFileNameA(m, path, sizeof path)) return FALSE;
     size_t n = strlen(g_game_dir);
     if (_strnicmp(path, g_game_dir, n) || path[n] != '\\' || strchr(path + n + 1, '\\')) return FALSE;
+    const char *leaf = path + n + 1;
     /* dgVoodoo subclasses the game window itself: it only gets the hooks marked .dgvoodoo */
-    return _stricmp(path + n + 1, "ddraw.dll") && _stricmp(path + n + 1, "d3dimm.dll") ? 1 : 2;
+    if (!_stricmp(leaf, "ddraw.dll") || !_stricmp(leaf, "d3dimm.dll")) return 2;
+    /* RTX mode (rtx.c): the mod's renderer and video device read their own files beside gta2.exe and get
+       only the hooks marked .rtx; RTX Remix (d3d9.dll) is never touched */
+    if (!_strnicmp(leaf, "gta2dx9", 7)) return 3;
+    if (!_stricmp(leaf, "d3d9.dll")) return 0;
+    return 1;
 }
 
 static void patch_module(HMODULE m, int kind)
@@ -47,7 +53,9 @@ static void patch_module(HMODULE m, int kind)
         IMAGE_THUNK_DATA *iat = (IMAGE_THUNK_DATA *)(base + imp->FirstThunk);
         for (int h = 0; h < g_count; h++) {
             if (_stricmp(dll, g_hooks[h].dll)) continue;
+            if (kind == 1 && g_hooks[h].rtx == 2) continue;
             if (kind == 2 && !g_hooks[h].dgvoodoo) continue;
+            if (kind == 3 && !g_hooks[h].rtx) continue;
             void *target = hooks_original(g_hooks[h].dll, g_hooks[h].func);
             if (!target) continue;
             for (IMAGE_THUNK_DATA *t = iat; t->u1.Function; t++) {

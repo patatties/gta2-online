@@ -27,6 +27,17 @@ for your own use and is never part of this repository.
 Needs llvm-mingw (portable C compiler) in `mod\tools\llvm-mingw`. dgVoodoo2 is downloaded from its
 official GitHub release on the first build.
 
+### Optional: RTX path tracing (NVIDIA RTX cards, `GTA2.exe` only)
+
+GTA2 Manager > Video > "RTX path tracing (NVIDIA RTX)" switches to NVIDIA RTX Remix with the MIT-licensed
+[GTA2 RTX Remix Upgraded](https://github.com/kirmm3la/gta2-rtx-remix-upgraded) mod (based on
+[gebdag/gta2-rtx-remix](https://github.com/gebdag/gta2-rtx-remix)); "RTX voices" adds the mod's voice pack.
+The first time, GTA2 Manager downloads Remix Plus 1.5.1 and the mod 1.3 from their GitHub releases (about
+780 MB, checked against pinned SHA-256 hashes) and unpacks them to `Documents\My Games\GTA2\rtx` (about
+1.5 GB, plus caches). Nothing of NVIDIA's or the mod's is in this repository or in `GTA2.exe`; their own
+licenses apply. In network games the mod's settings that change the game (spawning, blood, gibs,
+auto-save, frame cap) are off, so RTX and normal players stay in sync. Delete the `rtx` folder to remove it.
+
 ## What is in the repo
 
 | Path | What |

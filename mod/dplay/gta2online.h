@@ -19,7 +19,8 @@ extern HMODULE g_self;
 void gl_log(const char *fmt, ...);
 
 /* hooks.c: import-table hooks, applied to the game's own modules (exe + DLLs in the game folder) */
-typedef struct HookDef { const char *dll; const char *func; void *hook; int dgvoodoo; } HookDef;   /* dgvoodoo: also patch dgVoodoo's DLLs */
+/* dgvoodoo: also patch dgVoodoo's DLLs; rtx: 1 = also the RTX mod's DLLs (gta2dx9*.dll), 2 = only those */
+typedef struct HookDef { const char *dll; const char *func; void *hook; int dgvoodoo; int rtx; } HookDef;
 void hooks_register(const HookDef *defs, int count);
 void hooks_apply_all(void);
 void *hooks_original(const char *dll, const char *func);
@@ -28,7 +29,22 @@ void *hooks_original(const char *dll, const char *func);
 void portreg_init(const char *game_dir);
 void portreg_shutdown(void);
 void portreg_override_dword(const char *key, const char *name, DWORD value);
+void portreg_override_string(const char *key, const char *name, const char *value);
+DWORD portreg_own_dword(const char *name, DWORD def);       /* our own settings (key "gta2-online" in the file) */
+void portreg_set_own_dword(const char *name, DWORD value);  /* written to the file at once */
 void portreg_set_volatile(void);
+
+/* rtx.c: optional RTX path tracing (NVIDIA RTX Remix + the GTA2 RTX Remix Upgraded mod), single exe only */
+BOOL rtx_relaunch(void);         /* gta2.exe outside the RTX folder with RTX on: started again from there */
+void rtx_init(void);             /* gta2.exe in the RTX folder: renderer settings and the mod's hooks */
+BOOL rtx_active(void);           /* this gta2.exe runs with the RTX renderer */
+BOOL rtx_net_game(void);         /* network game (lockstep): settings that change the simulation stay neutral */
+const char *rtx_dir(void);       /* Documents\My Games\GTA2\rtx; NULL in the folder build */
+BOOL rtx_gpu(char *name, size_t cap);   /* an NVIDIA RTX graphics card is present */
+BOOL rtx_installed(void);        /* Remix + mod unpacked */
+BOOL rtx_voices_installed(void);
+typedef void (*rtx_progress_fn)(void *ctx, const char *status);
+BOOL rtx_install(BOOL voices, rtx_progress_fn progress, void *ctx, char *err, size_t errcap);
 
 /* names.c: default multiplayer player names */
 const char *criminal_name_random(const char *avoid);

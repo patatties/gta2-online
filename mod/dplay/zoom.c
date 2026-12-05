@@ -19,6 +19,7 @@
  *
  * Test mode (GTA2_TEST=1): no real mouse or keys; GTA2_TEST_ZOOM=<factor> sets a fixed zoom-out.
  * The HUD target arrows and player name labels still use the game camera (local only, no desync).
+ * RTX renderer (rtx.c): only the wheel zoom; the mod frames the view at the desktop's aspect itself.
  */
 #include "gta2online.h"
 #include <stdio.h>
@@ -57,6 +58,7 @@ static BOOL g_test, g_input_ready, g_di_ok;
 static volatile LONG g_wheel;      /* WM_MOUSEWHEEL units not yet used */
 static HHOOK g_msg_hook;
 static int g_last_aspect;
+static BOOL g_rtx;                 /* RTX renderer (rtx.c): wheel zoom only */
 
 /* ---------------------------------------------------------------- patching */
 
@@ -158,11 +160,13 @@ static void __fastcall service_hook(BYTE *player, void *edx)
         if (zoom > 0) {
             update_factor();
             double k = 1.0 / g_cur;
-            if (w > 0 && h > 0 && w * 3 > h * 4) k *= (4.0 / 3.0) * h / w;   /* Hor+ */
+            /* RTX renderer: it frames the game's vertical extent at its own (desktop) aspect itself, and
+               GTA2's screen size only lays out its HUD there: no Hor+ here */
+            if (!g_rtx && w > 0 && h > 0 && w * 3 > h * 4) k *= (4.0 / 3.0) * h / w;   /* Hor+ */
             int z = (int)(zoom * k + 0.5);
             *(int *)(cam + CAM_ZOOM) = z > 0 ? z : 1;
             ((ThisNoArgs)VA_UPDATE_BOUNDS)(cam, NULL);
-            if (w > 0 && h > 0 && *(BYTE **)(ULONG_PTR)VA_VIEW_CAMERA == cam) {   /* drawn camera only; block rows: height/width of the screen (0.75 at 4:3, as the original) */
+            if (!g_rtx && w > 0 && h > 0 && *(BYTE **)(ULONG_PTR)VA_VIEW_CAMERA == cam) {   /* drawn camera only; block rows: height/width of the screen (0.75 at 4:3, as the original) */
                 int aspect = w * 3 == h * 4 ? 0x3000 : (int)((double)h * FIX_ONE / w + 0.5);
                 *(int *)(ULONG_PTR)VA_ASPECT = aspect;
                 if (aspect != g_last_aspect) { g_last_aspect = aspect; gl_log("zoom: screen %dx%d, block rows %.3f", w, h, aspect / (double)FIX_ONE); }
@@ -229,6 +233,7 @@ void zoom_init(void)
     }
 
     g_test = GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1';
+    g_rtx = rtx_active();
     if (g_test) {
         g_target = g_cur = 1.0;
         if (GetEnvironmentVariableA("GTA2_TEST_ZOOM", v, sizeof v)) g_target = g_cur = atof(v);
