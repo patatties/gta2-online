@@ -1,10 +1,10 @@
 # Drop-in test (background: invisible test desktop, no sound; -Visible: windows on the user's screen): A hosts alone with an open slot and starts the game; after
 # -Wait seconds B joins the running game, catches up and takes over the slot. Screenshots and log lines to -Out.
 param([string]$Out = (Join-Path $env:TEMP 'gta2-dropin'), [int]$Map = 0, [int]$Wait = 20, [int]$After = 25, [switch]$Visible, [switch]$Hidden, [string]$HostKeys = 'up*2000 right*300 up*2000', [string]$JoinKeys = '',   # -Hidden: no-op (background is the default); -HostKeys before the join, -JoinKeys after the handover
-      [switch]$Sync, [int]$SyncEvery = 100, [int]$LanPort = 0, [ValidateSet('', 'kill', 'quit')][string]$Leave = '', [switch]$Rejoin)
+      [switch]$Sync, [int]$SyncEvery = 100, [int]$LanPort = 0, [ValidateSet('', 'kill', 'quit', 'freeze')][string]$Leave = '', [switch]$Rejoin)
 # -Sync: lockstep desync probe on both (GTA2_SYNCPROBE, mod/dplay/syncprobe.c); at the end synccheck.ps1 compares the
 # joiner's recomputed ticks with the host's (same tick numbers: the joiner's game counts from 0 like the host's)
-# -Leave kill|quit: after -After seconds B leaves (process killed, or Esc + Enter in the game); -Rejoin: then C joins the
+# -Leave kill|quit|freeze: after -After seconds B leaves (process killed, Esc + Enter in the game, or suspended); -Rejoin: then C joins the
 # freed place (dynamic player slots, mod/dplay/slots.c); -Sync compares every joiner with the host
 $ErrorActionPreference = 'Stop'
 $t = Join-Path $PSScriptRoot 'gta2.ps1'
@@ -66,10 +66,13 @@ $pids = @($a, $b)
 if ($Leave) {
     # B leaves the running game: its ped goes at an agreed tick on the host, the place is free again
     if ($Leave -eq 'quit') { T keys -Id $b -Keys 'esc' | Out-Null; Start-Sleep 1; T keys -Id $b -Keys 'enter' | Out-Null; "joiner B quits (Esc, Enter)" }
-    else { Stop-Process -Id $b -Force; "joiner B killed" }
+    elseif ($Leave -eq 'freeze') {   # hangs without closing its connection: the host gives up on it after 4 s without input
+        Add-Type -Name Nt -Namespace G2 -MemberDefinition '[DllImport("ntdll")] public static extern int NtSuspendProcess(IntPtr h);'
+        [G2.Nt]::NtSuspendProcess((Get-Process -Id $b).Handle) | Out-Null; "joiner B frozen (suspended)"
+    } else { Stop-Process -Id $b -Force; "joiner B killed" }
     Start-Sleep 8
     try { T shot -Id $a -Out (Join-Path $Out "after-leave-$a.png") | Out-Null } catch { "no frame from $a : $_" }
-    if ($Leave -eq 'quit') { Start-Sleep 2; Stop-Process -Id $b -Force -ErrorAction SilentlyContinue }
+    if ($Leave -in 'quit', 'freeze') { Start-Sleep 2; Stop-Process -Id $b -Force -ErrorAction SilentlyContinue }
     if ($Rejoin) {
         # C takes the freed place: it recomputes the game incl. B's inputs and B's leave, then plays
         $c = Join-Game 'Again' 'rejoin-list.png'
