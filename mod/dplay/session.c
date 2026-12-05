@@ -1420,6 +1420,7 @@ HRESULT ses_Receive(BOOL w, DPID *from, DPID *to, DWORD flags, void *data, DWORD
     if (to) *to = m->to;
     if (!(flags & DPRECEIVE_PEEK)) netlog(m->sys ? "sys " : "recv", m->from, m->to, flags, data, need);
     if (!(flags & DPRECEIVE_PEEK)) {
+        if (m->sys == DPSYS_SETPLAYERORGROUPNAME && !m->snap.group) netnames_set(m->snap.id, m->snap.shortn);   /* GTA2 ignores it: write the name where GTA2 shows it */
         if (prev) prev->next = m->next; else S.qhead = m->next;
         if (S.qtail == m) S.qtail = prev;
         S.qcount--;

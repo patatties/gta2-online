@@ -47,6 +47,9 @@ void fps_init(void);
 /* syncprobe.c: lockstep desync detector for tests (GTA2_SYNCPROBE=1 or =<ticks>; gta2.exe only, off otherwise) */
 void syncprobe_init(void);
 
+/* netnames.c: a player's new name (drop-in) written into GTA2's own name storage, cosmetic only (gta2.exe 9.6f) */
+void netnames_set(DWORD id, const WCHAR *name);
+
 /* vfs.c: single-exe build (GTA2.exe): game data read from the exe, writes go to the saves folder */
 void vfs_init(void);
 const char *vfs_saves_dir(void);   /* NULL in the folder build */
