@@ -150,8 +150,8 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
       the relay, the recording and the bots
 - [ ] All machines must run a mod version with dynamic slots (an older client ignores M_SLOT and desyncs); LAN has no
       version check yet
-- [ ] A joiner always spawns at its place's start point (could use a restart zone like a respawn); no HUD arrow for a
-      player who joins later (CreatePlayerArrows not found in 9.6f), the "(left the game)" chat line is not shown in game
+- [ ] A joiner always spawns at its place's start point (could use a restart zone like a respawn); the HUD arrow for a
+      player who joins later (CreatePlayerArrows not found in 9.6f) and the "(left the game)" chat line are not verified
 - [ ] End screen lists empty places as "Open slot (QUITTER)" instead of hiding them; the joiner's end screen shows
       other joiners' names as "Open slot" (netnames only on the host)
 - [ ] Steam: user test with two accounts (join, leave, rejoin over the relay)
