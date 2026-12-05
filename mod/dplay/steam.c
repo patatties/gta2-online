@@ -344,6 +344,14 @@ BOOL steam_start(void)
     if (st.tried) return st.ready;
     st.tried = TRUE;
     InitializeCriticalSection(&st.lock);
+    /* Only the game itself uses Steam. GTA2 Manager stays open while the game runs; when it had Steam
+     * networking too, there were two processes for one Steam account and a friend's connection could end
+     * up in the Manager, which hosts nothing (2026-12-05: joins timed out). The Manager only needs
+     * steam_present() for the protocol list, which does not start Steam. */
+    char exe[MAX_PATH];
+    GetModuleFileNameA(NULL, exe, sizeof exe);
+    const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
+    if (_stricmp(base, "gta2.exe")) return FALSE;
     if (!load_dll()) { gl_log("steam: no steam_api.dll"); return FALSE; }
 #define SF(field, name) if (!(*(FARPROC *)&st.field = GetProcAddress(st.dll, name))) { gl_log("steam: %s missing", name); return FALSE; }
     SF(InitFlat, "SteamAPI_InitFlat") SF(GetHSteamPipe, "SteamAPI_GetHSteamPipe")
