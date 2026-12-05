@@ -102,8 +102,8 @@ No world state on the wire: pure input lockstep, so a late joiner can recompute 
       input blocked (inputgate.c), then the slot hands over at a frame ~1 s ahead. The joiner's EnumGroupPlayers lists
       only the members before its place, the rest follow its own ADDPLAYERTOGROUP (else GTA2 numbered it twice: NULL
       ped crash at 0x433BA0). Proven with the desync detector: in sync for 15 checkpoints incl. the joiner moving
-- [ ] Drop-in: the joiner's name stays "Open slot" on the other machines (end screen); send it at handover
-- [ ] Drop-in: tests with 3+ players and over Steam, then on by default (remove the GTA2_DROPIN gate)
+- [ ] Drop-in: the joiner's name stays "Open slot" on the other machines: GTA2 copies names at Start and ignores DPSYS_SETPLAYERORGROUPNAME later (we send it since 2026-12-05); needs the name written into GTA2's own player-name storage
+- [x] Drop-in on by default (GTA2_DROPIN=0 turns it off) after 3-player test: in sync for 18 checkpoints`r`n- [ ] Drop-in over Steam: user test with two accounts
 - [ ] A player who leaves becomes an open slot again (bot resumes at the frame they left), so someone can take the place
 - [ ] Network tests on one PC must use their own -LanPort (parallel runs saw each other's games)
 

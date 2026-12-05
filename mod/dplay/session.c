@@ -582,6 +582,18 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
                 g_catchup[peer] = 1; g_feed_at[peer] = GetTickCount();
                 gl_log("dropin: the joiner's player is in the game group, feeding the recording");
             }
+            if (g_dropin_peer[peer] && type == M_ADD) {   /* the joiner's player: only its name is new */
+                Ent *j = r_ent(&r), *slot = j ? find_ent(j->id) : NULL;
+                if (slot && !slot->local && j->shortn) {
+                    free(slot->shortn); free(slot->longn);
+                    slot->shortn = wdup(j->shortn); slot->longn = wdup(j->longn ? j->longn : j->shortn);
+                    QMsg *m = sysmsg(DPSYS_SETPLAYERORGROUPNAME); snap_ent(m, slot); queue(m);
+                    WBuf b = w_begin(M_NAME); w_u32(&b, slot->id); w_wstr(&b, slot->shortn); w_wstr(&b, slot->longn);
+                    send_out(&b, peer); free(b.p);
+                    gl_log("dropin: open slot %lX is now '%ls'", slot->id, slot->shortn);
+                }
+                if (j) free_ent(j);
+            }
             if (g_dropin_peer[peer] && (type == M_ADD || type == M_GADD || type == M_GDEL || type == M_DEL || type == M_DATA)) {
                 LeaveCriticalSection(&S.lock);
                 return;
@@ -1081,8 +1093,8 @@ static void dropin_pump(void)
 /* host: a running game can take a joiner when a slot is free; returns the slot or -1 */
 static int dropin_free_slot(void)
 {
-    static int on = -1;                       /* GTA2_DROPIN=1: joining running games (in development) */
-    if (on < 0) { char v[4]; on = GetEnvironmentVariableA("GTA2_DROPIN", v, sizeof v) && v[0] == '1'; }
+    static int on = -1;                       /* GTA2_DROPIN=0: no joining running games */
+    if (on < 0) { char v[4]; on = !(GetEnvironmentVariableA("GTA2_DROPIN", v, sizeof v) && v[0] == '0'); }
     if (!on || !S.host || !g_started) return -1;
     for (int k = 0; k < g_nbots; k++) if (g_bot[k].peer < 0 && !g_bot[k].handover) return k;
     return -1;
