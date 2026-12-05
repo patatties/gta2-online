@@ -43,7 +43,7 @@ Read [goal.md](goal.md) and [to-do.md](to-do.md), then continue with the first o
   Why: the user plays this exe and takes it to LAN parties, but Rockstar's files must not be shared publicly.
 - **Standalone:** only files in the game folder (folder build), or the temporary run folder plus `Documents\My Games\GTA2` (single exe). No registry keys, no system changes.
 - **Normal play stays normal:** fullscreen, normal sound, all levels open. Test settings come only from the test helper (`GTA2_TEST=1`).
-- **Tests** with `mod\test\gta2.ps1` (`-Hidden` = invisible desktop and silent; `-Exe single` for GTA2.exe, saves in `dist\test-saves`, run folder `%TEMP%\GTA2-test-run`, never the user's own).
+- **Tests** with `mod\test\gta2.ps1` (background by default: invisible desktop, volume 0; `-Visible` only when the user asks; `-Exe single` for GTA2.exe, saves in `dist\test-saves`, run folder `%TEMP%\GTA2-test-run`, never the user's own).
   - Never test while the user plays; never run test processes from the user's own exe paths (Windows keeps per-app volume per path).
   - Network tests: every parallel run uses its own `-LanPort`; the desync detector (`-Sync`) proves lockstep.
   - The helper only touches processes with a test marker.

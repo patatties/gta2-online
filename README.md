@@ -94,7 +94,7 @@ The installer is unpacked without running it. The build makes:
 | `mod/package` | install and uninstall scripts and the readme of the release zip |
 | `mod/launcher` | launcher of the one-file `GTA2.exe` (`mod/dplay/vfs.c` serves the game data from the exe) |
 | `mod/tools` | installer and InstallShield cabinet extractors, `pack.ps1` (builds `GTA2.exe`) |
-| `mod/test` | test helpers: windows that never take focus, mouse or keyboard; LAN, drop-in and desync tests |
+| `mod/test` | test helpers: run in the background (invisible desktop, no sound) or with `-Visible`; LAN, drop-in and desync tests |
 | `goal.md`, `to-do.md` | goals and work list |
 
 ## License and credits

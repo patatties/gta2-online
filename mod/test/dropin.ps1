@@ -1,6 +1,6 @@
-# Drop-in test (invisible test desktop, no sound): A hosts alone with an open slot and starts the game; after
+# Drop-in test (background: invisible test desktop, no sound; -Visible: windows on the user's screen): A hosts alone with an open slot and starts the game; after
 # -Wait seconds B joins the running game, catches up and takes over the slot. Screenshots and log lines to -Out.
-param([string]$Out = (Join-Path $env:TEMP 'gta2-dropin'), [int]$Map = 0, [int]$Wait = 20, [int]$After = 25, [switch]$Hidden, [string]$HostKeys = 'up*2000 right*300 up*2000', [string]$JoinKeys = '',   # -Hidden: invisible desktop, no sound; -HostKeys before the join, -JoinKeys after the handover
+param([string]$Out = (Join-Path $env:TEMP 'gta2-dropin'), [int]$Map = 0, [int]$Wait = 20, [int]$After = 25, [switch]$Visible, [switch]$Hidden, [string]$HostKeys = 'up*2000 right*300 up*2000', [string]$JoinKeys = '',   # -Hidden: no-op (background is the default); -HostKeys before the join, -JoinKeys after the handover
       [switch]$Sync, [int]$SyncEvery = 100, [int]$LanPort = 0)
 # -Sync: lockstep desync probe on both (GTA2_SYNCPROBE, mod/dplay/syncprobe.c); at the end synccheck.ps1 compares the
 # joiner's recomputed ticks with the host's (same tick numbers: the joiner's game counts from 0 like the host's)
@@ -25,7 +25,7 @@ $env:GTA2_SYNCPROBE = $(if ($Sync) { "$SyncEvery" } else { '' })
 $env:GTA2_SYNCPROBE_NUDGE = ''
 $env:GTA2_TEST_LANPORT = $(if ($LanPort) { "$LanPort" } else { '' })   # own discovery ports: parallel test runs never see each other's games
 $since = Get-Date
-if ($Hidden) { T start -Exe manager -Hidden } else { T start -Exe manager -Pos '0,0' }
+if ($Visible) { T start -Exe manager -Visible -Pos '0,0' } else { T start -Exe manager }
 T tab -Id 4 -Title 'GTA2 Manager'
 Start-Sleep 1
 T select -Id 1167 -X 0 -Title 'GTA2 Manager'     # LAN
@@ -44,7 +44,7 @@ Start-Sleep $Wait
 if ($HostKeys) { T keys -Id $a -Keys $HostKeys | Out-Null }
 
 $since = Get-Date
-if ($Hidden) { T start -GameArgs '-N' -Hidden } else { T start -GameArgs '-N' -Pos '0,520' }
+if ($Visible) { T start -GameArgs '-N' -Visible -Pos '0,520' } else { T start -GameArgs '-N' }
 $b = New-Pid 'gta2.exe'
 Start-Sleep 3
 T text -Proc $b -Title 'Network GTA2' -Id 1004 -Text 'Late'

@@ -1,7 +1,8 @@
-# LAN test with two game instances on this PC (visible test windows that never take focus/mouse/keyboard):
+# LAN test with two game instances on this PC (background: invisible test desktop, no sound; -Visible: windows on
+# the user's screen that never take focus/mouse/keyboard, 10% volume):
 # GTA2 Manager -> Network -> LAN -> Start Network Game (instance A, host), a second "gta2.exe -N" (B, joins),
 # A creates a game, B joins it, A presses Start. Screenshots go to -Out.
-param([string]$Out = (Join-Path $env:TEMP 'gta2-lan2'), [switch]$NoStart, [switch]$Steam, [switch]$Hidden, [int]$Bots = 0, [int]$Map = -1,   # -Hidden: invisible desktop, no sound; -Bots: open slots on the host; -Map: map list index   # -Steam: the Steam protocol instead of LAN
+param([string]$Out = (Join-Path $env:TEMP 'gta2-lan2'), [switch]$NoStart, [switch]$Steam, [switch]$Visible, [switch]$Hidden, [int]$Bots = 0, [int]$Map = -1,   # -Hidden: no-op (background is the default); -Bots: open slots on the host; -Map: map list index   # -Steam: the Steam protocol instead of LAN
       [switch]$Sync, [int]$SyncEvery = 100, [int]$LanPort = 0, [int]$Nudge = 0, [string]$Keys = '', [int]$Play = 15)
 # -Sync: lockstep desync probe on both (GTA2_SYNCPROBE, mod/dplay/syncprobe.c), checked at the end (synccheck.ps1);
 # -Nudge <tick>: the joiner's rand state is changed once at that game tick (proves the check finds a desync);
@@ -28,7 +29,7 @@ $env:GTA2_SYNCPROBE_NUDGE = ''
 $env:GTA2_TEST_LANPORT = $(if ($LanPort) { "$LanPort" } else { '' })   # own discovery ports: parallel test runs never see each other's games
 $since = Get-Date
 
-if ($Hidden) { T start -Exe manager -Hidden } else { T start -Exe manager -Pos '0,0' }
+if ($Visible) { T start -Exe manager -Visible -Pos '0,0' } else { T start -Exe manager }
 T tab -Id 4 -Title 'GTA2 Manager'
 Start-Sleep 1
 T select -Id 1167 -X $(if ($Steam) { 1 } else { 0 }) -Title 'GTA2 Manager'   # Protocols Available: LAN, Steam
@@ -38,7 +39,7 @@ $a = New-Pid 'gta2.exe'
 Start-Sleep 4
 $since = Get-Date
 if ($Nudge) { $env:GTA2_SYNCPROBE_NUDGE = "$Nudge" }   # the joiner only
-if ($Hidden) { T start -GameArgs '-N' -Hidden } else { T start -GameArgs '-N' -Pos '0,520' }
+if ($Visible) { T start -GameArgs '-N' -Visible -Pos '0,520' } else { T start -GameArgs '-N' }
 $env:GTA2_SYNCPROBE_NUDGE = ''
 $b = New-Pid 'gta2.exe'
 Start-Sleep 2
