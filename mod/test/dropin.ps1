@@ -1,6 +1,6 @@
 # Drop-in test (invisible test desktop, no sound): A hosts alone with an open slot and starts the game; after
 # -Wait seconds B joins the running game, catches up and takes over the slot. Screenshots and log lines to -Out.
-param([string]$Out = (Join-Path $env:TEMP 'gta2-dropin'), [int]$Map = 0, [int]$Wait = 20, [int]$After = 25, [switch]$Hidden)   # -Hidden: invisible desktop, no sound
+param([string]$Out = (Join-Path $env:TEMP 'gta2-dropin'), [int]$Map = 0, [int]$Wait = 20, [int]$After = 25, [switch]$Hidden, [string]$HostKeys = 'up*2000 right*300 up*2000', [string]$JoinKeys = '')   # -Hidden: invisible desktop, no sound; -HostKeys before the join, -JoinKeys after the handover
 $ErrorActionPreference = 'Stop'
 $t = Join-Path $PSScriptRoot 'gta2.ps1'
 $game = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'dist\GTA2'
@@ -35,7 +35,7 @@ Start-Sleep 1
 T cmd -Proc $a -Title 'Network GTA2' -Id 1021    # Start: free places become open slots
 Start-Sleep $Wait
 "host A = $a, game running $Wait s"
-T keys -Id $a -Keys 'up*2000 right*300 up*2000' | Out-Null
+if ($HostKeys) { T keys -Id $a -Keys $HostKeys | Out-Null }
 
 $since = Get-Date
 if ($Hidden) { T start -GameArgs '-N' -Hidden } else { T start -GameArgs '-N' -Pos '0,520' }
@@ -46,6 +46,8 @@ Start-Sleep 3
 T wshot -Proc $b -Title 'Network GTA2' -Out (Join-Path $Out 'join-list.png')
 T cmd -Proc $b -Title 'Network GTA2' -Id 1001    # Join (first game in the list)
 "joiner B = $b"
-Start-Sleep $After
+Start-Sleep 12
+if ($JoinKeys) { T keys -Id $b -Keys $JoinKeys | Out-Null; "keys to the joiner: $JoinKeys" }
+Start-Sleep ([Math]::Max(1, $After - 12))
 foreach ($p in $a, $b) { try { T shot -Id $p -Out (Join-Path $Out "game-$p.png") | Out-Null } catch { "no frame from $p : $_" } }
 Get-Content $log | Select-String "\[($a|$b)\]" | Select-String 'dropin|bots:|session:|lobby:|FAULT|left' | Select-Object -Last 25 | ForEach-Object { $_.Line.Substring(13) }
