@@ -110,11 +110,51 @@ No world state on the wire: pure input lockstep, so a late joiner can recompute 
       ped crash at 0x433BA0). Proven with the desync detector: in sync for 15 checkpoints incl. the joiner moving
 - [x] Drop-in: the joiner's name replaces "Open slot" on the other machines (netnames.c writes it into GTA2's three name copies: NetPlay player table, Player +0x83C, GameSession end-screen names; host end screen shows it, still in sync)
 - [x] Drop-in on by default (GTA2_DROPIN=0 turns it off) after 3-player test: in sync for 18 checkpoints`r`n- [ ] Drop-in over Steam: user test with two accounts
-- [ ] A player who leaves becomes an open slot again (bot resumes at the frame they left), so someone can take the place
+- [x] A player who leaves becomes an open slot again (2026-12-06, dynamic player slots below)
 - [x] No sound in the user's game (2026-12-05): test runs of the single exe ran from the same %TEMP%\GTA2-run\gta2.exe and set its session volume to 0%; Windows keeps that per exe path. Test runs now use %TEMP%\GTA2-test-run, and a normal start sets the game's own session back to 100% when it is below 5% or muted
 - [x] 60 fps drawing in network games too (2026-12-05, mod/dplay/fps.c): the network part of RunGameFrame runs the same calls in the same order, with blended extra draws between ticks and while the blocking receive waits for the other players (hooks at 0x46278F, 0x462794, 0x40C255); ticks stay at the game's rate (25/s at Normal), no extra draws during drop-in catch-up. LAN 2 instances with keys: 25.0 ticks/s, ~60 draws/s on both, in sync; drop-in: in sync for 14 checkpoints (host waiting 90% of each tick for the joiner, still 60 draws/s)
 - [ ] 60 fps in network games over Steam: user test (with latency the ticks come late; blending follows the measured tick interval, up to 2x the frame period)
 - [ ] Network tests on one PC must use their own -LanPort (parallel runs saw each other's games)
+
+## Dynamic player slots (branch dynplayers, 2026-12-06)
+
+Every network game runs with 6 places; a place without a human has no ped. Files: mod/dplay/slots.c (game side),
+tick.c (one shared per-tick hook at 0x461937, also used by syncprobe.c), session.c "dynamic slots" (host side),
+lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variants, standing open slots).
+
+- [x] Lobby: the map list shows each map once (its 6-player variant, item data = GTA2's map number); Start with 1..6
+      players, the rest become open slots (transport only: the bots tick for GTA2's lockstep, which keeps waiting for
+      6 inputs the whole game)
+- [x] Slot events (tick, place, empty/occupied) from the host, in-band right before its own frame message for its
+      tick T, applied at T+2 in the tick hook on every machine, recorded for drop-in at the same position. Open slots
+      empty from tick 0 (sent before the host's 08)
+- [x] Empty: weapons like Wasted, the player's own weapon objects back to the pool, Player::Disconnect,
+      Ped::Deallocate on ped and corpse, TagGame fugitive/quit flag. Not in the HUD score list; end screen "(QUITTER)"
+- [x] Occupied (drop-in handover): the place's PLAYER_PED command (copied while the map script loads) runs again ->
+      new ped at the place's start point, cameras, state fields, score/frag values 0, HUD colour. Not the score reset
+      0x4B7D50: it registers HUD digit textures again and the next draw crashed
+- [x] A joiner's view follows another player while its own place has no ped (Game +0x38/+0x1C, display only)
+- [x] A joiner recomputes its place with the place's recorded input (whoever played it before; key events stripped:
+      a quitter's Esc+Enter made the re-joiner quit itself) instead of its blocked local input (call at 0x462778)
+- [x] Leave: connection lost, PlayerQuit 05, or 4 s without input while the host waits (watchdog, before GTA2's 6 s
+      timeout): the bot takes over from the last relayed frame (explicit 01 with buttons 0 first), empty event, place
+      free; GiveUp 06 / PlayerQuit 05 never reach the games, the leaver's entity stays as the place's player. A joiner
+      takes the lowest free place (a lobby player's place too: it gets that machine number)
+- [x] Tests (all background, desync detector): host alone, 6 places: peds only for player 0 ("1:none .. 5:none");
+      lan2 host + lobby joiner with keys: in sync; drop-in: ped appears at the agreed tick, in sync 18 checkpoints;
+      drop-in joiner killed -> empty at tick 1512 ~0.1 s later, host plays on, new joiner takes the place and
+      replays the first joiner's join/input/leave: in sync 26-27 checkpoints; lobby joiner killed/quit + rejoin: in
+      sync 17; frozen joiner (suspended): given up after 4 s, no GiveUp; GTA2_DYNSLOTS=0: old drop-in still in sync.
+      Test options: dropin.ps1 -Leave kill|quit|freeze -Rejoin, lan2.ps1 -Leave kill|quit -Rejoin
+- [ ] The host leaving still ends the game for everyone (vanilla); host migration would need a new host to take over
+      the relay, the recording and the bots
+- [ ] All machines must run a mod version with dynamic slots (an older client ignores M_SLOT and desyncs); LAN has no
+      version check yet
+- [ ] A joiner always spawns at its place's start point (could use a restart zone like a respawn); no HUD arrow for a
+      player who joins later (CreatePlayerArrows not found in 9.6f), the "(left the game)" chat line is not shown in game
+- [ ] End screen lists empty places as "Open slot (QUITTER)" instead of hiding them; the joiner's end screen shows
+      other joiners' names as "Open slot" (netnames only on the host)
+- [ ] Steam: user test with two accounts (join, leave, rejoin over the relay)
 
 ## Release for your own GTA2 (2026-12-05)
 
@@ -131,7 +171,7 @@ No world state on the wire: pure input lockstep, so a late joiner can recompute 
 - [ ] Auto-update: installs of v0.3.0 and older have no updater; players must install the first release with update.c by hand once (say so in its release notes)
 - [x] Test helper: background (invisible desktop, volume 0) by default in gta2.ps1/lan2/dropin/bots; `-Visible` only on request
 - [ ] Game passwords: optional password per network game (host sets it, list shows it as protected, joiner is asked; LAN, Steam and drop-in) (sub-agent building)
-- [ ] Dynamic players: join and leave any time without AFK placeholder peds, player limit not bound to the map variant (sub-agent building, see research in to-do history)
+- [x] Dynamic players: join and leave any time without AFK placeholder peds, player limit not bound to the map variant (2026-12-06, see "Dynamic player slots")
 - [x] 60 fps drawing in network games too (fps.c net_run_frame, extra frames also while waiting for other players; LAN 25 ticks/s with ~60 draws/s, in sync incl. drop-in)
 - [x] Lobby browser (branch lobbybrowser, 2026-12-05): GTA2 Manager > Network lists "Steam (everyone)" (old
       "Steam" GUID, so the default is public) and "Steam (friends only)" (new GUID). Hosting creates a public or

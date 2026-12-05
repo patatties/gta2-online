@@ -25,8 +25,9 @@ This project contains none of Rockstar's files.
 **Multiplayer**
 - *Protocols Available* in GTA2 Manager lists **LAN**, **Steam (everyone)** and **Steam (friends only)** (IPX, modem and serial are gone; no Windows DirectPlay feature needed).
 - **Steam with a game browser:** the game list shows the public games of everyone running the same mod version, plus your Steam friends' games, with players, map and whether the game is already running. Everything goes through Steam's relay (no port forwarding). It uses Steam's test app ID 480, so friends see you "playing Spacewar".
-- **Start with fewer players:** every map is made for an exact number of players (2 to 6). Press Start with fewer people and the free places become *Open slot* players that just stand still.
-- **Join a running game:** while a game has an open slot it stays in the game list. A late joiner's game catches up with the match in a few seconds (keys do nothing until then) and takes over the slot, with its own name.
+- **Players come and go:** every network game has 6 places (the map list shows each map once; its 6-player variant is used), whatever the number of people in the lobby: Start works with 1 to 6 players. A place without a player has **no character in the world** and is not in the score list; on the end screen it shows as having quit.
+- **Join a running game:** while a game has a free place it stays in the game list. A late joiner's game catches up with the match in a few seconds (keys do nothing until then), then the new player's character appears at the place's start point, with the player's own name.
+- **Leave any time:** a player who quits, closes the game or loses the connection is taken out of the game a moment later on every PC (a hanging PC after 4 seconds without input); the others play on and the place is free for the next joiner. Only the host leaving still ends the game for everyone.
 - **Game password:** a *Password* field in *Network GTA2* keeps a game (also a public Steam game) to the friends who know it.
 - Random legendary criminal as your player name until you type your own.
 
@@ -65,7 +66,7 @@ and `gta2-settings.ini` stay.
   in the list and click *Join*. Windows asks once to let `gta2.exe` through the firewall.
 - **Steam:** Steam must be running. Network tab → *Steam (everyone)* or *Steam (friends only)* →
   *Start Network Game*. The list shows every public game of the same mod version, from anyone, and your
-  friends' games, e.g. `Bob's Game  2/6, Downtown 4Player` (`running` = already playing, with a free open
+  friends' games, e.g. `Bob's Game  2/6, Downtown` (`running` = already playing, with a free open
   slot you can take over). Click a game and *Join*.
 - **Hosting over Steam:** click *Create*. With *Steam (everyone)* your game is public: everyone with the same
   mod version sees it in their list. With *Steam (friends only)* only your Steam friends see it. The list
@@ -76,8 +77,9 @@ and `gta2-settings.ini` stay.
   the password (or uses the one already typed in the *Password* field); a wrong one is refused with a message and
   you can try again or cancel. This also applies to joining a game that is already running. The password is
   not stored, not written to the log and not put in the Steam lobby data; only a hash of it is sent when joining.
-- **Fewer players than the map:** pick e.g. a 4-player map with two of you and press Start; the two free
-  places become open slots. Someone can join later and take one over.
+- **Any number of players:** with one to six people in the lobby, press Start: the free places stay empty
+  (no character) until someone joins the running game. Anyone can leave at any time; their place becomes
+  free again. If the host leaves, the game ends for everyone.
 - GTA2 multiplayer is lockstep: every PC computes the whole game and waits each frame for everybody's
   input, so a steady connection matters more than bandwidth.
 
@@ -109,7 +111,7 @@ The installer is unpacked without running it. The build makes:
 
 | Path | What |
 |------|------|
-| `mod/dplay` | the mod: our `dplayx.dll` (DirectPlay replacement with LAN/Steam, open slots and drop-in, portable settings, renderer and Manager fixes, zoom, 60 fps, self-update, test mode) |
+| `mod/dplay` | the mod: our `dplayx.dll` (DirectPlay replacement with LAN/Steam, dynamic player slots and drop-in, portable settings, renderer and Manager fixes, zoom, 60 fps, self-update, test mode) |
 | `mod/package` | install and uninstall scripts and the readme of the release zip |
 | `mod/launcher` | launcher of the one-file `GTA2.exe` (`mod/dplay/vfs.c` serves the game data from the exe) |
 | `mod/tools` | installer and InstallShield cabinet extractors, `pack.ps1` (builds `GTA2.exe`) |
