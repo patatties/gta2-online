@@ -25,10 +25,14 @@
 
 typedef struct { int32_t user; int32_t id; uint8_t *param; int32_t size; } CallbackMsg;
 typedef struct { int32_t type; int32_t size; union { uint64_t steamid; uint8_t buf[128]; } u; } NetIdentity;
-typedef struct { void *data; int32_t size; uint32_t conn; NetIdentity peer; } NetMessage;   /* SteamNetworkingMessage_t start */
+/* SteamNetworkingMessage_t start. The 32-bit steam_api packs it to 4 bytes: the peer identity is at 12, not
+ * 16 (with 16 every received message looked like identity type 8 and was dropped: 2026-12-05, joins failed) */
+#pragma pack(push, 4)
+typedef struct { void *data; int32_t size; uint32_t conn; NetIdentity peer; } NetMessage;
+#pragma pack(pop)
 typedef struct { uint64_t game; uint32_t ip; uint16_t port, qport; uint64_t lobby; } FriendGameInfo;
 _Static_assert(sizeof(NetIdentity) == 136, "SteamNetworkingIdentity size");
-_Static_assert(offsetof(NetMessage, peer) == 16, "SteamNetworkingMessage_t layout");
+_Static_assert(offsetof(NetMessage, peer) == 12, "SteamNetworkingMessage_t layout (32-bit)");
 _Static_assert(offsetof(FriendGameInfo, lobby) == 16, "FriendGameInfo_t layout");
 
 enum { CB_RICH_JOIN = 337, CB_LOBBY_JOIN = 333, CB_LOBBY_CREATED = 513, CB_CALL_DONE = 703,
