@@ -1715,7 +1715,9 @@ BOOL ses_replay_input(DWORD frame, DWORD *input)
     for (;;) {
         EnterCriticalSection(&S.lock);
         if (!g_dropin || !dyn_on() || (g_handover && frame >= g_handover)) { LeaveCriticalSection(&S.lock); return FALSE; }
-        if (frame < g_nhist) { *input = g_hist[frame]; LeaveCriticalSection(&S.lock); return TRUE; }
+        /* without the key event (scan code bits 12..20, key down 0x200000): those only drive the HUD (quit
+         * question, chat, radio), and Esc + Enter of a player who quit would make this machine quit too */
+        if (frame < g_nhist) { *input = g_hist[frame] & ~0x3FF000u; LeaveCriticalSection(&S.lock); return TRUE; }
         DWORD have = g_nhist;
         LeaveCriticalSection(&S.lock);
         if (GetTickCount() - start > 15000) {
