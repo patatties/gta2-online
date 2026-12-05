@@ -185,8 +185,7 @@ static HRESULT WINAPI h_DirectDrawCreate(GUID *g, void **out, IUnknown *outer)
 
 /* ------------------------------------------------------------------ keyboard (DirectInput8) */
 
-enum { DI_CREATEDEVICE = 3, DEV_ACQUIRE = 7, DEV_GETSTATE = 9, DEV_GETDATA = 10, DEV_SETCOOP = 13 };
-typedef HRESULT (WINAPI *CreateDevice_t)(void *, REFGUID, void **, void *);
+enum { DEV_ACQUIRE = 7, DEV_GETSTATE = 9, DEV_GETDATA = 10, DEV_SETCOOP = 13 };
 typedef HRESULT (WINAPI *Acquire_t)(void *);
 typedef HRESULT (WINAPI *GetState_t)(void *, DWORD, void *);
 typedef HRESULT (WINAPI *GetData_t)(void *, DWORD, void *, DWORD *, DWORD);
@@ -280,24 +279,15 @@ static HRESULT WINAPI h_SetCooperativeLevel(void *self, HWND w, DWORD flags)
     return ((SetCoop_t)vorig(self, DEV_SETCOOP))(self, w, 0x02 | 0x08);   /* DISCL_NONEXCLUSIVE | DISCL_BACKGROUND */
 }
 
-static HRESULT WINAPI h_CreateDevice(void *self, REFGUID g, void **out, void *outer)
+/* a DirectInput device the game created (called by inputgate.c, which owns the DirectInput8Create hook):
+   in test mode its keyboard state comes only from the script */
+void testmode_input_device(void *dev)
 {
-    HRESULT r = ((CreateDevice_t)vorig(self, DI_CREATEDEVICE))(self, g, out, outer);
-    if (SUCCEEDED(r) && out && *out) {
-        vpatch(*out, DEV_ACQUIRE, (void *)h_Acquire);
-        vpatch(*out, DEV_GETSTATE, (void *)h_GetDeviceState);
-        vpatch(*out, DEV_GETDATA, (void *)h_GetDeviceData);
-        vpatch(*out, DEV_SETCOOP, (void *)h_SetCooperativeLevel);
-    }
-    return r;
-}
-
-static HRESULT WINAPI h_DirectInput8Create(HINSTANCE inst, DWORD ver, REFIID iid, void **out, void *outer)
-{
-    HRESULT (WINAPI *real)(HINSTANCE, DWORD, REFIID, void **, void *) = hooks_original("dinput8.dll", "DirectInput8Create");
-    HRESULT r = real(inst, ver, iid, out, outer);
-    if (SUCCEEDED(r) && out && *out) vpatch(*out, DI_CREATEDEVICE, (void *)h_CreateDevice);
-    return r;
+    if (!g_keys_req[0]) return;   /* not in test mode */
+    vpatch(dev, DEV_ACQUIRE, (void *)h_Acquire);
+    vpatch(dev, DEV_GETSTATE, (void *)h_GetDeviceState);
+    vpatch(dev, DEV_GETDATA, (void *)h_GetDeviceData);
+    vpatch(dev, DEV_SETCOOP, (void *)h_SetCooperativeLevel);
 }
 
 /* ---------------------------------------------------------------- audio volume
@@ -455,7 +445,6 @@ void testmode_init(void)
 
     static const HookDef hooks[] = {
         { "ddraw.dll", "DirectDrawCreate", (void *)h_DirectDrawCreate, 0 },
-        { "dinput8.dll", "DirectInput8Create", (void *)h_DirectInput8Create, 0 },
         /* the real cursor is never captured, moved or confined (also not by dgVoodoo) */
         { "user32.dll", "ClipCursor", (void *)h_ClipCursor, 1 },
         { "user32.dll", "SetCursorPos", (void *)h_SetCursorPos, 1 },
