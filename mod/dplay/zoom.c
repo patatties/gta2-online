@@ -20,6 +20,12 @@
  * Test mode (GTA2_TEST=1): no real mouse or keys; GTA2_TEST_ZOOM=<factor> sets a fixed zoom-out.
  * The HUD target arrows and player name labels still use the game camera (local only, no desync).
  * RTX renderer (rtx.c): only the wheel zoom; the mod frames the view at the desktop's aspect itself.
+ * - Shadows: Sprite::Draw (0x4BE060) draws a ped/car/object shadow as the same sprite moved
+ *   5 * ui_scale screen pixels right and down (ui_scale = screen width / 640, camera +0xA8), whatever
+ *   the zoom. With the extra zoom-out (and Hor+) the sprites got smaller but that offset did not, so
+ *   shadows stood apart from the peds and they seemed to float. The offset now uses ui_scale times
+ *   the zoom factor applied here (patch at 0x4BE380), so it keeps the original size relative to the
+ *   sprites.
  */
 #include "gta2online.h"
 #include <stdio.h>
@@ -49,6 +55,8 @@
 #define CAM_WIDTH     0x68
 #define CAM_HEIGHT    0x6C
 #define CAM_ZOOM      0xA4       /* current zoom (field_98_cur_pos.zoom) */
+#define CAM_UI_SCALE  0xA8       /* Fix16 screen width / 640 */
+#define VA_SHADOW_OFS 0x4BE380   /* Sprite::Draw: mov ecx,[view camera]; mov [esp+1C],5; add ecx,0A8h -> ui_scale * 5 */
 
 typedef void (__fastcall *ThisNoArgs)(void *self, void *edx);   /* thiscall without stack arguments */
 
@@ -58,6 +66,7 @@ static BOOL g_test, g_input_ready, g_di_ok;
 static volatile LONG g_wheel;      /* WM_MOUSEWHEEL units not yet used */
 static HHOOK g_msg_hook;
 static int g_last_aspect;
+static LONG g_shadow_scale = FIX_ONE;   /* Fix16 read by the patched shadow offset: ui_scale * zoom factor */
 static BOOL g_rtx;                 /* RTX renderer (rtx.c): wheel zoom only */
 
 /* ---------------------------------------------------------------- patching */
@@ -166,6 +175,10 @@ static void __fastcall service_hook(BYTE *player, void *edx)
             int z = (int)(zoom * k + 0.5);
             *(int *)(cam + CAM_ZOOM) = z > 0 ? z : 1;
             ((ThisNoArgs)VA_UPDATE_BOUNDS)(cam, NULL);
+            if (*(BYTE **)(ULONG_PTR)VA_VIEW_CAMERA == cam || !*(BYTE **)(ULONG_PTR)VA_VIEW_CAMERA) {   /* drawn camera */
+                LONG s = (LONG)(*(LONG *)(cam + CAM_UI_SCALE) * (zoom > 0 ? (double)*(int *)(cam + CAM_ZOOM) / zoom : 1.0) + 0.5);
+                g_shadow_scale = s > 0 ? s : 1;
+            }
             if (!g_rtx && w > 0 && h > 0 && *(BYTE **)(ULONG_PTR)VA_VIEW_CAMERA == cam) {   /* drawn camera only; block rows: height/width of the screen (0.75 at 4:3, as the original) */
                 int aspect = w * 3 == h * 4 ? 0x3000 : (int)((double)h * FIX_ONE / w + 0.5);
                 *(int *)(ULONG_PTR)VA_ASPECT = aspect;
@@ -247,4 +260,14 @@ void zoom_init(void)
     static const BYTE call_orig[] = { 0xE8, 0x61, 0xCB, 0xFF, 0xFF };   /* call 0x4A4C90 */
     if (patch_rel32(VA_SERVICE_CALL, call_orig, 0xE8, (void *)service_hook, "view camera zoom"))
         gl_log("zoom: view camera zoom on (start %.2f, max %.2f%s)", g_cur, ZOOM_MAX, g_test ? ", test mode: no mouse/keys" : "");
+    else return;
+
+    /* shadow offset: "mov ecx,[view camera] / mov [esp+1C],5 / add ecx,0A8h" becomes
+       "mov ecx,offset g_shadow_scale; nop / mov [esp+1C],5 / 6 nops"; Fix16 * 5 at 0x401BD0 follows */
+    static const BYTE shadow_orig[] = { 0x8B, 0x0D, 0xC4, 0x3C, 0x5E, 0x00, 0xC7, 0x44, 0x24, 0x1C, 0x05, 0x00, 0x00, 0x00, 0x81, 0xC1, 0xA8, 0x00, 0x00, 0x00 };
+    BYTE shadow_new[sizeof shadow_orig] = { 0xB9, 0, 0, 0, 0, 0x90, 0xC7, 0x44, 0x24, 0x1C, 0x05, 0x00, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 };
+    LONG *ps = &g_shadow_scale;
+    memcpy(shadow_new + 1, &ps, 4);
+    if (write_code(VA_SHADOW_OFS, shadow_orig, shadow_new, sizeof shadow_orig, "shadow offset follows the zoom"))
+        gl_log("zoom: shadow offset scaled with the zoom");
 }
