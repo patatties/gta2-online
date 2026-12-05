@@ -502,7 +502,7 @@ static LONG WINAPI h_RegQueryValueExA(HKEY h, LPCSTR name, LPDWORD res, LPDWORD 
         /* the game reads the name before it picks the connection: start Steam now when it is the
            protocol chosen in GTA2 Manager (UseProtocold = the Steam service provider) */
         RegValue *proto = k ? find_value(k, "UseProtocold") : NULL;
-        if (proto && proto->size == sizeof(GUID) && IsEqualGUID((GUID *)proto->data, &GTA2_SP_STEAM)) {
+        if (proto && proto->size == sizeof(GUID) && dp_is_steam_sp((GUID *)proto->data)) {
             LeaveCriticalSection(&g_lock);
             steam_start();
             EnterCriticalSection(&g_lock);

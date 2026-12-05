@@ -67,7 +67,8 @@ int fps_target(void);              /* fps.c: single-player draw rate from GTA2_F
 BOOL ses_dropin_on(void);          /* session.c: joining running games allowed (GTA2_DROPIN) */
 
 /* dplay.c */
-extern const GUID GTA2_SP_LAN, GTA2_SP_STEAM;
+extern const GUID GTA2_SP_LAN, GTA2_SP_STEAM, GTA2_SP_STEAM_FRIENDS;   /* Steam (everyone) / Steam (friends only) */
+BOOL dp_is_steam_sp(const GUID *sp);
 HRESULT dp_create(REFIID iid, void **out, BOOL lobby);
 void guid_to_str(const GUID *g, char *out);
 
@@ -95,10 +96,25 @@ void steam_close_peer(int peer);
 void steam_close_peers(void);
 void steam_query(const void *data, DWORD len);
 void steam_host(BOOL on, const WCHAR *game_name);
-void steam_joinable(BOOL joinable);
+void steam_set_public(BOOL everyone);   /* host: public lobby (everyone finds it) or friends only */
 const char *steam_name(void);
 
+/* A hosted game as others see it: what the host answers to "find games" and what its Steam lobby data says
+ * (lobby browser). Filled by the host (ses_advert), and by a joiner from a public lobby's data (ses_found_lobby). */
+typedef struct {
+    GUID inst, app;
+    DWORD flags, max, cur, user[4];
+    WCHAR name[64];                    /* game name */
+    BOOL haspass, started, joinable;   /* started: the game runs (joinable then only through an open slot) */
+    int open_slots;                    /* running game: free open slots */
+    DWORD people;                      /* players, without free open slots */
+    WCHAR map[64], mode[32];           /* host lobby's map and game type, as shown in GTA2's host dialog */
+} SesAdvert;
+
 /* session.c: called by the transport thread */
+BOOL ses_advert(SesAdvert *a);          /* host: the game hosted here, FALSE when none */
+void ses_found_lobby(const SesAdvert *a, unsigned long long host_sid);   /* joiner: a public game from the lobby list */
+void ses_set_details(const WCHAR *map, const WCHAR *mode);   /* host lobby dialog (lobbyui.c): map and game type */
 void net_on_steam(unsigned long long sid, int peer, const void *data, DWORD len);
 void ses_set_steam(BOOL steam);
 void ses_init(void);

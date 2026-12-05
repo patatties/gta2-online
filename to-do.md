@@ -118,7 +118,19 @@ No world state on the wire: pure input lockstep, so a late joiner can recompute 
 
 - [ ] Mod version small in the game's main menu (GTA2 Manager has it already)
 - [ ] Public mod auto-updates at start: the installed dplayx.dll checks the latest gta2-online release and updates itself (opt-out)
-- [ ] Lobby browser: public Steam games (Spacewar lobby list) besides friends-only, so people can find running games
+- [x] Lobby browser (branch lobbybrowser, 2026-12-05): GTA2 Manager > Network lists "Steam (everyone)" (old
+      "Steam" GUID, so the default is public) and "Steam (friends only)" (new GUID). Hosting creates a public or
+      friends-only Steam lobby whose data (game, ver, host, name, hostname, inst, app, flags, players, cur, max,
+      open, state, map, mode) follows the game every second; the lobby is joinable while the game can take a
+      player (lobby, or running with a free open slot). Both Steam protocols look for games the same way:
+      Steam's public lobby list every 3 s (filters game=gta2-online, ver=<mod version>, worldwide), each lobby
+      listed straight from its data and its host asked "find games" like a friend; plus friends' games as
+      before. Steam entries in "Network GTA2" show players, map and "running" (`Host's Game  1/5 running,
+      Downtown 5Player`); LAN entries unchanged. M_INFO answers carry the same details (older versions ignore
+      them). Tested on one PC/account (hidden): public lobby with data, second instance finds and lists it
+      (lobby and running with 4 open slots), friends-only lobby not listed, LAN 2-instance test still passes
+- [ ] Lobby browser: user test with two Steam accounts (public game found by a non-friend, join, drop-in into
+      a running public game; friends-only game not visible to a non-friend)
 - [ ] Test helper: background (invisible desktop, silent) by default; visible only on request
 - [ ] Dynamic players: join and leave any time without AFK placeholder peds, player limit not bound to the map variant (research running)
 - [ ] 60 fps drawing in network games too (sub-agent running)

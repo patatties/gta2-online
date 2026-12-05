@@ -31,7 +31,7 @@ $since = Get-Date
 if ($Hidden) { T start -Exe manager -Hidden } else { T start -Exe manager -Pos '0,0' }
 T tab -Id 4 -Title 'GTA2 Manager'
 Start-Sleep 1
-T select -Id 1167 -X $(if ($Steam) { 1 } else { 0 }) -Title 'GTA2 Manager'   # Protocols Available: LAN, Steam
+T select -Id 1167 -X $(if ($Steam) { 1 } else { 0 }) -Title 'GTA2 Manager'   # Protocols Available: LAN, Steam (everyone), Steam (friends only)
 Start-Sleep 1
 T cmd -Id 1297 -Title 'GTA2 Manager'          # Start Network Game
 $a = New-Pid 'gta2.exe'
