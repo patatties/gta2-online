@@ -72,6 +72,7 @@ static const Row g_rows[] = {
     { "Start with fewer players", "Start works with fewer players than the map is made for; the free places become open slots.", NULL },
     { "Join a running game (drop-in)", "A new player takes over an open slot in a running game; the game catches up and goes on. GTA2_DROPIN=0 turns it off.", st_dropin },
     { "Joining players' names shown", "The name of a player who joined replaces \"Open slot\" for everyone.", st_dropin },
+    { "Game password (optional)", "The host can set a password after Create; locked games show [locked] in the list and ask for it on Join. The password itself is never sent.", NULL },
     { "Legendary criminal player names", "The default player name is a famous criminal instead of the computer's name.", NULL },
 
     { NULL, "GTA2 Manager" },

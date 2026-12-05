@@ -104,6 +104,15 @@ void ses_set_steam(BOOL steam);
 void ses_init(void);
 void ses_fill_open_slots(int n);   /* host lobby: add n open slots (bots) */
 
+/* password.c: optional game password (host prompt, joiner prompt, challenge-response proof) */
+#define PASS_CHALLENGE 16
+#define PASS_PROOF 32
+void pass_ask_host(WCHAR *out, int cap);
+BOOL pass_ask_join(const WCHAR *game, BOOL wrong, WCHAR *out, int cap);
+void pass_random(BYTE *out, DWORD n);
+BOOL pass_proof(const WCHAR *pass, const BYTE challenge[PASS_CHALLENGE], const GUID *inst, BYTE out[PASS_PROOF]);
+BOOL pass_equal(const BYTE *a, const BYTE *b, DWORD n);
+
 /* lobbyui.c: Start with fewer players than the map, free places become open slots */
 void lobbyui_init(void);
 void net_on_udp(const struct sockaddr_in *from, const BYTE *data, DWORD len);

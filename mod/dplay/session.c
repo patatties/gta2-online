@@ -68,6 +68,9 @@ static struct {
     Found found[32]; int nfound;
     BOOL async; DWORD last_query; GUID query_app;
     HANDLE join_event; HRESULT join_result;
+    BYTE challenge[STEAM_PEER_BASE + 16][PASS_CHALLENGE];   /* host: open password challenge per connection */
+    BOOL has_challenge[STEAM_PEER_BASE + 16];
+    BYTE join_challenge[PASS_CHALLENGE]; BOOL join_has_challenge;   /* joiner: the host's last challenge */
 } S;
 
 static BOOL g_init;
@@ -549,21 +552,35 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
         if (type == M_JOIN) {
             GUID inst;
             r_guid(&r, &inst);
-            WCHAR *pass = r_wstr(&r);
+            free(r_wstr(&r));                  /* old clients sent the password itself here: never used */
+            BYTE mode = r.at < r.n ? r_u8(&r) : 0, proof[PASS_PROOF];   /* 1 = hello, 2 = proof follows */
+            const BYTE *pr = mode == 2 ? r_raw(&r, PASS_PROOF) : NULL;
+            if (pr) memcpy(proof, pr, PASS_PROOF);
+            BOOL pass_ok = !S.pass[0];
+            if (!pass_ok && pr && S.has_challenge[peer]) {
+                BYTE want[PASS_PROOF];
+                pass_ok = pass_proof(S.pass, S.challenge[peer], &S.desc.guidInstance, want) && pass_equal(want, proof, PASS_PROOF);
+                SecureZeroMemory(want, sizeof want);
+            }
+            S.has_challenge[peer] = FALSE;     /* a challenge counts for one answer only */
             HRESULT fail = DP_OK;
             if (!S.open || !IsEqualGUID(&inst, &S.desc.guidInstance)) fail = DPERR_NOSESSIONS;
+            else if (!pass_ok) fail = DPERR_INVALIDPASSWORD;
             else if (S.desc.dwFlags & (DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED)) fail = DPERR_NONEWPLAYERS;
             else if (S.desc.dwMaxPlayers && player_count() >= S.desc.dwMaxPlayers) fail = DPERR_NONEWPLAYERS;
-            else if (S.pass[0] && (!pass || wcscmp(pass, S.pass))) fail = DPERR_INVALIDPASSWORD;
             int slot = -1;
             if (fail == DPERR_NONEWPLAYERS && (slot = dropin_free_slot()) >= 0) fail = DP_OK;   /* running game, open slot */
-            free(pass);
             if (fail == DP_OK && slot >= 0) {
                 dropin_take(slot, peer);
             } else if (fail) {
                 WBuf b = w_begin(M_JOIN_FAIL); w_u32(&b, (DWORD)fail);
+                if (fail == DPERR_INVALIDPASSWORD) {   /* a fresh challenge for the next answer */
+                    pass_random(S.challenge[peer], PASS_CHALLENGE);
+                    S.has_challenge[peer] = TRUE;
+                    w_raw(&b, S.challenge[peer], PASS_CHALLENGE);
+                }
                 net_send(peer, b.p, b.n); free(b.p);
-                gl_log("session: join refused (%lX)", (DWORD)fail);
+                if (fail != DPERR_INVALIDPASSWORD || pr) gl_log("session: join refused (%lX)", (DWORD)fail);
             } else {
                 WORD m = S.next_machine++;
                 S.peer_machine[peer] = m;
@@ -619,6 +636,9 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
             SetEvent(S.join_event);
         } else if (type == M_JOIN_FAIL) {
             S.join_result = (HRESULT)r_u32(&r);
+            const BYTE *c = r_raw(&r, PASS_CHALLENGE);
+            S.join_has_challenge = c != NULL;
+            if (c) memcpy(S.join_challenge, c, PASS_CHALLENGE);
             SetEvent(S.join_event);
         } else apply(type, &r, peer);
     }
@@ -628,6 +648,7 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
 void net_on_peer_lost(int peer)
 {
     EnterCriticalSection(&S.lock);
+    if (peer >= 0 && peer < STEAM_PEER_BASE + 16) S.has_challenge[peer] = FALSE;   /* also one that never joined */
     if (S.host && S.peer_machine[peer]) {
         WORD m = S.peer_machine[peer];
         S.peer_machine[peer] = 0;
@@ -717,8 +738,9 @@ HRESULT ses_EnumSessions(BOOL w, DPSESSIONDESC2 *sd, DWORD timeout, LPDPENUMSESS
                 if (f->desc.dwFlags & (DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED)) continue;
                 if (f->desc.dwMaxPlayers && f->desc.dwCurrentPlayers >= f->desc.dwMaxPlayers) continue;
             }
-            if (f->haspass && !(flags & DPENUMSESSIONS_PASSWORDREQUIRED)) continue;
-            list[n++] = *f;
+            list[n] = *f;                                               /* password games too, marked */
+            if (f->haspass) { _snwprintf(list[n].name, 64, L"[locked] %ls", f->name); list[n].name[63] = 0; }
+            n++;
         }
         LeaveCriticalSection(&S.lock);
         for (int i = 0; i < n; i++) {
@@ -739,23 +761,29 @@ HRESULT ses_Open(BOOL w, DPSESSIONDESC2 *sd, DWORD flags)
     ensure_init();
     if (!sd) return DPERR_INVALIDPARAMS;
     if (!start_net()) return DPERR_UNAVAILABLE;
+    WCHAR pass[64];
+    WCHAR *apw = app_str(w ? (void *)sd->lpszPassword : (void *)sd->lpszPasswordA, w);
+    lstrcpynW(pass, apw ? apw : L"", 64);
+    if (apw) { SecureZeroMemory(apw, wcslen(apw) * 2); free(apw); }
+    if ((flags & DPOPEN_CREATE) && !pass[0] && !S.open) pass_ask_host(pass, 64);   /* GTA2 has no password field */
     EnterCriticalSection(&S.lock);
-    if (S.open) { LeaveCriticalSection(&S.lock); return DPERR_ALREADYINITIALIZED; }
+    if (S.open) { LeaveCriticalSection(&S.lock); SecureZeroMemory(pass, sizeof pass); return DPERR_ALREADYINITIALIZED; }
     S.async = FALSE;
     if (flags & DPOPEN_CREATE) {
         S.desc = *sd;
         S.desc.dwSize = sizeof S.desc;
         CoCreateGuid(&S.desc.guidInstance);
         WCHAR *n = app_str(w ? (void *)sd->lpszSessionName : (void *)sd->lpszSessionNameA, w);
-        WCHAR *pw = app_str(w ? (void *)sd->lpszPassword : (void *)sd->lpszPasswordA, w);
-        lstrcpynW(S.name, n ? n : L"", 64); lstrcpynW(S.pass, pw ? pw : L"", 64);
-        free(n); free(pw);
+        lstrcpynW(S.name, n ? n : L"", 64); lstrcpynW(S.pass, pass, 64);
+        SecureZeroMemory(pass, sizeof pass);
+        memset(S.has_challenge, 0, sizeof S.has_challenge);
+        free(n);
         S.desc.lpszSessionName = NULL; S.desc.lpszPassword = NULL;
         S.host = TRUE; S.open = TRUE; S.machine = 1; S.next_machine = 2; S.counter = 0;
         if (g_steam) steam_host(TRUE, S.name);
         memset(S.peer_machine, 0, sizeof S.peer_machine);
-        gl_log("session: hosting '%ls', max %lu players, flags %lX, user %lX %lX %lX %lX", S.name, S.desc.dwMaxPlayers,
-               S.desc.dwFlags, S.desc.dwUser1, S.desc.dwUser2, S.desc.dwUser3, S.desc.dwUser4);
+        gl_log("session: hosting '%ls'%s, max %lu players, flags %lX, user %lX %lX %lX %lX", S.name,
+               S.pass[0] ? " with password" : "", S.desc.dwMaxPlayers, S.desc.dwFlags, S.desc.dwUser1, S.desc.dwUser2, S.desc.dwUser3, S.desc.dwUser4);
         LeaveCriticalSection(&S.lock);
         return DP_OK;
     }
@@ -767,20 +795,43 @@ HRESULT ses_Open(BOOL w, DPSESSIONDESC2 *sd, DWORD flags)
     f = S.found[i];
     LeaveCriticalSection(&S.lock);
 
+    /* password game: asked before connecting, so the host does not wait on the typing */
+    if (f.haspass && !pass[0] && !pass_ask_join(f.name, FALSE, pass, 64)) { gl_log("session: join cancelled (password)"); return DPERR_USERCANCEL; }
     int peer = f.sid ? steam_connect(f.sid) : net_connect(f.ip, f.port);
-    if (peer < 0) return DPERR_NOCONNECTION;
+    if (peer < 0) { SecureZeroMemory(pass, sizeof pass); return DPERR_NOCONNECTION; }
     EnterCriticalSection(&S.lock);
     S.host = FALSE; S.host_peer = peer; S.open = TRUE;
-    ResetEvent(S.join_event);
-    S.join_result = DPERR_TIMEOUT;
-    WCHAR *pw = app_str(w ? (void *)sd->lpszPassword : (void *)sd->lpszPasswordA, w);
-    WBuf b = w_begin(M_JOIN); w_guid(&b, &f.desc.guidInstance); w_wstr(&b, pw);
-    free(pw);
-    net_send(peer, b.p, b.n); free(b.p);
     LeaveCriticalSection(&S.lock);
-    WaitForSingleObject(S.join_event, 8000);
+    /* round 1: hello (an open game answers it with JOIN_OK; a password game with a challenge), then the
+     * proof for each challenge: HMAC of the password, never the password itself (password.c) */
+    BYTE proof[PASS_PROOF], challenge[PASS_CHALLENGE];
+    BOOL have_proof = FALSE;
+    HRESULT r;
+    for (int attempt = 0;; attempt++) {
+        EnterCriticalSection(&S.lock);
+        ResetEvent(S.join_event);
+        S.join_result = DPERR_TIMEOUT;
+        S.join_has_challenge = FALSE;
+        WBuf b = w_begin(M_JOIN); w_guid(&b, &f.desc.guidInstance); w_wstr(&b, NULL);
+        if (have_proof) { w_u8(&b, 2); w_raw(&b, proof, PASS_PROOF); } else w_u8(&b, 1);
+        net_send(peer, b.p, b.n); free(b.p);
+        LeaveCriticalSection(&S.lock);
+        WaitForSingleObject(S.join_event, 8000);
+        EnterCriticalSection(&S.lock);
+        r = S.join_result;
+        BOOL has = S.join_has_challenge;
+        if (has) memcpy(challenge, S.join_challenge, PASS_CHALLENGE);
+        LeaveCriticalSection(&S.lock);
+        if (r != DPERR_INVALIDPASSWORD || !has) break;
+        if (have_proof) {                                  /* our answer was wrong */
+            gl_log("session: wrong password");
+            if (attempt >= 5 || !pass_ask_join(f.name, TRUE, pass, 64)) break;
+        } else if (!pass[0] && !pass_ask_join(f.name, FALSE, pass, 64)) { r = DPERR_USERCANCEL; break; }
+        if (!pass_proof(pass, challenge, &f.desc.guidInstance, proof)) { r = DPERR_GENERIC; break; }
+        have_proof = TRUE;
+    }
+    SecureZeroMemory(pass, sizeof pass); SecureZeroMemory(proof, sizeof proof);
     EnterCriticalSection(&S.lock);
-    HRESULT r = S.join_result;
     if (r != DP_OK) { S.open = FALSE; net_close_peer(peer); S.host_peer = -1; }
     else gl_log("session: joined '%ls' as machine %u, %d players/groups", S.name, S.machine, S.nent);
     LeaveCriticalSection(&S.lock);

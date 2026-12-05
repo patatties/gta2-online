@@ -2,10 +2,12 @@
 # GTA2 Manager -> Network -> LAN -> Start Network Game (instance A, host), a second "gta2.exe -N" (B, joins),
 # A creates a game, B joins it, A presses Start. Screenshots go to -Out.
 param([string]$Out = (Join-Path $env:TEMP 'gta2-lan2'), [switch]$NoStart, [switch]$Steam, [switch]$Hidden, [int]$Bots = 0, [int]$Map = -1,   # -Hidden: invisible desktop, no sound; -Bots: open slots on the host; -Map: map list index   # -Steam: the Steam protocol instead of LAN
-      [switch]$Sync, [int]$SyncEvery = 100, [int]$LanPort = 0, [int]$Nudge = 0, [string]$Keys = '', [int]$Play = 15)
+      [switch]$Sync, [int]$SyncEvery = 100, [int]$LanPort = 0, [int]$Nudge = 0, [string]$Keys = '', [int]$Play = 15,
+      [string]$Password = '', [string]$JoinPassword = $null)
 # -Sync: lockstep desync probe on both (GTA2_SYNCPROBE, mod/dplay/syncprobe.c), checked at the end (synccheck.ps1);
 # -Nudge <tick>: the joiner's rand state is changed once at that game tick (proves the check finds a desync);
 # -Keys: key script for both players after the start (e.g. 'up*2000 left*400 up*1500'); -Play: seconds of game
+# -Password: the host's game password; -JoinPassword: what the joiner answers (default: the same; '' = it has none)
 $ErrorActionPreference = 'Stop'
 $t = Join-Path $PSScriptRoot 'gta2.ps1'
 $game = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'dist\GTA2'
@@ -26,6 +28,8 @@ $env:GTA2_BOTS = "$Bots"
 $env:GTA2_SYNCPROBE = $(if ($Sync) { "$SyncEvery" } else { '' })
 $env:GTA2_SYNCPROBE_NUDGE = ''
 $env:GTA2_TEST_LANPORT = $(if ($LanPort) { "$LanPort" } else { '' })   # own discovery ports: parallel test runs never see each other's games
+$env:GTA2_TEST_PASSWORD = $Password            # host (mod/dplay/password.c: no password window in test mode)
+if ($null -eq $JoinPassword) { $JoinPassword = $Password }
 $since = Get-Date
 
 if ($Hidden) { T start -Exe manager -Hidden } else { T start -Exe manager -Pos '0,0' }
@@ -38,8 +42,10 @@ $a = New-Pid 'gta2.exe'
 Start-Sleep 4
 $since = Get-Date
 if ($Nudge) { $env:GTA2_SYNCPROBE_NUDGE = "$Nudge" }   # the joiner only
+$env:GTA2_TEST_PASSWORD = $JoinPassword
 if ($Hidden) { T start -GameArgs '-N' -Hidden } else { T start -GameArgs '-N' -Pos '0,520' }
 $env:GTA2_SYNCPROBE_NUDGE = ''
+$env:GTA2_TEST_PASSWORD = ''
 $b = New-Pid 'gta2.exe'
 Start-Sleep 2
 "host A = $a, joiner B = $b"

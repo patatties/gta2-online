@@ -27,6 +27,7 @@ This project contains none of Rockstar's files.
 - **Steam:** host a game and your Steam friends see it in their game list, through Steam's relay (no port forwarding). It uses Steam's test app ID 480, so friends see you "playing Spacewar".
 - **Start with fewer players:** every map is made for an exact number of players (2 to 6). Press Start with fewer people and the free places become *Open slot* players that just stand still.
 - **Join a running game:** while a game has an open slot it stays in the game list. A late joiner's game catches up with the match in a few seconds (keys do nothing until then) and takes over the slot, with its own name.
+- **Game password (optional):** after *Create* the host can set a password. Locked games show `[locked]` in the list and ask for the password on *Join*. The password itself never goes over the network (challenge-response with HMAC-SHA256).
 - Random legendary criminal as your player name until you type your own.
 
 **Tidy and portable**
@@ -59,6 +60,8 @@ and `gta2-settings.ini` stay.
   game in their list (friends only). Everyone needs the same version of the mod.
 - **Fewer players than the map:** pick e.g. a 4-player map with two of you and press Start; the two free
   places become open slots. Someone can join later and take one over.
+- **Private game:** type a password in the small window after *Create* (leave it empty for an open game).
+  Friends see `[locked]` before the game's name and type the password when they click *Join*.
 - GTA2 multiplayer is lockstep: every PC computes the whole game and waits each frame for everybody's
   input, so a steady connection matters more than bandwidth.
 
