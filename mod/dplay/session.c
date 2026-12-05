@@ -56,6 +56,7 @@ typedef struct {
     BOOL started;                     /* the game runs (joinable through an open slot) */
     DWORD people; int open_slots;     /* players without free open slots; free open slots of a running game */
     WCHAR map[64];                    /* map in the host's lobby */
+    WCHAR ver[24];                    /* host's mod version, "" = a version before the version check */
 } Found;
 
 static struct {
@@ -73,6 +74,7 @@ static struct {
     Found found[32]; int nfound;
     BOOL async; DWORD last_query; GUID query_app;
     HANDLE join_event; HRESULT join_result;
+    WCHAR join_ver[24];               /* joiner: the host's version when it refused us for another version */
     WCHAR map[64], mode[32];          /* host: map and game type in GTA2's host dialog (lobby browser) */
 } S;
 
@@ -514,18 +516,14 @@ static BOOL pass_hash(const GUID *inst, const WCHAR *pw, BYTE out[32])
     return ok;
 }
 
-/* host (lock held), a JOIN after its plain password field: the hash that follows it (older versions sent the
- * plain text only, a DirectPlay application could too). TRUE when the game has no password or it matches. */
-static BOOL pass_join_ok(RBuf *r, const WCHAR *plain)
+/* host (lock held), a JOIN's plain password field and the hash after it (got/n, NULL = none; older versions
+ * sent the plain text only, a DirectPlay application could too). TRUE when the game has no password or it matches. */
+static BOOL pass_join_ok(const BYTE *got, DWORD n, const WCHAR *plain)
 {
     if (!S.pass[0]) return TRUE;
-    BOOL ok = plain && plain[0] && !wcscmp(plain, S.pass);
-    if (!ok && !r->bad && r->at < r->n) {
-        DWORD n = 0;
-        BYTE *got = r_blob(r, &n), want[32];
-        ok = got && n == 32 && pass_hash(&S.desc.guidInstance, S.pass, want) && !memcmp(got, want, 32);
-        free(got);
-    }
+    BYTE want[32];
+    BOOL ok = (plain && plain[0] && !wcscmp(plain, S.pass)) ||
+              (got && n == 32 && pass_hash(&S.desc.guidInstance, S.pass, want) && !memcmp(got, want, 32));
     if (!ok) gl_log("session: join refused: wrong password");
     return ok;
 }
@@ -540,13 +538,114 @@ static void pass_mark(Found *f)
     lstrcpynW(f->name, n, 64);
 }
 
-/* joiner: JOIN for game `inst` with password `pw` (only its hash goes out) */
+/* ---------------------------------------------------------------- mod version check
+ *
+ * Every machine in a game must run the same gta2-online version: an older or newer one ignores or misreads the
+ * slot events and the drop-in protocol, and the lockstep game desyncs. The Steam lobby list only shows lobbies
+ * with ver=<our version>; for LAN, friends' games over Steam and any other join:
+ * - "find games" answers (M_INFO) end with VER_TAG + the host's version (older versions stop reading before it);
+ *   the list marks a game of another version "Name (version 0.3.0)" ("(older version)": no version at all), and
+ *   Join on it shows a message instead of joining;
+ * - a JOIN ends with VER_TAG + the joiner's version; the host refuses another or a missing one (versions before
+ *   this check) with DPERR_ACCESSDENIED (an old client returns it to GTA2 like any refusal), followed by
+ *   VER_TAG + its own version so a new joiner can say which one. Checked before the password and any slot.
+ * Same-version games carry the same messages as before plus these appended fields; nothing in the game changes.
+ * Test mode only: GTA2_TEST_FAKEVERSION=<x> plays another version on the wire ("old": none, like a version
+ * before this check); GTA2_TEST_NOLISTCHECK=1 joins a game listed as another version anyway (the host's check). */
+
+#define VER_TAG 0x31524556u                    /* "VER1" */
+
+static BOOL test_env(const char *name, char *val, DWORD cap)   /* test mode only: a set, non-empty variable */
+{
+    char t[4];
+    DWORD n;
+    return GetEnvironmentVariableA("GTA2_TEST", t, sizeof t) && t[0] == '1' && (n = GetEnvironmentVariableA(name, val, cap)) && n < cap;
+}
+
+static const WCHAR *my_version(void)           /* "" = none (test: an old version) */
+{
+    static WCHAR v[24];
+    static BOOL done;
+    if (!done) {
+        char fake[24];
+        done = TRUE;
+        lstrcpynW(v, GTA2_VERSION_W, 24);
+        if (test_env("GTA2_TEST_FAKEVERSION", fake, sizeof fake)) {
+            if (!strcmp(fake, "old")) v[0] = 0; else MultiByteToWideChar(CP_ACP, 0, fake, -1, v, 24);
+            gl_log("session: test: playing gta2-online %ls on the wire (really %s)", v[0] ? v : L"before the version check", GTA2_VERSION);
+        }
+    }
+    return v;
+}
+
+/* "1.2.3" numerically: <0 when a is older than b */
+static int ver_cmp(const WCHAR *a, const WCHAR *b)
+{
+    for (int i = 0; i < 3; i++) {
+        long x = wcstol(a, (WCHAR **)&a, 10), y = wcstol(b, (WCHAR **)&b, 10);
+        if (x != y) return x < y ? -1 : 1;
+        if (*a == '.') a++;
+        if (*b == '.') b++;
+    }
+    return wcscmp(a, b);
+}
+
+/* the tagged version at the end of a message, into out ("" = none: a version before the check) */
+static void ver_read(RBuf *r, WCHAR *out, int count)
+{
+    out[0] = 0;
+    if (r->bad || r->at + 4 > r->n || r_u32(r) != VER_TAG) return;
+    WCHAR *v = r_wstr(r);
+    if (v && !r->bad) lstrcpynW(out, v, count);
+    free(v);
+}
+static void ver_write(WBuf *b) { if (my_version()[0]) { w_u32(b, VER_TAG); w_wstr(b, my_version()); } }
+
+static BOOL ver_other(const WCHAR *v) { return wcscmp(v, my_version()) != 0; }
+
+/* game list: a game of another version is marked with it (fits the 32 characters a Steam entry shows of it) */
+static void ver_mark(Found *f)
+{
+    if (!ver_other(f->ver)) return;
+    WCHAR tail[40], n[64];
+    if (f->ver[0]) _snwprintf(tail, 40, L" (version %.16ls)", f->ver); else lstrcpynW(tail, L" (older version)", 40);
+    tail[39] = 0;
+    int room = 32 - (int)wcslen(tail);
+    _snwprintf(n, 64, L"%.*ls%ls", room < 8 ? 8 : room, f->name, tail);
+    n[63] = 0;
+    lstrcpynW(f->name, n, 64);
+}
+
+/* joiner: tells the player why a game of another version can't be joined ("" = one before the version check) */
+static void ver_refuse_msg(const WCHAR *game, const WCHAR *host_ver)
+{
+    WCHAR text[400];
+    const WCHAR *me = my_version()[0] ? my_version() : L"an older one";   /* "": test, playing a version before the check */
+    int newer = host_ver[0] ? ver_cmp(host_ver, me) > 0 : 0;
+    if (host_ver[0]) _snwprintf(text, 400, L"\"%.40ls\" runs gta2-online %ls, you have %ls. Everyone needs the same version.", game, host_ver, me);
+    else _snwprintf(text, 400, L"\"%.40ls\" runs an older gta2-online, you have %ls. Everyone needs the same version.", game, me);
+    text[399] = 0;
+    size_t len = wcslen(text);
+    if (newer && update_on())
+        _snwprintf(text + len, 400 - len, L"\n\ngta2-online updates itself to the newest version the next time you start it.");
+    else if (newer)
+        _snwprintf(text + len, 400 - len, L"\n\nInstall gta2-online %ls to join this game.", host_ver);
+    else
+        _snwprintf(text + len, 400 - len, L"\n\nThe host needs to update gta2-online.");
+    text[399] = 0;
+    gl_log("session: join: '%ls' runs gta2-online %ls, we run %ls: not joining", game, host_ver[0] ? host_ver : L"(older, no version)", me);
+    passui_notice(L"Other version", text);
+}
+
+/* joiner: JOIN for game `inst` with password `pw` (only its hash goes out) and our version */
 static void pass_join_msg(WBuf *b, const GUID *inst, const WCHAR *pw)
 {
     BYTE hash[32];
     w_guid(b, inst);
     w_wstr(b, L"");                            /* plain field: always empty */
     if (pw && pw[0] && pass_hash(inst, pw, hash)) w_blob(b, hash, 32);
+    else w_blob(b, NULL, 0);                   /* no hash: an empty one, so the version can follow */
+    ver_write(b);
 }
 
 /* ---------------------------------------------------------------- transport callbacks (net thread) */
@@ -657,6 +756,7 @@ void ses_found_lobby(const SesAdvert *a, unsigned long long host_sid)
             f->public_ = TRUE; f->started = a->started;
             f->people = a->people; f->open_slots = a->open_slots;
             lstrcpynW(f->map, a->map, 64);
+            lstrcpynW(f->ver, GTA2_VERSION_W, 24);   /* the lobby list has only lobbies with ver=<our version> */
             f->seen = GetTickCount();
         }
     }
@@ -686,6 +786,7 @@ static void discovery(const struct sockaddr_in *from, unsigned long long sid, BY
         w_desc(&b, &d, S.name, S.pass[0] != 0);
         /* game list details (older versions stop reading before them) */
         w_u32(&b, a.people); w_u32(&b, (DWORD)a.open_slots); w_u8(&b, (BYTE)a.started); w_wstr(&b, a.map);
+        ver_write(&b);                                 /* mod version check (older versions stop before it) */
         if (from) net_send_udp(from, b.p, b.n); else steam_send_to(sid, b.p, b.n);
         if (log_q) { logged_q = GetTickCount(); gl_log("steam: find-games question answered (%lu bytes)", (unsigned long)b.n); }
         free(b.p);
@@ -699,6 +800,7 @@ static void discovery(const struct sockaddr_in *from, unsigned long long sid, BY
             WCHAR *map = r_wstr(r);
             lstrcpynW(f.map, map ? map : L"", 64);
             free(map);
+            ver_read(r, f.ver, 24);
         }
         if (log_i) {
             logged_i = GetTickCount();
@@ -710,9 +812,15 @@ static void discovery(const struct sockaddr_in *from, unsigned long long sid, BY
             f.seen = GetTickCount();
             int i;
             for (i = 0; i < S.nfound; i++) if (IsEqualGUID(&S.found[i].desc.guidInstance, &f.desc.guidInstance)) break;
+            BOOL news = i == S.nfound || wcscmp(S.found[i].ver, f.ver);   /* first answer, or another version now */
             if (i == S.nfound && S.nfound < 32) S.nfound++;
             else if (i < S.nfound) f.public_ = S.found[i].public_;   /* still in the public list */
-            if (i < 32) S.found[i] = f;
+            if (i < 32) {
+                S.found[i] = f;
+                if (news && ver_other(f.ver))
+                    gl_log("session: game '%ls' runs gta2-online %ls, we run %ls: listed as another version", f.name,
+                           f.ver[0] ? f.ver : L"(older, no version)", my_version());
+            }
         }
     }
 }
@@ -759,18 +867,27 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
             GUID inst;
             r_guid(&r, &inst);
             WCHAR *pass = r_wstr(&r);
+            DWORD hn = 0;
+            BYTE *hash = !r.bad && r.at < r.n ? r_blob(&r, &hn) : NULL;   /* password hash (empty: none) */
+            WCHAR jver[24];
+            ver_read(&r, jver, 24);                    /* the joiner's mod version, "" = before the version check */
             HRESULT fail = DP_OK;
             if (!S.open || !IsEqualGUID(&inst, &S.desc.guidInstance)) fail = DPERR_NOSESSIONS;
-            else if (!pass_join_ok(&r, pass)) fail = DPERR_INVALIDPASSWORD;   /* checked before any slot: drop-in too */
+            else if (ver_other(jver)) {                /* checked before the password and any slot: drop-in too */
+                fail = DPERR_ACCESSDENIED;
+                gl_log("session: join refused: the joiner runs gta2-online %ls, this game %ls", jver[0] ? jver : L"(older, no version)", my_version());
+            }
+            else if (!pass_join_ok(hash, hn, pass)) fail = DPERR_INVALIDPASSWORD;   /* checked before any slot: drop-in too */
             else if (S.desc.dwFlags & (DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED)) fail = DPERR_NONEWPLAYERS;
             else if (S.desc.dwMaxPlayers && player_count() >= S.desc.dwMaxPlayers) fail = DPERR_NONEWPLAYERS;
             int slot = -1;
             if (fail == DPERR_NONEWPLAYERS && (slot = dropin_free_slot()) >= 0) fail = DP_OK;   /* running game, open slot */
-            free(pass);
+            free(pass); free(hash);
             if (fail == DP_OK && slot >= 0) {
                 dropin_take(slot, peer);
             } else if (fail) {
                 WBuf b = w_begin(M_JOIN_FAIL); w_u32(&b, (DWORD)fail);
+                if (fail == DPERR_ACCESSDENIED) ver_write(&b);   /* our version, for the joiner's message */
                 net_send(peer, b.p, b.n); free(b.p);
                 gl_log("session: join refused (%lX)", (DWORD)fail);
             } else {
@@ -832,6 +949,7 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
             SetEvent(S.join_event);
         } else if (type == M_JOIN_FAIL) {
             S.join_result = (HRESULT)r_u32(&r);
+            ver_read(&r, S.join_ver, 24);             /* refused for another version: the host's */
             SetEvent(S.join_event);
         } else apply(type, &r, peer);
     }
@@ -931,8 +1049,10 @@ HRESULT ses_EnumSessions(BOOL w, DPSESSIONDESC2 *sd, DWORD timeout, LPDPENUMSESS
                 if (f->desc.dwFlags & (DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED)) continue;
                 if (f->desc.dwMaxPlayers && f->desc.dwCurrentPlayers >= f->desc.dwMaxPlayers) continue;
             }
-            /* password games are listed too (GTA2 never asks for them): marked, the password is asked on Join */
-            list[n] = *f; pass_mark(&list[n++]);
+            /* password games are listed too (GTA2 never asks for them): marked, the password is asked on Join;
+             * games of another mod version are listed marked with it, Join says why it can't */
+            list[n] = *f;
+            if (ver_other(f->ver)) ver_mark(&list[n++]); else pass_mark(&list[n++]);
         }
         LeaveCriticalSection(&S.lock);
         for (int i = 0; i < n; i++) {
@@ -986,6 +1106,11 @@ HRESULT ses_Open(BOOL w, DPSESSIONDESC2 *sd, DWORD flags)
     if (i == S.nfound) { LeaveCriticalSection(&S.lock); gl_log("session: join: unknown session"); return DPERR_NOSESSIONS; }
     f = S.found[i];
     LeaveCriticalSection(&S.lock);
+    char nc[4];
+    if (ver_other(f.ver) && !test_env("GTA2_TEST_NOLISTCHECK", nc, sizeof nc)) {   /* another mod version: never joined (lockstep would desync) */
+        ver_refuse_msg(f.name, f.ver);
+        return DPERR_USERCANCEL;              /* GTA2 stays on its game list */
+    }
     WCHAR *pw = app_str(w ? (void *)sd->lpszPassword : (void *)sd->lpszPasswordA, w);
     HRESULT r = pass_join(&f, pw);
     free(pw);
@@ -993,7 +1118,7 @@ HRESULT ses_Open(BOOL w, DPSESSIONDESC2 *sd, DWORD flags)
 }
 
 /* joiner: one JOIN to the host of f, with password pw (NULL/"" = none) */
-static HRESULT join_once(const Found *f, const WCHAR *pw)
+static HRESULT join_once(const Found *f, const WCHAR *pw, WCHAR host_ver[24])
 {
     int peer = f->sid ? steam_connect(f->sid) : net_connect(f->ip, f->port);
     if (peer < 0) return DPERR_NOCONNECTION;
@@ -1001,12 +1126,14 @@ static HRESULT join_once(const Found *f, const WCHAR *pw)
     S.host = FALSE; S.host_peer = peer; S.open = TRUE;
     ResetEvent(S.join_event);
     S.join_result = DPERR_TIMEOUT;
+    S.join_ver[0] = 0;
     WBuf b = w_begin(M_JOIN); pass_join_msg(&b, &f->desc.guidInstance, pw);
     net_send(peer, b.p, b.n); free(b.p);
     LeaveCriticalSection(&S.lock);
     WaitForSingleObject(S.join_event, 8000);
     EnterCriticalSection(&S.lock);
     HRESULT r = S.join_result;
+    lstrcpynW(host_ver, r == DPERR_ACCESSDENIED ? S.join_ver : L"", 24);
     if (r != DP_OK) { S.open = FALSE; net_close_peer(peer); S.host_peer = -1; }
     else gl_log("session: joined '%ls' as machine %u, %d players/groups", S.name, S.machine, S.nent);
     LeaveCriticalSection(&S.lock);
@@ -1025,7 +1152,13 @@ static HRESULT pass_join(const Found *f, const WCHAR *app_pw)
             SecureZeroMemory(pw, sizeof pw);
             return DPERR_USERCANCEL;
         }
-        HRESULT r = join_once(f, pw);
+        WCHAR host_ver[24];
+        HRESULT r = join_once(f, pw, host_ver);
+        if (r == DPERR_ACCESSDENIED && host_ver[0]) {   /* the host runs another version (the list did not know) */
+            SecureZeroMemory(pw, sizeof pw);
+            ver_refuse_msg(f->name, host_ver);
+            return DPERR_USERCANCEL;
+        }
         if (r != DPERR_INVALIDPASSWORD) { SecureZeroMemory(pw, sizeof pw); return r; }
         gl_log("session: join: wrong password");
         wrong = need && pw[0];

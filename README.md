@@ -72,6 +72,8 @@ and `gta2-settings.ini` stay.
   mod version sees it in their list. With *Steam (friends only)* only your Steam friends see it. The list
   entry follows your lobby (players, map) and disappears when the game is full or has started without free
   open slots. Everyone needs the same version of the mod.
+- **Same version:** LAN and friends' games of another mod version are listed as e.g. `Host's Game (version 0.3.0)`
+  and can't be joined; a message says which version each side has (the mod updates itself at the next start).
 - **Password:** type a password in the *Password* field under *Name* before you click *Create* (empty = no
   password). The game is still listed for everyone, marked `(password)`. Clicking *Join* on such a game asks for
   the password (or uses the one already typed in the *Password* field); a wrong one is refused with a message and

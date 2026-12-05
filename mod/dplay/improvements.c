@@ -73,6 +73,7 @@ static const Row g_rows[] = {
     { "Start with fewer players", "Start works with fewer players than the map is made for; the free places become open slots.", NULL },
     { "Join a running game (drop-in)", "A new player takes over an open slot in a running game; the game catches up and goes on. GTA2_DROPIN=0 turns it off.", st_dropin },
     { "Game password", "Network GTA2 has a Password field under Name: Create with a password and only players who know it can join (also a running game). Password games are marked (password) in the game list; joining one asks for it. The password itself is never stored, logged or put in the Steam lobby data.", NULL },
+    { "Same mod version check", "Everyone in a network game needs the same gta2-online version. Games of another version are marked with it in the game list (e.g. \"(version 0.3.0)\"), and joining one shows which version each side has instead of starting a game that would go out of sync.", NULL },
     { "Joining players' names shown", "The name of a player who joined replaces \"Open slot\" for everyone.", st_dropin },
     { "Legendary criminal player names", "The default player name is a famous criminal instead of the computer's name.", NULL },
 

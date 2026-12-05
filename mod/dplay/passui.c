@@ -6,7 +6,8 @@
  *   typed there is the first one tried.
  * - joining a password game ("(password)" in the list) without one, or with a wrong one, opens a small
  *   "Password" dialog in the same style (Join / Cancel). Cancel = no join.
- * The password is kept in memory only (never in the settings file or the log). */
+ * The password is kept in memory only (never in the settings file or the log).
+ * Also a plain message dialog in the same style (passui_notice: joining a game of another mod version). */
 #include "gta2online.h"
 #include <string.h>
 #include <stdio.h>
@@ -186,6 +187,46 @@ BOOL passui_ask(const WCHAR *game, BOOL wrong, WCHAR *out, int count)
     INT_PTR r = DialogBoxIndirectParamW(GetModuleHandleW(NULL), &tpl.t, g_dlg && IsWindow(g_dlg) ? g_dlg : NULL, ask_proc, (LPARAM)&a);
     if (r != 1) { SecureZeroMemory(out, (size_t)count * 2); return FALSE; }
     return out[0] != 0;
+}
+
+/* ---------------------------------------------------------------- a message (joining a game of another mod version) */
+
+static INT_PTR CALLBACK notice_proc(HWND d, UINT msg, WPARAM w, LPARAM l)
+{
+    if (msg == WM_INITDIALOG) {
+        const WCHAR *text = (const WCHAR *)l;
+        HFONT f = dlg_font(g_dlg);
+        /* the text wrapped at 310 px, an OK button like "Network GTA2"'s (100x30), 10 px margins */
+        RECT tr = { 0, 0, 310, 0 };
+        HDC dc = GetDC(d);
+        HGDIOBJ old = SelectObject(dc, f ? (HGDIOBJ)f : GetStockObject(SYSTEM_FONT));
+        DrawTextW(dc, text, -1, &tr, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+        SelectObject(dc, old);
+        ReleaseDC(d, dc);
+        int th = tr.bottom + 4;
+        RECT rc = { 0, 0, 330, 10 + th + 14 + 30 + 10 };
+        AdjustWindowRectEx(&rc, (DWORD)GetWindowLongW(d, GWL_STYLE), FALSE, (DWORD)GetWindowLongW(d, GWL_EXSTYLE));
+        SetWindowPos(d, NULL, 0, 0, rc.right - rc.left, rc.bottom - rc.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        child(d, L"STATIC", text, SS_LEFT | SS_NOPREFIX, 0, 10, 10, 310, th, ID_ASK_TEXT, f);
+        HWND ok = child(d, L"BUTTON", L"OK", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, 115, 10 + th + 14, 100, 30, IDOK, f);
+        SetFocus(ok);
+        PostMessageW(d, WM_APP + 1, 0, 0);
+        return FALSE;
+    }
+    if (msg == WM_APP + 1) { RedrawWindow(d, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME); return TRUE; }
+    if (msg == WM_COMMAND && (LOWORD(w) == IDOK || LOWORD(w) == IDCANCEL)) { EndDialog(d, 1); return TRUE; }
+    return FALSE;
+}
+
+/* joiner (session.c): a message with OK, over "Network GTA2" */
+void passui_notice(const WCHAR *title, const WCHAR *text)
+{
+    static struct { DLGTEMPLATE t; WORD menu, cls; WCHAR title[40]; } __attribute__((aligned(4))) tpl;
+    memset(&tpl, 0, sizeof tpl);
+    tpl.t.style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_CENTER;
+    tpl.t.cx = 200; tpl.t.cy = 90;
+    lstrcpynW(tpl.title, title, 40);
+    DialogBoxIndirectParamW(GetModuleHandleW(NULL), &tpl.t, g_dlg && IsWindow(g_dlg) ? g_dlg : NULL, notice_proc, (LPARAM)text);
 }
 
 /* ---------------------------------------------------------------- hook */

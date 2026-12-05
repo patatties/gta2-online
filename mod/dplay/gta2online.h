@@ -81,6 +81,7 @@ void managerui_update_notice(void);   /* an update was installed: the version la
 void update_init(void);
 void update_status(char *out, size_t cap);
 const char *update_ready(void);       /* version installed for the next start, or NULL */
+BOOL update_on(void);                 /* the mod updates itself at a next start (not switched off) */
 
 /* improvements.c: GTA2 Manager's "Improvements" tab (what this mod adds, and what is on now) */
 void improvements_add(HWND sheet);
@@ -148,6 +149,7 @@ void lobbyui_init(void);
 /* passui.c: game password: a "Password" field next to Name in "Network GTA2" (host), asked when joining a password game */
 void passui_init(void);
 BOOL passui_ask(const WCHAR *game, BOOL wrong, WCHAR *out, int count);   /* FALSE: cancelled */
+void passui_notice(const WCHAR *title, const WCHAR *text);   /* a message with OK, in the same style (other mod version) */
 void ses_set_host_password(const WCHAR *pw);   /* session.c: password for the next game created here */
 void net_on_udp(const struct sockaddr_in *from, const BYTE *data, DWORD len);
 void net_on_tcp(int peer, const BYTE *data, DWORD len);

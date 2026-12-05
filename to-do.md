@@ -148,8 +148,21 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
       Test options: dropin.ps1 -Leave kill|quit|freeze -Rejoin, lan2.ps1 -Leave kill|quit -Rejoin
 - [ ] The host leaving still ends the game for everyone (vanilla); host migration would need a new host to take over
       the relay, the recording and the bots
-- [ ] All machines must run a mod version with dynamic slots (an older client ignores M_SLOT and desyncs); LAN has no
-      version check yet
+- [x] All machines must run the same mod version (an older client ignores M_SLOT and desyncs): version check
+      (branch vercheck, 2026-12-06, session.c "mod version check"). M_INFO answers end with "VER1" + the host's
+      version (older versions stop reading before it); the game list marks other versions `Host's Game (version
+      0.3.0)` / `(older version)`, and Join shows "Other version" (passui_notice, GTA2's dialog style): "... runs
+      gta2-online X, you have Y. Everyone needs the same version." + "updates itself the next time you start it" /
+      "Install gta2-online X" (other newer, self-update on/off) or "The host needs to update gta2-online". M_JOIN
+      ends with "VER1" + the joiner's version (the password hash is now always sent, empty without a password, so
+      the version can follow); the host refuses another or a missing version (pre-check clients) with
+      DPERR_ACCESSDENIED before the password and any slot (drop-in too), plus its version for the joiner's message;
+      an old client returns it to GTA2 like any refusal. Log lines on both sides. Test-only env:
+      GTA2_TEST_FAKEVERSION=<x>|old, GTA2_TEST_NOLISTCHECK=1 (exercises the host's check). Tested (hidden, own LAN
+      ports): lan2 -Sync in sync, dropin -Sync in sync 14 checkpoints, password.ps1 and password.ps1 -DropIn pass;
+      fake 0.2.9 listed "(version 0.3.0)" and refused with the message; fake 0.3.1 and "old" with the list check
+      skipped refused by the host
+- [ ] Version check over Steam: user test with two accounts (friend's game of another version marked/refused)
 - [ ] A joiner always spawns at its place's start point (could use a restart zone like a respawn); the HUD arrow for a
       player who joins later (CreatePlayerArrows not found in 9.6f) and the "(left the game)" chat line are not verified
 - [ ] End screen lists empty places as "Open slot (QUITTER)" instead of hiding them; the joiner's end screen shows

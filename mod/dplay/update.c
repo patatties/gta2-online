@@ -40,6 +40,7 @@ void update_status(char *out, size_t cap)
     else lstrcpynA(out, g_status, (int)cap);
 }
 const char *update_ready(void) { return g_ready[0] ? g_ready : NULL; }
+BOOL update_on(void) { return g_ready[0] || !strncmp(g_status, "On", 2); }
 
 /* ---------------------------------------------------------------- helpers */
 
