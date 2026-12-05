@@ -112,7 +112,7 @@ No world state on the wire: pure input lockstep, so a late joiner can recompute 
 
 - [x] dist\gta2-online-<version>.zip (build step 7): dplayx.dll, steam_api.dll, install.cmd/.ps1 (checks gta2.exe 9.6 by SHA-256, downloads dgVoodoo2 2.87.6 with a pinned SHA-256, writes dgVoodoo.conf, adds attr3.rep, backups as *.gta2online-backup), uninstall.cmd/.ps1, readme; tested on a bare Rockstar folder: install, level 1 runs, uninstall restores
 - [x] README rewritten for GitHub visitors (features, install on your own GTA2, playing online, problems, build)
-- [ ] mod\release.ps1 for GTA2: build and upload the zip as the public release
+- [x] mod\release.ps1: builds, uploads the zip as public release v<version>, then release-full.ps1 (first: v0.3.0)
 
 ## To do – other
 
