@@ -38,6 +38,12 @@ void patches_apply(void);
 
 void bink_init(void);
 
+/* zoom.c: view-only camera zoom-out (mouse wheel, PageUp/PageDown) and Hor+ widescreen (gta2.exe only) */
+void zoom_init(void);
+
+/* fps.c: single player drawn at 60 fps with interpolated positions (the game itself stays at 30 ticks/s) */
+void fps_init(void);
+
 /* vfs.c: single-exe build (GTA2.exe): game data read from the exe, writes go to the saves folder */
 void vfs_init(void);
 const char *vfs_saves_dir(void);   /* NULL in the folder build */

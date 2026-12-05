@@ -48,7 +48,8 @@ foreach ($d in (Join-Path $mod 'tools\llvm-mingw'), $env:LLVM_MINGW, 'F:\GAMES\F
     if ($d -and (Test-Path (Join-Path $d 'bin\i686-w64-mingw32-clang.exe'))) { $cc = Join-Path $d 'bin\i686-w64-mingw32-clang.exe'; break }
 }
 if (-not $cc) { throw 'llvm-mingw not found: unpack an llvm-mingw ucrt-x86_64 release to mod\tools\llvm-mingw' }
-$src = Get-ChildItem (Join-Path $mod 'dplay\*.c') | ForEach-Object FullName
+$skipSrc = @($env:GTA2_BUILD_EXCLUDE -split ',' | Where-Object { $_ })   # work in progress left out, e.g. 'fps.c'
+$src = Get-ChildItem (Join-Path $mod 'dplay\*.c') | Where-Object { $skipSrc -notcontains $_.Name } | ForEach-Object FullName
 $dll = Join-Path $build 'dplayx.dll'
 $ErrorActionPreference = 'Continue'   # compiler warnings go to stderr
 & $cc -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -shared -s -static "-DGTA2_VERSION_RAW=$version" "-Wl,-Map=$(Join-Path $build dplayx.map)" -o $dll @src (Join-Path $mod 'dplay\dplayx.def') -lws2_32 -lole32 -luuid -lgdi32 -lshlwapi -lwinmm 2>&1 | ForEach-Object { "$_" }
