@@ -169,3 +169,8 @@ No world state on the wire: pure input lockstep, so a late joiner can recompute 
 - [ ] Decide what `gta2 manager.exe` / `gta2.exe` start defaults should be in a fresh folder
       (fullscreen, resolution, language)
 - [ ] Single-file release / patch release like FIFA 98 (later)
+- [x] GTA2 Manager > "Improvements" tab (2026-12-05, mod/dplay/improvements.c): last page of the sheet, added at
+      runtime (in-memory template, PSM_ADDPAGE). Lists what this mod adds to GTA2, grouped, with the status
+      gta2.exe will have (60 fps from GTA2_FPS, drop-in from GTA2_DROPIN, Steam running, single exe or folder,
+      widescreen patches); a selected line shows a short explanation. Read-only. Tested on the hidden desktop:
+      folder build and GTA2.exe, other tabs unchanged, Quit and GTA2 work from the new tab

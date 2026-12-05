@@ -76,6 +76,12 @@ void unlock_levels(const char *dir);
 /* managerui.c */
 void managerui_init(void);
 
+/* improvements.c: GTA2 Manager's "Improvements" tab (what this mod adds, and what is on now) */
+void improvements_add(HWND sheet);
+BOOL patches_widescreen(void);     /* patches.c: GTA2 Manager's widescreen resolution patches are in place */
+int fps_target(void);              /* fps.c: single-player draw rate from GTA2_FPS, 0 = original 30 fps loop */
+BOOL ses_dropin_on(void);          /* session.c: joining running games allowed (GTA2_DROPIN) */
+
 /* dplay.c */
 extern const GUID GTA2_SP_LAN, GTA2_SP_STEAM;
 HRESULT dp_create(REFIID iid, void **out, BOOL lobby);

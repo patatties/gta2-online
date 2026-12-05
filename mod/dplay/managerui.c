@@ -257,6 +257,7 @@ static void version_label(HWND sheet)
 {
     HWND play = GetDlgItem(sheet, IDOK), tabs = GetDlgItem(sheet, 12320);
     if (!play || !tabs || GetDlgItem(sheet, ID_VERSION)) return;
+    improvements_add(sheet);                     /* once per sheet: the "Improvements" tab (improvements.c) */
     RECT b = rect_of(sheet, play), t = rect_of(sheet, tabs);
     HWND h = CreateWindowExA(0, "STATIC", "gta2-online " GTA2_VERSION, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
                              t.left + 2, b.top, b.left - t.left - 10, b.bottom - b.top, sheet, (HMENU)ID_VERSION, NULL, NULL);
