@@ -341,6 +341,14 @@ static BOOL patch_call(DWORD at, DWORD old_target, void *new_target, const char 
     return TRUE;
 }
 
+/* draw rate gta2.exe aims for in single player from GTA2_FPS (same rule as fps_init); 0 = original 30 fps loop */
+int fps_target(void)
+{
+    char v[16];
+    int target = GetEnvironmentVariableA("GTA2_FPS", v, sizeof v) && v[0] ? atoi(v) : 60;
+    return target <= 30 ? 0 : target > 500 ? 500 : target;
+}
+
 void fps_init(void)
 {
     char exe[MAX_PATH];

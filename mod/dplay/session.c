@@ -1090,12 +1090,18 @@ static void dropin_pump(void)
     }
 }
 
+/* joining running games allowed: on unless GTA2_DROPIN=0 */
+BOOL ses_dropin_on(void)
+{
+    static int on = -1;
+    if (on < 0) { char v[4]; on = !(GetEnvironmentVariableA("GTA2_DROPIN", v, sizeof v) && v[0] == '0'); }
+    return on;
+}
+
 /* host: a running game can take a joiner when a slot is free; returns the slot or -1 */
 static int dropin_free_slot(void)
 {
-    static int on = -1;                       /* GTA2_DROPIN=0: no joining running games */
-    if (on < 0) { char v[4]; on = !(GetEnvironmentVariableA("GTA2_DROPIN", v, sizeof v) && v[0] == '0'); }
-    if (!on || !S.host || !g_started) return -1;
+    if (!ses_dropin_on() || !S.host || !g_started) return -1;
     for (int k = 0; k < g_nbots; k++) if (g_bot[k].peer < 0 && !g_bot[k].handover) return k;
     return -1;
 }

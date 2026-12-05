@@ -28,6 +28,15 @@ static int unhex(const char *s, BYTE *out)
     return n;
 }
 
+/* GTA2 Manager: the widescreen patches are in place (this process) */
+BOOL patches_widescreen(void)
+{
+    char exe[MAX_PATH];
+    GetModuleFileNameA(NULL, exe, sizeof exe);
+    const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
+    return !_stricmp(base, "gta2 manager.exe") && !memcmp((void *)0x409150, "\x90\x90", 2) && !memcmp((void *)0x4091CA, "\x90\x90", 2);
+}
+
 void patches_apply(void)
 {
     char exe[MAX_PATH];
