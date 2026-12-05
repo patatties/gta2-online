@@ -7,6 +7,9 @@
  *   <game>\gta2-test-<pid>.keys (lines "<DIK code hex> [<hold ms> [<pause ms>]]"); the user's real
  *   typing never reaches a test instance.
  * - audio volume GTA2_TEST_VOLUME percent (default 10) for every audio session of the process.
+ *
+ * Outside test mode only the DirectDraw present hooks are installed (gta2.exe only): they paint the drop-in
+ * catch-up screen (catchup.c) over the picture while a joiner recomputes a running game.
  */
 #include "gta2online.h"
 #include <stdio.h>
@@ -14,6 +17,7 @@
 #include <objbase.h>
 
 static char g_shot_req[MAX_PATH], g_keys_req[MAX_PATH];
+static BOOL g_test;            /* GTA2_TEST=1 (otherwise only the catch-up screen hooks) */
 
 /* ---------------------------------------------------------------- vtable patching */
 
@@ -50,7 +54,9 @@ static void *vorig(void *obj, int slot)
 
 /* ---------------------------------------------------------------- screenshots (DirectDraw) */
 
-enum { DD_QI = 0, DD_CREATESURFACE = 6, S_BLT = 5, S_FLIP = 11, S_GETCAPS = 14, S_GETDC = 17, S_RELEASEDC = 26 };
+enum { DD_QI = 0, DD_CREATESURFACE = 6, S_RELEASE = 2, S_BLT = 5, S_FLIP = 11, S_GETATTACHED = 12, S_GETCAPS = 14, S_GETDC = 17, S_RELEASEDC = 26 };
+typedef HRESULT (WINAPI *GetAttached_t)(void *, DWORD *, void **);
+typedef ULONG (WINAPI *Release_t)(void *);
 typedef HRESULT (WINAPI *QI_t)(void *, REFIID, void **);
 typedef HRESULT (WINAPI *CreateSurface_t)(void *, void *, void **, void *);
 typedef HRESULT (WINAPI *Blt_t)(void *, RECT *, void *, RECT *, DWORD, void *);
@@ -64,6 +70,7 @@ static DWORD g_last_check;
 
 static BOOL shot_requested(char *out, size_t cap)
 {
+    if (!g_test) return FALSE;
     DWORD now = GetTickCount();
     if (now - g_last_check < 150) return FALSE;
     g_last_check = now;
@@ -113,9 +120,23 @@ static BOOL is_primary(void *surf)
     return SUCCEEDED(((GetCaps_t)vorig(surf, S_GETCAPS))(surf, caps)) && (caps[0] & DDSCAPS_PRIMARYSURFACE_);
 }
 
+/* drop-in catch-up: the catch-up screen over the picture that is about to be shown */
+static void overlay_surface(void *surf)
+{
+    HDC sdc = NULL;
+    if (FAILED(((GetDC_t)vorig(surf, S_GETDC))(surf, &sdc)) || !sdc) return;
+    BITMAP bm = { 0 };
+    HGDIOBJ cur = GetCurrentObject(sdc, OBJ_BITMAP);
+    int w = 640, h = 480;
+    if (cur && GetObject(cur, sizeof bm, &bm) && bm.bmWidth > 1) { w = bm.bmWidth; h = bm.bmHeight; }
+    catchup_overlay_dc(sdc, w, h);
+    ((ReleaseDC_t)vorig(surf, S_RELEASEDC))(surf, sdc);
+}
+
 static HRESULT WINAPI h_Blt(void *self, RECT *dr, void *src, RECT *sr, DWORD flags, void *fx)
 {
     char path[MAX_PATH];
+    if (src && ses_catchup_progress() >= 0 && is_primary(self)) overlay_surface(src);   /* windowed: back buffer -> primary */
     HRESULT r = ((Blt_t)vorig(self, S_BLT))(self, dr, src, sr, flags, fx);
     if (src && is_primary(self) && shot_requested(path, sizeof path)) save_surface(src, path);
     return r;
@@ -124,6 +145,17 @@ static HRESULT WINAPI h_Blt(void *self, RECT *dr, void *src, RECT *sr, DWORD fla
 static HRESULT WINAPI h_Flip(void *self, void *over, DWORD flags)
 {
     char path[MAX_PATH];
+    if (ses_catchup_progress() >= 0) {                    /* fullscreen: the back buffer becomes the picture */
+        if (over) overlay_surface(over);
+        else {
+            DWORD caps[4] = { 0x00000004 /* DDSCAPS_BACKBUFFER */, 0, 0, 0 };
+            void *back = NULL;
+            if (SUCCEEDED(((GetAttached_t)vorig(self, S_GETATTACHED))(self, caps, &back)) && back) {
+                overlay_surface(back);
+                ((Release_t)vorig(back, S_RELEASE))(back);
+            }
+        }
+    }
     HRESULT r = ((Flip_t)vorig(self, S_FLIP))(self, over, flags);
     if (shot_requested(path, sizeof path)) save_surface(self, path);
     return r;
@@ -165,7 +197,7 @@ static HRESULT WINAPI h_DDQueryInterface(void *self, REFIID iid, void **out)
     static const GUID dd7 = { 0x15E65EC0, 0x3B9C, 0x11D2, { 0xB9, 0x2F, 0x00, 0x60, 0x97, 0x97, 0xEA, 0x5B } };
     if (SUCCEEDED(r) && out && *out && (IsEqualGUID(iid, &dd2) || IsEqualGUID(iid, &dd4) || IsEqualGUID(iid, &dd7))) {
         vpatch(*out, DD_QI, (void *)h_DDQueryInterface);
-        vpatch(*out, 8, (void *)h_EnumDisplayModes);
+        if (g_test) vpatch(*out, 8, (void *)h_EnumDisplayModes);
         vpatch(*out, DD_CREATESURFACE, (void *)h_CreateSurface);
     }
     return r;
@@ -178,7 +210,7 @@ static HRESULT WINAPI h_DirectDrawCreate(GUID *g, void **out, IUnknown *outer)
     if (SUCCEEDED(r) && out && *out) {
         vpatch(*out, DD_QI, (void *)h_DDQueryInterface);
         vpatch(*out, DD_CREATESURFACE, (void *)h_CreateSurface);
-        vpatch(*out, 8, (void *)h_EnumDisplayModes);
+        if (g_test) vpatch(*out, 8, (void *)h_EnumDisplayModes);
     }
     return r;
 }
@@ -481,13 +513,21 @@ static DWORD WINAPI restore_volume_thread(LPVOID unused)
 void testmode_init(void)
 {
     char v[16];
+    InitializeCriticalSection(&g_lock);
     if (!GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) || v[0] != '1') {
         CloseHandle(CreateThread(NULL, 0, restore_volume_thread, NULL, 0, NULL));
+        char exe[MAX_PATH];                   /* the game: DirectDraw present hooks for the drop-in catch-up screen */
+        GetModuleFileNameA(NULL, exe, sizeof exe);
+        const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
+        if (!_stricmp(base, "gta2.exe") && ses_dropin_on()) {
+            static const HookDef dd[] = { { "ddraw.dll", "DirectDrawCreate", (void *)h_DirectDrawCreate, 0 } };
+            hooks_register(dd, 1);
+        }
         return;
     }
+    g_test = TRUE;
     real_FindWindowExA = hooks_original("user32.dll", "FindWindowExA");
     real_GetProcAddress = hooks_original("kernel32.dll", "GetProcAddress");
-    InitializeCriticalSection(&g_lock);
     char dir[MAX_PATH];   /* requests and marker: GTA2_TEST_DIR (set by the test helper), else the game folder */
     if (!GetEnvironmentVariableA("GTA2_TEST_DIR", dir, sizeof dir)) lstrcpynA(dir, g_game_dir, sizeof dir);
     snprintf(g_shot_req, sizeof g_shot_req, "%s\\gta2-test-%lu.shot", dir, GetCurrentProcessId());

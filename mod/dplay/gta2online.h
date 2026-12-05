@@ -88,6 +88,10 @@ void improvements_add(HWND sheet);
 BOOL patches_widescreen(void);     /* patches.c: GTA2 Manager's widescreen resolution patches are in place */
 int fps_target(void);              /* fps.c: single-player draw rate from GTA2_FPS, 0 = original 30 fps loop */
 BOOL ses_dropin_on(void);          /* session.c: joining running games allowed (GTA2_DROPIN) */
+int ses_catchup_progress(void);    /* session.c: drop-in joiner catching up: 0..99, else -1 */
+void catchup_begin(void);          /* catchup.c: catch-up screen and mute on (drop-in joiner) */
+void catchup_end(void);            /* catchup.c: off again, sound back */
+void catchup_overlay_dc(HDC dc, int w, int h);   /* catchup.c: paint the catch-up screen (no-op when not catching up) */
 
 /* dplay.c */
 extern const GUID GTA2_SP_LAN, GTA2_SP_STEAM, GTA2_SP_STEAM_FRIENDS;   /* Steam (everyone) / Steam (friends only) */
