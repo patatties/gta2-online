@@ -20,5 +20,8 @@ foreach ($f in 'dgVoodoo.conf', 'data\attract\attr3.rep') {
     }
 }
 foreach ($f in 'gta2-online.log') { $p = Join-Path $dir $f; if (Test-Path $p) { Remove-Item $p -Force } }
+# left by the self-update: replaced files (still in use while the game ran) and an update that was cut off
+Get-ChildItem $dir -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '\.gta2online-(old|new)$' } |
+    ForEach-Object { Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue }
 Say ''
 Say 'Done. gta2-settings.ini and player\ (saves) were kept. install.ps1, uninstall.ps1 and the .cmd files can be deleted.'

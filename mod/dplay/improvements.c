@@ -41,6 +41,7 @@ static int st_fps(char *o, size_t c)
 static int st_steam(char *o, size_t c) { return st_set(o, c, steam_present() ? "On" : "Steam not running"); }
 static int st_dropin(char *o, size_t c) { return st_set(o, c, ses_dropin_on() ? "On" : "Off (GTA2_DROPIN=0)"); }
 static int st_version(char *o, size_t c) { return st_set(o, c, GTA2_VERSION); }
+static int st_update(char *o, size_t c) { update_status(o, c); return 0; }
 
 static const Row g_rows[] = {
     { NULL, "Runs on Windows 10 and 11" },
@@ -77,6 +78,7 @@ static const Row g_rows[] = {
     { NULL, "GTA2 Manager" },
     { "Tidied settings", "Settings that no longer matter (frame rate limiter, renderer choice, 3D sound) are hidden; their values stay.", NULL },
     { "gta2-online version", "The version of this mod.", st_version },
+    { "Updates itself", "At start GTA2 Manager looks for a newer gta2-online release on GitHub, checks it and installs it for the next start. A file named no-update in the game folder (or GTA2_NOUPDATE=1) turns it off. GTA2.exe (one file) never updates itself.", st_update },
 };
 #define ROW_COUNT (int)(sizeof g_rows / sizeof *g_rows)
 

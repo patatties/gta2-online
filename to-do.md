@@ -127,11 +127,12 @@ No world state on the wire: pure input lockstep, so a late joiner can recompute 
 - [x] Mod version small in the game's main menu (GTA2 Manager has it already): "GTA2 V9.6   GTA2 ONLINE 0.3.0"
       at the bottom of the start page, the game's own format string swapped in memory (patches.c; upper case:
       the menu font has no lower case or "-"). Tested folder build + single exe (-Hidden)
-- [ ] Public mod auto-updates at start: the installed dplayx.dll checks the latest gta2-online release and updates itself (opt-out)
+- [x] Public mod auto-updates at start (2026-12-05, mod/dplay/update.c): GTA2 Manager (or gta2.exe started on its own; GTA2_UPDATE_CHECKED keeps the game the Manager starts from checking again; a lock file keeps two processes apart) asks api.github.com for the latest release in a background thread, downloads gta2-online-<version>.zip, checks GitHub's SHA-256 digest, every entry's CRC (own inflate, no extra DLLs) and the marker GTA2ONLINE-VERSION=<version> in its dplayx.dll, then swaps in the changed files (loaded DLLs renamed to *.<pid>.gta2online-old, deleted at a later start; rollback on failure). Takes effect at the next start; GTA2 Manager's version label shows "next start: x", Improvements tab has an "Updates itself" row. Off: `no-update` file, GTA2_NOUPDATE=1, test mode (unless GTA2_UPDATE_URL points at a test server), the one-file GTA2.exe, and dist\GTA2 (build.ps1 writes no-update there). Tested with a local server: update + next start, bad digest, no digest, wrong-version zip, corrupted/truncated zips, offline, lock, opt-outs, single exe; plus a read-only check against the real v0.3.0 release (https, redirect, digest OK, rejected for lacking the marker)
+- [ ] Auto-update: installs of v0.3.0 and older have no updater; players must install the first release with update.c by hand once (say so in its release notes)
 - [ ] Lobby browser: public Steam games (Spacewar lobby list) besides friends-only, so people can find running games
 - [x] Test helper: background (invisible desktop, volume 0) by default in gta2.ps1/lan2/dropin/bots; `-Visible` only on request
-- [ ] Dynamic players: join and leave any time without AFK placeholder peds, player limit not bound to the map variant (research running)
-- [ ] 60 fps drawing in network games too (sub-agent running)
+- [ ] Dynamic players: join and leave any time without AFK placeholder peds, player limit not bound to the map variant (sub-agent building, see research in to-do history)
+- [x] 60 fps drawing in network games too (fps.c net_run_frame, extra frames also while waiting for other players; LAN 25 ticks/s with ~60 draws/s, in sync incl. drop-in)
 
 ## To do – other
 
