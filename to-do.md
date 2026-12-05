@@ -96,6 +96,8 @@ No world state on the wire: pure input lockstep, so a late joiner can recompute 
 - [x] Open slots (session.c "open slots"): players our layer plays on the host (start ritual, tick on every host
       frame incl. input frames, never a key). Host lobby (lobbyui.c): Start with fewer players than the map, the free
       places become open slots
+- [x] Lobby label "Players Required: N" now reads "Max Players: N" (lobbyui.c), since Start works with fewer
+      players, even alone (2026-12-05). To test on Windows: host alone, label shows "Max Players", Start works
 - [x] Drop-in (session.c "drop-in", behind GTA2_DROPIN=1): host records every game message from Start; a joiner takes
       over a free slot (its machine number = the slot's, so its player gets the slot's id), gets the recording, its
       GTA2 starts and recomputes at full speed (network frame period 1 ms) with its own messages kept in and local

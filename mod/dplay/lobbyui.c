@@ -3,6 +3,8 @@
  * Every multiplayer map exists for 2..6 players and GTA2 enables Start only when exactly "Players Required"
  * players are in the lobby. Here Start stays enabled with fewer; pressing it first fills the free places with
  * open slots (players our session layer plays, see "open slots" in session.c) and then starts the game.
+ * The "Players Required: N" label would still claim N players are needed, so it shows "Max Players: N":
+ * its static is subclassed, N is kept from every text GTA2 sets and the label gets our wording.
  * The dialog is subclassed when it opens (WH_CALLWNDPROCRET hook on the game's UI thread). */
 #include "gta2online.h"
 #include <commctrl.h>
@@ -14,14 +16,27 @@ enum { ID_START = 1021, ID_PLAYERS = 1024, ID_REQUIRED = 1033, TIMER_ID = 0x6A21
 static HHOOK g_hook;
 static HWND g_dlg;
 static WNDPROC g_old;
+static WNDPROC g_old_req;                     /* the "Players Required" static */
+static int g_req;                             /* N from GTA2's "Players Required: N" */
 static BOOL g_pending;                        /* slots added, Start follows when the list shows them */
 
-static int players_required(HWND d)
+static int players_required(HWND d) { return g_req; }
+
+/* GTA2 sets "Players Required: N" whenever the map changes; keep N, show "Max Players: N" */
+static LRESULT CALLBACK required_proc(HWND h, UINT msg, WPARAM w, LPARAM l)
 {
-    char t[64];
-    if (!GetDlgItemTextA(d, ID_REQUIRED, t, sizeof t)) return 0;
-    const char *p = strrchr(t, ':');
-    return p ? atoi(p + 1) : 0;
+    if (msg == WM_SETTEXT && l) {
+        const char *p = strrchr((const char *)l, ':');
+        int n = p ? atoi(p + 1) : 0;
+        if (n > 0) {
+            char t[32];
+            g_req = n;
+            wsprintfA(t, "Max Players: %d", n);
+            return CallWindowProcA(g_old_req, h, msg, w, (LPARAM)t);
+        }
+    }
+    if (msg == WM_DESTROY) SetWindowLongPtrA(h, GWLP_WNDPROC, (LONG_PTR)g_old_req);
+    return CallWindowProcA(g_old_req, h, msg, w, l);
 }
 
 static int players_now(HWND d)
@@ -73,6 +88,12 @@ static LRESULT CALLBACK ret_hook(int code, WPARAM w, LPARAM l)
             g_dlg = m->hwnd;
             g_pending = FALSE;
             g_old = (WNDPROC)SetWindowLongPtrA(m->hwnd, GWLP_WNDPROC, (LONG_PTR)lobby_proc);
+            HWND req = GetDlgItem(m->hwnd, ID_REQUIRED);
+            char t[64] = "";
+            g_req = 0;
+            g_old_req = (WNDPROC)SetWindowLongPtrA(req, GWLP_WNDPROC, (LONG_PTR)required_proc);
+            GetWindowTextA(req, t, sizeof t);
+            SetWindowTextA(req, t);                /* the text GTA2 set before: through required_proc */
             SetTimer(m->hwnd, TIMER_ID, 250, NULL);
         }
     }
