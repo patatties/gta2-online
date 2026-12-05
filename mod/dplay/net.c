@@ -23,6 +23,54 @@ static volatile BOOL g_run;
 static CRITICAL_SECTION g_send_lock;
 static WORD g_tcp_port;
 
+/* GTA2_TEST_SENDCAP=<bytes per second> (test mode only): every session connection behaves like a Steam
+ * ISteamNetworkingMessages connection on a slow link, to test the drop-in feed's pacing without Steam: at most
+ * SIM_BUF bytes wait per connection (Steam's default send buffer, 512 KB), a message that does not fit is refused
+ * and lost (Steam: k_EResultLimitExceeded, "cannot queue any more messages"), the queue goes out at the given rate. */
+#define SIM_BUF (512 * 1024)
+static DWORD g_simcap;
+static struct { BYTE *q; DWORD len, cap, last, refused; double credit; } g_sim[MAX_PEERS];
+
+static BOOL sim_queue(int peer, const void *data, DWORD len)
+{
+    EnterCriticalSection(&g_send_lock);
+    BOOL ok = g_sim[peer].len + 4 + len <= SIM_BUF;
+    if (ok) {
+        if (g_sim[peer].len + 4 + len > g_sim[peer].cap) { g_sim[peer].cap = g_sim[peer].len + 4 + len + 65536; g_sim[peer].q = realloc(g_sim[peer].q, g_sim[peer].cap); }
+        memcpy(g_sim[peer].q + g_sim[peer].len, &len, 4);
+        memcpy(g_sim[peer].q + g_sim[peer].len + 4, data, len);
+        g_sim[peer].len += 4 + len;
+    } else if (g_sim[peer].refused++ < 10) gl_log("net: test send cap: connection %d has %lu bytes waiting, a message of %lu bytes is refused (lost)", peer, g_sim[peer].len, len);
+    LeaveCriticalSection(&g_send_lock);
+    return ok;
+}
+
+/* net thread: sends what the rate allows; TRUE while something waits */
+static BOOL sim_drain(void)
+{
+    BOOL waiting = FALSE;
+    DWORD now = GetTickCount();
+    EnterCriticalSection(&g_send_lock);
+    for (int i = 0; i < MAX_PEERS; i++) {
+        if (!g_peers[i].used || !g_sim[i].len) { g_sim[i].last = now; g_sim[i].credit = 0; continue; }
+        g_sim[i].credit += g_simcap * (double)(now - g_sim[i].last) / 1000.0;
+        g_sim[i].last = now;
+        if (g_sim[i].credit > g_simcap / 10.0 + 4096) g_sim[i].credit = g_simcap / 10.0 + 4096;
+        DWORD at = 0;
+        while (at + 4 <= g_sim[i].len && g_sim[i].credit > 0) {
+            DWORD flen = *(DWORD *)(g_sim[i].q + at);
+            send(g_peers[i].s, (const char *)g_sim[i].q + at, (int)(4 + flen), 0);
+            at += 4 + flen;
+            g_sim[i].credit -= 4 + flen;
+        }
+        memmove(g_sim[i].q, g_sim[i].q + at, g_sim[i].len - at);
+        g_sim[i].len -= at;
+        if (g_sim[i].len) waiting = TRUE;
+    }
+    LeaveCriticalSection(&g_send_lock);
+    return waiting;
+}
+
 WORD net_tcp_port(void) { return g_tcp_port; }
 
 static int add_peer(SOCKET s)
@@ -43,6 +91,7 @@ static int add_peer(SOCKET s)
 static void drop_peer(int i, BOOL notify)
 {
     if (!g_peers[i].used) return;
+    if (g_simcap) { EnterCriticalSection(&g_send_lock); g_sim[i].len = 0; g_sim[i].refused = 0; LeaveCriticalSection(&g_send_lock); }
     closesocket(g_peers[i].s);
     free(g_peers[i].buf);
     g_peers[i] = (Peer){ INVALID_SOCKET, NULL, 0, 0, FALSE };
@@ -58,7 +107,8 @@ static DWORD WINAPI net_thread(LPVOID unused)
         if (g_udp != INVALID_SOCKET) FD_SET(g_udp, &rd);
         if (g_listen != INVALID_SOCKET) FD_SET(g_listen, &rd);
         for (int i = 0; i < MAX_PEERS; i++) if (g_peers[i].used) FD_SET(g_peers[i].s, &rd);
-        struct timeval tv = { 0, 50000 };
+        BOOL simwait = g_simcap && sim_drain();          /* test send cap: the queue goes out at its rate */
+        struct timeval tv = { 0, simwait ? 2000 : 50000 };
         if (select(0, &rd, NULL, NULL, &tv) <= 0) { net_on_tick(); continue; }
 
         if (g_udp != INVALID_SOCKET && FD_ISSET(g_udp, &rd)) {
@@ -121,6 +171,11 @@ BOOL net_lan_start(void)
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
     InitializeCriticalSection(&g_send_lock);
+    char cap[16];
+    if (loopback_only() && GetEnvironmentVariableA("GTA2_TEST_SENDCAP", cap, sizeof cap) && atoi(cap) > 0) {
+        g_simcap = (DWORD)atoi(cap);
+        gl_log("net: test send cap %lu bytes/s, %u KB send buffer per connection (Steam-like)", g_simcap, SIM_BUF >> 10);
+    }
     DWORD bind_ip = loopback_only() ? htonl(INADDR_LOOPBACK) : INADDR_ANY;
 
     /* discovery: the first free port of GTA2_LAN_PORT..+GTA2_LAN_PORTS-1, so several games on one PC
@@ -215,9 +270,22 @@ BOOL net_send(int peer, const void *data, DWORD len)
 {
     if (peer >= STEAM_PEER_BASE) return steam_send_peer(peer, data, len);
     if (peer < 0 || peer >= MAX_PEERS || !g_peers[peer].used) return FALSE;
+    if (g_simcap) return sim_queue(peer, data, len);
     EnterCriticalSection(&g_send_lock);
     BOOL ok = send(g_peers[peer].s, (const char *)&len, 4, 0) == 4 &&
               send(g_peers[peer].s, (const char *)data, (int)len, 0) == (int)len;
     LeaveCriticalSection(&g_send_lock);
     return ok;
+}
+
+/* bytes waiting to go to a connection: the drop-in feed sends only while this is small (Steam keeps at most
+ * 512 KB per connection and refuses more). LAN: 0, TCP blocks the sender instead of losing anything. */
+DWORD net_pending(int peer)
+{
+    if (peer >= STEAM_PEER_BASE) return steam_pending(peer);
+    if (peer < 0 || peer >= MAX_PEERS || !g_simcap) return 0;
+    EnterCriticalSection(&g_send_lock);
+    DWORD n = g_sim[peer].len;
+    LeaveCriticalSection(&g_send_lock);
+    return n;
 }

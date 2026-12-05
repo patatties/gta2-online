@@ -18,12 +18,21 @@ static WNDPROC g_old;
 static BOOL g_pending;                        /* slots added, Start follows when the list shows them */
 static WCHAR shown_map[64], shown_mode[32];   /* last map / game type passed to the session layer */
 
+/* GTA2's "Players Required: N" (the map variant's player count). With dynamic player slots a game starts with
+ * 1..6 players and others can join later, so the line says that instead ("Players: 1-6", 2026-12-06: the user
+ * saw "needs 6 players" when starting alone); GTA2's number is kept here for the open-slot count. */
+#define DYN_TEXT "Players: 1-6"
+static int g_required;
+
 static int players_required(HWND d)
 {
     char t[64];
-    if (!GetDlgItemTextA(d, ID_REQUIRED, t, sizeof t)) return 0;
+    if (!GetDlgItemTextA(d, ID_REQUIRED, t, sizeof t)) return g_required;
+    if (!strcmp(t, DYN_TEXT)) return g_required;           /* ours: GTA2 has not changed it since */
     const char *p = strrchr(t, ':');
-    return p ? atoi(p + 1) : 0;
+    g_required = p ? atoi(p + 1) : 0;
+    if (slots_on() && g_required) SetDlgItemTextA(d, ID_REQUIRED, DYN_TEXT);
+    return g_required;
 }
 
 static int players_now(HWND d)
@@ -106,6 +115,7 @@ static void maps_six(HWND d)
 static LRESULT CALLBACK lobby_proc(HWND d, UINT msg, WPARAM w, LPARAM l)
 {
     if (msg == WM_TIMER && w == TIMER_ID) {
+        players_required(d);                       /* joiner page too: "Players: 1-6" */
         if (host_page(d) && !g_maps_done) maps_six(d);
         if (host_page(d)) {
             /* map and game type for the game list of other players (Steam lobby data, session.c) */
@@ -148,6 +158,7 @@ static LRESULT CALLBACK ret_hook(int code, WPARAM w, LPARAM l)
             g_dlg = m->hwnd;
             g_pending = FALSE;
             g_maps_done = FALSE;
+            g_required = 0;
             shown_map[0] = shown_mode[0] = 0;
             g_old = (WNDPROC)SetWindowLongPtrA(m->hwnd, GWLP_WNDPROC, (LONG_PTR)lobby_proc);
             SetTimer(m->hwnd, TIMER_ID, 250, NULL);
