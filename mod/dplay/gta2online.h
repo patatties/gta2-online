@@ -44,6 +44,9 @@ void zoom_init(void);
 /* fps.c: single player drawn at 60 fps with interpolated positions (the game itself stays at 30 ticks/s) */
 void fps_init(void);
 
+/* syncprobe.c: lockstep desync detector for tests (GTA2_SYNCPROBE=1 or =<ticks>; gta2.exe only, off otherwise) */
+void syncprobe_init(void);
+
 /* vfs.c: single-exe build (GTA2.exe): game data read from the exe, writes go to the saves folder */
 void vfs_init(void);
 const char *vfs_saves_dir(void);   /* NULL in the folder build */

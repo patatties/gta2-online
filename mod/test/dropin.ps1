@@ -1,6 +1,9 @@
 # Drop-in test (invisible test desktop, no sound): A hosts alone with an open slot and starts the game; after
 # -Wait seconds B joins the running game, catches up and takes over the slot. Screenshots and log lines to -Out.
-param([string]$Out = (Join-Path $env:TEMP 'gta2-dropin'), [int]$Map = 0, [int]$Wait = 20, [int]$After = 25, [switch]$Hidden, [string]$HostKeys = 'up*2000 right*300 up*2000', [string]$JoinKeys = '')   # -Hidden: invisible desktop, no sound; -HostKeys before the join, -JoinKeys after the handover
+param([string]$Out = (Join-Path $env:TEMP 'gta2-dropin'), [int]$Map = 0, [int]$Wait = 20, [int]$After = 25, [switch]$Hidden, [string]$HostKeys = 'up*2000 right*300 up*2000', [string]$JoinKeys = '',   # -Hidden: invisible desktop, no sound; -HostKeys before the join, -JoinKeys after the handover
+      [switch]$Sync, [int]$SyncEvery = 100, [int]$LanPort = 0)
+# -Sync: lockstep desync probe on both (GTA2_SYNCPROBE, mod/dplay/syncprobe.c); at the end synccheck.ps1 compares the
+# joiner's recomputed ticks with the host's (same tick numbers: the joiner's game counts from 0 like the host's)
 $ErrorActionPreference = 'Stop'
 $t = Join-Path $PSScriptRoot 'gta2.ps1'
 $game = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'dist\GTA2'
@@ -18,6 +21,9 @@ function New-Pid($exe) {
 
 T stop | Out-Null
 $env:GTA2_BOTS = '0'
+$env:GTA2_SYNCPROBE = $(if ($Sync) { "$SyncEvery" } else { '' })
+$env:GTA2_SYNCPROBE_NUDGE = ''
+$env:GTA2_TEST_LANPORT = $(if ($LanPort) { "$LanPort" } else { '' })   # own discovery ports: parallel test runs never see each other's games
 $since = Get-Date
 if ($Hidden) { T start -Exe manager -Hidden } else { T start -Exe manager -Pos '0,0' }
 T tab -Id 4 -Title 'GTA2 Manager'
@@ -51,3 +57,4 @@ if ($JoinKeys) { T keys -Id $b -Keys $JoinKeys | Out-Null; "keys to the joiner: 
 Start-Sleep ([Math]::Max(1, $After - 12))
 foreach ($p in $a, $b) { try { T shot -Id $p -Out (Join-Path $Out "game-$p.png") | Out-Null } catch { "no frame from $p : $_" } }
 Get-Content $log | Select-String "\[($a|$b)\]" | Select-String 'dropin|bots:|session:|lobby:|FAULT|left' | Select-Object -Last 25 | ForEach-Object { $_.Line.Substring(13) }
+if ($Sync) { & (Join-Path $PSScriptRoot 'synccheck.ps1') -Pids $a, $b }

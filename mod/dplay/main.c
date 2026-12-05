@@ -135,6 +135,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         testmode_init();
         patches_apply();
         fps_init();
+        syncprobe_init();
         bink_init();
         zoom_init();
         managerui_init();
