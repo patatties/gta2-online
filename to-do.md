@@ -85,7 +85,29 @@ FRAGS, TIME LIMIT, COPS, GAME SPEED; JOINER LOBBY), USING IDIRECTPLAY3 (UNICODE)
 - [ ] Network game from the single exe (same dplayx.dll; not run yet)
 - [ ] dgVoodooCpl is not in GTA2.exe (its changes would be lost with the temporary folder)
 
-## To do â€“ other
+## Drop-in / drop-out (dev branch, 2026-12-05)
+
+GTA2's in-game protocol (captured with `GTA2_NETLOG=1`): lobby ping `02 01 00 ..`; start: host `08`, every player
+`03 <30 same bytes> <own index>` + `04`, then `01 00 00 00 00 00`; in game every player sends `09 <frame & 0xFF>`
+every frame, or `01 <frame> <..> <buttons> 00` instead when a key changed (lockstep: everyone waits for everyone).
+No world state on the wire: pure input lockstep, so a late joiner can recompute the game from the start.
+
+- [x] Drop-out already works: "X has left the game!" and the game goes on
+- [x] Open slots (session.c "open slots"): players our layer plays on the host (start ritual, tick on every host
+      frame incl. input frames, never a key). Host lobby (lobbyui.c): Start with fewer players than the map, the free
+      places become open slots
+- [x] Drop-in (session.c "drop-in", behind GTA2_DROPIN=1): host records every game message from Start; a joiner takes
+      over a free slot (its machine number = the slot's, so its player gets the slot's id), gets the recording, its
+      GTA2 starts and recomputes at full speed (network frame period 1 ms) with its own messages kept in and local
+      input blocked (inputgate.c), then the slot hands over at a frame ~1 s ahead. The joiner's EnumGroupPlayers lists
+      only the members before its place, the rest follow its own ADDPLAYERTOGROUP (else GTA2 numbered it twice: NULL
+      ped crash at 0x433BA0). Proven with the desync detector: in sync for 15 checkpoints incl. the joiner moving
+- [ ] Drop-in: the joiner's name stays "Open slot" on the other machines (end screen); send it at handover
+- [ ] Drop-in: tests with 3+ players and over Steam, then on by default (remove the GTA2_DROPIN gate)
+- [ ] A player who leaves becomes an open slot again (bot resumes at the frame they left), so someone can take the place
+- [ ] Network tests on one PC must use their own -LanPort (parallel runs saw each other's games)
+
+## To do – other
 
 - [ ] Fullscreen widescreen: user to try (1920x1080, 3440x1440); HUD/view OK?
 - [ ] Windowed mode stays 640x480 whatever resolution is chosen: gta2.exe calls Vid_SetMode(-2) with the
