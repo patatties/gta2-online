@@ -8,6 +8,7 @@
  *         renderer/device choice (Direct3D through dgVoodoo is the only right one),
  *         "Having video problems? / Special Recognition" (a fix for 1999 video cards).
  * Audio:  hidden: 3D Sound (hardware 3D audio does not exist any more).
+ * The sheet shows our version in small grey text at the bottom left.
  */
 #include "gta2online.h"
 #include <string.h>
@@ -118,13 +119,30 @@ static void tidy(HWND page)
     }
 }
 
+/* small grey "gta2-online x.y.z" at the bottom left of the property sheet, level with GTA2 / Quit */
+#define ID_VERSION 0x7A21
+static void version_label(HWND sheet)
+{
+    HWND play = GetDlgItem(sheet, IDOK), tabs = GetDlgItem(sheet, 12320);
+    if (!play || !tabs || GetDlgItem(sheet, ID_VERSION)) return;
+    RECT b = rect_of(sheet, play), t = rect_of(sheet, tabs);
+    HWND h = CreateWindowExA(0, "STATIC", "gta2-online " GTA2_VERSION, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
+                             t.left + 2, b.top, b.left - t.left - 10, b.bottom - b.top, sheet, (HMENU)ID_VERSION, NULL, NULL);
+    if (!h) return;
+    SendMessageA(h, WM_SETFONT, SendMessageA(sheet, WM_GETFONT, 0, 0), FALSE);
+    EnableWindow(h, FALSE);                      /* drawn in grey: subtle */
+}
+
 static LRESULT CALLBACK ret_hook(int code, WPARAM w, LPARAM l)
 {
     if (code == HC_ACTION) {
         const CWPRETSTRUCT *m = (const CWPRETSTRUCT *)l;
         if (m->message == WM_INITDIALOG || (m->message == WM_SHOWWINDOW && m->wParam) || m->message == WM_COMMAND) {
             char cls[16];
-            if (GetClassNameA(m->hwnd, cls, sizeof cls) && !strcmp(cls, "#32770") && GetParent(m->hwnd)) tidy(m->hwnd);
+            if (GetClassNameA(m->hwnd, cls, sizeof cls) && !strcmp(cls, "#32770")) {
+                if (GetParent(m->hwnd)) tidy(m->hwnd);
+                else version_label(m->hwnd);
+            }
         }
     }
     return CallNextHookEx(g_hook, code, w, l);
