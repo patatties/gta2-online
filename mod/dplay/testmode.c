@@ -371,11 +371,29 @@ static DWORD WINAPI quiet_thread(LPVOID p)
 /* visible test windows (GTA2_TEST_POS="x,y"): placed at x,y and never activated */
 static int g_pos_x, g_pos_y;
 static HWND (WINAPI *real_CreateWindowExA)(DWORD, LPCSTR, LPCSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
+/* RTX renderer: GTA2 runs its "fullscreen" path there (the mod's video device has no window mode), and on
+   that path it minimizes itself and pauses when it loses the keyboard focus (WM_KILLFOCUS, gta2.exe
+   0x4D0B2B) or is minimized (WM_SIZE, 0x4D0BFC). A test window never has the focus: the game window does
+   not hear that it lost it. */
+static WNDPROC g_game_proc;
+static LRESULT CALLBACK rtx_game_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    if ((m == WM_ACTIVATEAPP && !wp) || m == WM_KILLFOCUS || (m == WM_ACTIVATE && LOWORD(wp) == WA_INACTIVE) ||
+        (m == WM_SIZE && wp == SIZE_MINIMIZED)) return 0;
+    return CallWindowProcA(g_game_proc, w, m, wp, lp);
+}
+
 static HWND WINAPI h_CreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR name, DWORD style, int x, int y, int w, int h,
                                      HWND parent, HMENU menu, HINSTANCE inst, LPVOID param)
 {
-    if (!parent && !(style & WS_CHILD)) { x = g_pos_x; y = g_pos_y; ex &= ~WS_EX_TOPMOST; }
-    return real_CreateWindowExA(ex, cls, name, style, x, y, w, h, parent, menu, inst, param);
+    BOOL top = !parent && !(style & WS_CHILD);
+    if (top) { x = g_pos_x; y = g_pos_y; ex &= ~WS_EX_TOPMOST; }
+    HWND r = real_CreateWindowExA(ex, cls, name, style, x, y, w, h, parent, menu, inst, param);
+    if (r && top && rtx_active() && !g_game_proc) {
+        g_game_proc = (WNDPROC)SetWindowLongPtrA(r, GWLP_WNDPROC, (LONG_PTR)rtx_game_proc);
+        gl_log("test: RTX game window keeps running while inactive");
+    }
+    return r;
 }
 static BOOL WINAPI h_SetForegroundWindow(HWND h) { (void)h; return TRUE; }
 static HWND WINAPI h_SetActiveWindow(HWND h) { (void)h; return NULL; }
@@ -402,6 +420,13 @@ static HWND WINAPI h_FindWindowExA(HWND parent, HWND after, LPCSTR cls, LPCSTR t
 static int (WINAPI *real_Vid_SetMode)(void *, HWND, int);
 static int WINAPI h_Vid_SetMode(void *dev, HWND w, int mode)
 {
+    /* the RTX mod's video device (gta2dx9_vid.dll) never sets a display mode: its device has no window
+       mode, so GTA2 always takes its fullscreen path, which only restyles the game's own window */
+    if (rtx_active()) {
+        int r = real_Vid_SetMode(dev, w, mode);
+        gl_log("test: Vid_SetMode(%d) on the RTX video device -> %d (no display mode change)", mode, r);
+        return r;
+    }
     if (mode != -2) {
         gl_log("test: the game asked for fullscreen (mode %d): test stopped to keep the user's screen free", mode);
         TerminateProcess(GetCurrentProcess(), 3);
@@ -449,7 +474,7 @@ void testmode_init(void)
 
     /* windowed; settings go to gta2-test-settings.ini (portreg.c) */
 
-    portreg_override_dword("Screen", "start_mode", 0);
+    if (!rtx_active()) portreg_override_dword("Screen", "start_mode", 0);   /* RTX: its own window, see h_Vid_SetMode */
     if (!GetEnvironmentVariableA("GTA2_TEST_MOVIE", v, sizeof v))   /* GTA2_TEST_MOVIE=1: with the intro movie */
         portreg_override_dword("Screen", "do_play_movie", 0);   /* the intro movie crashed (binkw32), see to-do.md */
 

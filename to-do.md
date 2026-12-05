@@ -83,6 +83,53 @@ FRAGS, TIME LIMIT, COPS, GAME SPEED; JOINER LOBBY), USING IDIRECTPLAY3 (UNICODE)
 - [x] Icon: taken from gta2.exe at build time (not stored in the repo)
 - [ ] Network game from the single exe (same dplayx.dll; not run yet)
 - [ ] dgVoodooCpl is not in GTA2.exe (its changes would be lost with the temporary folder)
+- [ ] Network lobby from the single exe opens and a host-alone game with an open slot runs (hidden test
+      desktop, 2026-12-05). GTA2's network dialog opens the data\*.mmp map files for writing, so vfs.c copies
+      them to Documents\My Games\GTA2\data\ (copy-on-write); harmless, but they are then never updated from
+      the exe. Check whether the game really writes them
+
+## RTX (optional renderer)
+
+NVIDIA RTX Remix (Remix Plus 1.5.1, x86) + the MIT-licensed "GTA2 RTX Remix Upgraded" mod 1.3
+(github.com/kirmm3la/gta2-rtx-remix-upgraded, based on github.com/gebdag/gta2-rtx-remix), as an option
+(mod/dplay/rtx.c). Nothing of NVIDIA's or the mod's is in the repo or in GTA2.exe.
+
+- [x] GTA2 Manager > Video: "RTX path tracing (NVIDIA RTX)" and "RTX voices" (the mod's voice pack), greyed
+      out without an NVIDIA RTX card (EnumDisplayDevices) and in the folder build. Settings in our own key of
+      gta2-settings.ini ("RTX", "RTXVoices"), written at once
+- [x] First switch-on: confirmation, then download in the background (progress in the Manager): the two
+      release zips from GitHub, URLs + sizes + SHA-256 pinned (Remix 325,979,536 bytes, mod 493,319,485 bytes,
+      ~780 MB together), unpacked with Windows' tar.exe into a new folder `rtx.new`, renamed to
+      Documents\My Games\GTA2\rtx when complete (~1.5 GB). Only Remix's d3d9.dll + .trex\ (no .pdb, no
+      launcher) and the mod without its copies under Rockstar's names (d3ddll/Dmavideo/DMAGlide.dll) and
+      without its .reg files. Zips deleted afterwards. GTA2_RTX_CACHE=<folder> uses local zips (tests)
+- [x] One GTA2.exe: with RTX on, gta2.exe copies the programs (+ the empty data\ folder tree) into the RTX
+      folder and starts itself again there (DllMain, before anything else), because the mod and Remix find
+      their files beside gta2.exe. Data still comes from GTA2.exe (vfs.c), saves/settings stay in
+      Documents\My Games\GTA2
+- [x] Renderer values only for that process (portreg overrides, never written): rendername gta2dx9.dll,
+      videoname gta2dx9_vid.dll, lighting 1, start_mode 1 (the mod's video device has no window mode; GTA2
+      would otherwise write start_mode=1 into the normal settings), single player max/min_frame_rate 0.
+      GTA2 Manager never sees them, so a resolution change cannot reset them; RTX off = the normal renderer,
+      unchanged (tested: temp run folder, fps interpolation on, d3ddll/dmavideo stay in the settings)
+- [x] In RTX mode: fps.c off (the mod caps at 30 itself), bink.c's movie fixes off (the mod skips or plays the
+      intro without DirectDraw; intro= in gta2dx9.ini), zoom.c without Hor+ and block-rows aspect (the mod
+      frames the view at the desktop's aspect); the wheel zoom stays
+- [x] Network games (-N or [0x673E2C] != 0): spawn_offscreen, blood, gibs, gibs_car, auto-save and the mod's
+      frame cap forced off (ini reads hooked in gta2dx9.dll; its gta2dx9_settings.ini is read from a filtered
+      copy gta2dx9_settings.net.ini), GTA2's own 30 fps pacing stays on, F4 panel closed. Tested on the hidden
+      desktop: host alone with one open slot, "fps_cap=0", "frame limiter: off", "gta2.exe as shipped"
+- [x] Tested on the RTX 4080 (test saves): install from the cache and the voices download from GitHub, Manager
+      > GTA2 > relaunch > Remix bridge > level 1 loaded and drawn (view @1792), mod log clean apart from its own
+      caught first-chance faults (gta2dx9.dll+A1C90, also in single player), never in the foreground (750
+      samples), bridge exits by itself ~6 s after the game
+- [ ] Re-implement blood pools and gibs as draw-only effects (renderer side, no game objects or debug flag),
+      so network games can have them too
+- [ ] User test: real fullscreen play with RTX on the 3440x1440 screen (picture, HUD, mouse, F4 panel, intro=1)
+- [ ] The intro movie in RTX mode follows the mod's intro= (default off), not "Play Movie" in GTA2 Manager
+- [ ] RTX in the folder build (the mod needs its files beside gta2.exe)
+- [ ] Network game with one RTX and one normal player (two PCs, or two instances on one PC)
+- [ ] Documents may be synced by OneDrive: the RTX folder (~1.5 GB + up to 2 GB of caches) would be uploaded
 
 ## To do â€“ other
 

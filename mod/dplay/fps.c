@@ -339,6 +339,7 @@ void fps_init(void)
     GetModuleFileNameA(NULL, exe, sizeof exe);
     const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
     if (_stricmp(base, "gta2.exe")) return;
+    if (rtx_active()) { gl_log("fps: original loop (the RTX renderer has its own frame cap)"); return; }
 
     int target = 60;
     char v[16];

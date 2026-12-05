@@ -128,6 +128,9 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         ses_init();
         vfs_init();
         portreg_init(saves ? saves : g_game_dir);
+        /* RTX on: gta2.exe runs from the RTX folder (rtx.c); this copy ends before it does anything else */
+        if (rtx_relaunch()) TerminateProcess(GetCurrentProcess(), 0);
+        rtx_init();
         unlock_levels(saves ? saves : g_game_dir);
         real_CoCreateInstance = hooks_original("ole32.dll", "CoCreateInstance");
         static const HookDef com[] = { { "ole32.dll", "CoCreateInstance", (void *)h_CoCreateInstance } };
