@@ -145,6 +145,20 @@ No world state on the wire: pure input lockstep, so a late joiner can recompute 
       (lobby and running with 4 open slots), friends-only lobby not listed, LAN 2-instance test still passes
 - [ ] Lobby browser: user test with two Steam accounts (public game found by a non-friend, join, drop-in into
       a running public game; friends-only game not visible to a non-friend)
+- [x] Game password (branch gamepass, 2026-12-05, mod/dplay/passui.c + session.c): GTA2 has no password support
+      (it opens sessions without one), so "Network GTA2" gets a "Password" field under Name at runtime (system
+      font and edit style of the dialog, game list page only). Create: the game gets that password (empty = none).
+      Password games stay listed (LAN and Steam), marked "Name (password)"; lobby data key `pass`=1 (plus the old
+      flag in `flags`). Join on such a game opens a small "Password" dialog (Join / Cancel; a password already in
+      the Password field is tried first); a wrong one is refused by the host ("Wrong password for ... Try again."),
+      Cancel = no join, GTA2 stays on its list. The JOIN carries only SHA-256(tag | session instance GUID |
+      password); the host checks it before any slot is taken, so drop-in needs it too (before, the drop-in path
+      skipped the check). The password is never in the log, settings or lobby data. Tested (hidden, own LAN
+      ports, mod/test/password.ps1): listed marked, wrong refused + asked again, right joins, field join, cancel;
+      drop-in into a running password game: wrong refused, right takes the open slot and catches up; Steam
+      (everyone) host with password: second instance lists it marked
+- [ ] Game password over Steam: user test with two accounts (wrong/right password, drop-in into a running
+      password game)
 
 ## To do – other
 

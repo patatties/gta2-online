@@ -141,6 +141,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         zoom_init();
         managerui_init();
         lobbyui_init();
+        passui_init();
         update_init();                  /* after vfs_init: never in the one-file GTA2.exe */
         hooks_apply_all();
     } else if (reason == DLL_PROCESS_DETACH) {

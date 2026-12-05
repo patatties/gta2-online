@@ -131,6 +131,11 @@ void ses_fill_open_slots(int n);   /* host lobby: add n open slots (bots) */
 
 /* lobbyui.c: Start with fewer players than the map, free places become open slots */
 void lobbyui_init(void);
+
+/* passui.c: game password: a "Password" field next to Name in "Network GTA2" (host), asked when joining a password game */
+void passui_init(void);
+BOOL passui_ask(const WCHAR *game, BOOL wrong, WCHAR *out, int count);   /* FALSE: cancelled */
+void ses_set_host_password(const WCHAR *pw);   /* session.c: password for the next game created here */
 void net_on_udp(const struct sockaddr_in *from, const BYTE *data, DWORD len);
 void net_on_tcp(int peer, const BYTE *data, DWORD len);
 void net_on_peer_lost(int peer);

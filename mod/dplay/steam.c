@@ -301,9 +301,9 @@ static void wide_of(const char *s, WCHAR *out, int count)
 }
 
 /* keys and values describing the hosted game; the first 3 (game, ver, host) are what finders filter on */
-#define NKEYS 15
+#define NKEYS 16
 static const char *const g_keys[NKEYS] = { "game", "ver", "host", "name", "hostname", "inst", "app", "flags", "players",
-                                           "max", "open", "state", "map", "mode", "cur" };
+                                           "max", "open", "state", "map", "mode", "cur", "pass" };
 
 static void advert_values(const SesAdvert *a, char v[NKEYS][160])
 {
@@ -323,6 +323,7 @@ static void advert_values(const SesAdvert *a, char v[NKEYS][160])
     utf8_of(a->map, v[12], 160);
     utf8_of(a->mode, v[13], 160);
     snprintf(v[14], 160, "%lu", (unsigned long)a->cur);           /* players for DirectPlay (free open slots count) */
+    snprintf(v[15], 160, "%d", a->haspass ? 1 : 0);              /* password game: only "1", never the password itself */
 }
 
 /* host, Steam thread (no lock held): the lobby data follows the game (players, map, running, joinable) */
@@ -344,7 +345,7 @@ static void update_lobby(void)
         lstrcpynA(st.lobby_data, all, sizeof st.lobby_data);
         for (int i = 0; i < NKEYS; i++) st.SetLobbyData(st.mm, lobby, g_keys[i], v[i]);
         st.SetLobbyJoinable(st.mm, lobby, a.joinable);
-        gl_log("steam: lobby data: '%s' %s/%s players, %s open slot(s), %s, map '%s', %s (%s)", v[3], v[8], v[9], v[10], v[11], v[12],
+        gl_log("steam: lobby data: '%s'%s %s/%s players, %s open slot(s), %s, map '%s', %s (%s)", v[3], a.haspass ? " (password)" : "", v[8], v[9], v[10], v[11], v[12],
                a.joinable ? "joinable" : "not joinable", st.lobby_public ? "public: in everyone's game list" : "friends only");
     }
     LeaveCriticalSection(&st.lock);
@@ -377,7 +378,7 @@ static void list_lobby(uint64_t lobby)
     const char *flags = ld(lobby, "flags");
     if (!flags || sscanf(flags, "%lx %lx %lx %lx %lx %d", &fl, &u[0], &u[1], &u[2], &u[3], &pass) != 6) return;
     a.flags = fl; for (int i = 0; i < 4; i++) a.user[i] = u[i];
-    a.haspass = pass != 0;
+    a.haspass = pass != 0 || !strcmp(ld(lobby, "pass"), "1");
     a.people = strtoul(ld(lobby, "players"), NULL, 10);
     a.cur = strtoul(ld(lobby, "cur"), NULL, 10);
     a.max = strtoul(ld(lobby, "max"), NULL, 10);
@@ -393,7 +394,7 @@ static void list_lobby(uint64_t lobby)
     while (k < 64 && shown[k] && shown[k] != lobby) k++;
     if (k < 64 && !shown[k]) {
         shown[k] = lobby;
-        gl_log("steam: public game '%s' of %s: %lu/%lu players, %s, map '%s', version %s%s", ld(lobby, "name"),
+        gl_log("steam: public game '%s'%s of %s: %lu/%lu players, %s, map '%s', version %s%s", ld(lobby, "name"), a.haspass ? " (password)" : "",
                ld(lobby, "hostname"), (unsigned long)a.people, (unsigned long)a.max, a.started ? "running" : "lobby",
                ld(lobby, "map"), ver, sid == st.me ? " (hosted with your own Steam account: listed, but Steam cannot connect you to yourself)" : "");
     }
