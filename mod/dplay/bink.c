@@ -113,8 +113,5 @@ void bink_init(void)
         { "binkw32.dll", "_BinkBufferSetDDPrimary@4", (void *)h_SetDDPrimary, 0 },
         { "binkw32.dll", "_BinkBufferLock@4", (void *)h_BufferLock, 0 },
     };
-    /* RTX renderer: the mod plays (or skips, intro= in gta2dx9.ini) the movie without DirectDraw itself;
-       only the 16-bit answer stays (GTA2 allows its window mode only on a 16-bit desktop) */
-    if (rtx_active()) { hooks_register(hooks, 1); return; }
     hooks_register(hooks, real_SetDDPrimary && real_BufferLock ? 4 : 2);
 }

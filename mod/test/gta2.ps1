@@ -14,11 +14,10 @@
 #   gta2.ps1 text   -Id n -Text s [-Title regex]    WM_SETTEXT on a dialog control
 #   gta2.ps1 tab    -Id n [-Title regex]            property sheet page (GTA2 Manager tabs)
 #   gta2.ps1 select -Id ctrl -X index [-Title regex]  pick a list or combo box item
-#   gta2.ps1 check  -Id ctrl -X 0|1 [-Title regex]    set a check box and tell its page (BN_CLICKED), no mouse
 #   gta2.ps1 dump   [-Title regex]                  child controls (id, class, text)
 #   gta2.ps1 stop
 param(
-    [Parameter(Position = 0, Mandatory)][ValidateSet('start', 'list', 'shot', 'wshot', 'keys', 'click', 'cmd', 'text', 'tab', 'select', 'check', 'dump', 'stop')][string]$Action,
+    [Parameter(Position = 0, Mandatory)][ValidateSet('start', 'list', 'shot', 'wshot', 'keys', 'click', 'cmd', 'text', 'tab', 'select', 'dump', 'stop')][string]$Action,
     [ValidateSet('game', 'manager', 'single')][string]$Exe = 'game',
     [string]$GameArgs = '',
     [string]$GameDir,
@@ -207,16 +206,6 @@ public static class TestDesk {
             return 0; });
     }
 
-    // check box: BM_SETCHECK, then the WM_COMMAND BN_CLICKED a click sends to its parent
-    public static void Check(string desk, int[] pids, string title, int id, int state) {
-        OnDesk(desk, d => {
-            var w = Find(d, pids, title); var c = FindCtl(w, id);
-            if (c == IntPtr.Zero) throw new Exception("no control " + id);
-            SendMessageW(c, 0x00F1, (IntPtr)state, IntPtr.Zero);
-            SendMessageW(GetParent(c), 0x0111, (IntPtr)id, c);
-            return 0; });
-    }
-
     public static void SetText(string desk, int[] pids, string title, int id, string text) {
         OnDesk(desk, d => { var w = Find(d, pids, title); SendMessageW(GetDlgItem(w, id), 0x000C, IntPtr.Zero, text); return 0; });
     }
@@ -230,13 +219,10 @@ $i = 2; foreach ($c in '1234567890'.ToCharArray()) { $dik["$c"] = $i++ }
 $rows = @{ 0x10 = 'qwertyuiop'; 0x1E = 'asdfghjkl'; 0x2C = 'zxcvbnm' }
 foreach ($k in $rows.Keys) { $i = $k; foreach ($c in $rows[$k].ToCharArray()) { $dik["$c"] = $i++ } }
 
-# RTX on (single exe): gta2.exe runs from the RTX folder in the test saves folder (dplayx.dll rtx.c)
-$TestRtx = Join-Path (Split-Path $GameDir) 'test-saves\rtx'
 function Get-TestPids {
     # only processes in test mode (dplayx.dll writes gta2-test-<pid>.run): the user's own GTA2 is never touched
     @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
-        $_.Path -and ($_.Path.StartsWith($GameDir, [StringComparison]::OrdinalIgnoreCase) -or $_.Path -match '\\GTA2-run(-\d+)?\\' -or
-                      $_.Path.StartsWith("$TestRtx\", [StringComparison]::OrdinalIgnoreCase)) -and (Test-Path (Join-Path $GameDir "gta2-test-$($_.Id).run"))
+        $_.Path -and ($_.Path.StartsWith($GameDir, [StringComparison]::OrdinalIgnoreCase) -or $_.Path -match '\\GTA2-run(-\d+)?\\') -and (Test-Path (Join-Path $GameDir "gta2-test-$($_.Id).run"))
     } | ForEach-Object Id)
 }
 function Get-GamePid {
@@ -323,13 +309,9 @@ switch ($Action) {
     'text' { [TestDesk]::SetText($Desk, $pids, $Title, $Id, $Text) }
     'tab' { [TestDesk]::Tab($Desk, $pids, $Title, $Id) }
     'select' { [TestDesk]::Select($Desk, $pids, $Title, $Id, $X) }
-    'check' { [TestDesk]::Check($Desk, $pids, $Title, $Id, $X) }
     'stop' {
         foreach ($p in $pids) { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue }
         Start-Sleep -Milliseconds 300
-        # the RTX Remix bridge of a test game (64-bit helper in the test RTX folder; it never belongs to the user's game)
-        Get-Process NvRemixBridge -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith("$TestRtx\", [StringComparison]::OrdinalIgnoreCase) } |
-            ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue; "stopped RTX bridge $($_.Id)" }
         Remove-Item (Join-Path $GameDir 'gta2-test-*.shot'), (Join-Path $GameDir 'gta2-test-*.keys'), (Join-Path $GameDir 'gta2-test-*.run') -ErrorAction SilentlyContinue   # gta2-test-settings.ini stays
         "stopped $($pids.Count) process(es)"
     }

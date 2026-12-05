@@ -391,33 +391,14 @@ static LONG copy_out(DWORD type, const BYTE *data, DWORD size, LPDWORD ptype, LP
     return ERROR_SUCCESS;
 }
 
-/* values forced for this process only (test mode, RTX renderer), never written */
-typedef struct { char key[64], name[64]; DWORD type, value; char str[MAX_PATH]; } Override;
-#define MAX_OVER 16
-static Override g_over[MAX_OVER];
+/* values forced for this process only (test mode), never written */
+typedef struct { char key[64], name[64]; DWORD value; } Override;
+static Override g_over[8];
 static int g_nover;
-
-static Override *new_override(const char *key, const char *name)
-{
-    for (int i = 0; i < g_nover; i++)         /* a later override of the same value replaces it */
-        if (!_stricmp(g_over[i].key, key) && !_stricmp(g_over[i].name, name)) return &g_over[i];
-    if (g_nover >= MAX_OVER) return NULL;
-    Override *o = &g_over[g_nover++];
-    lstrcpynA(o->key, key, sizeof o->key);
-    lstrcpynA(o->name, name, sizeof o->name);
-    return o;
-}
 
 void portreg_override_dword(const char *key, const char *name, DWORD value)
 {
-    Override *o = new_override(key, name);
-    if (o) { o->type = REG_DWORD; o->value = value; }
-}
-
-void portreg_override_string(const char *key, const char *name, const char *value)
-{
-    Override *o = new_override(key, name);
-    if (o) { o->type = REG_SZ; lstrcpynA(o->str, value, sizeof o->str); }
+    if (g_nover < 8) { lstrcpynA(g_over[g_nover].key, key, 64); lstrcpynA(g_over[g_nover].name, name, 64); g_over[g_nover++].value = value; }
 }
 
 /* Default player name: a random well-known criminal (names.c), one per session. GTA2 Manager and
@@ -437,28 +418,6 @@ static void value_str(const RegValue *v, char *out, size_t cap)
     size_t n = v->size < cap ? v->size : cap - 1;
     memcpy(out, v->data, n);
     out[n] = 0;
-}
-
-/* our own settings (RTX, ...): DWORD values in the gta2-online key of the settings file */
-DWORD portreg_own_dword(const char *name, DWORD def)
-{
-    EnterCriticalSection(&g_lock);
-    maybe_reload();
-    RegKey *k = find_key(OWN_KEY);
-    RegValue *v = k ? find_value(k, name) : NULL;
-    if (v && v->type == REG_DWORD && v->size == 4) def = *(DWORD *)v->data;
-    LeaveCriticalSection(&g_lock);
-    return def;
-}
-
-void portreg_set_own_dword(const char *name, DWORD value)
-{
-    EnterCriticalSection(&g_lock);
-    maybe_reload();
-    set_value(get_key(OWN_KEY), name, REG_DWORD, (BYTE *)&value, 4);
-    g_dirty = TRUE;
-    save_file();
-    LeaveCriticalSection(&g_lock);
 }
 
 static void generated_name(char *out, size_t cap)
@@ -522,29 +481,16 @@ static void set_session_name(const char *network_key)
     if (strcmp(s, g_session_name)) { set_value(get_key(OWN_KEY), "GeneratedPlayerName", REG_SZ, (BYTE *)g_session_name, len); g_dirty = TRUE; }
 }
 
-static int find_override(const char *path, const char *name)
-{
-    for (int i = 0; i < g_nover; i++) {
-        size_t pl = strlen(path), kl = strlen(g_over[i].key);
-        if (name && !_stricmp(name, g_over[i].name) && pl > kl && path[pl - kl - 1] == '\\' && !_stricmp(path + pl - kl, g_over[i].key))
-            return i;
-    }
-    return -1;
-}
-
 static LONG WINAPI h_RegQueryValueExA(HKEY h, LPCSTR name, LPDWORD res, LPDWORD type, LPBYTE data, LPDWORD size)
 {
     (void)res;
     char path[512];
     if (!make_path(h, NULL, path, sizeof path)) return ERROR_INVALID_HANDLE;
-    {
-        int i = find_override(path, name);
-        if (i >= 0) {
-            if (g_over[i].type == REG_SZ) {
-                gl_log("registry: %s : %s forced to \"%s\"", path, name, g_over[i].str);
-                return copy_out(REG_SZ, (BYTE *)g_over[i].str, (DWORD)strlen(g_over[i].str) + 1, type, data, size);
-            }
-            gl_log("registry: %s : %s forced to %lu", path, name, g_over[i].value);
+    for (int i = 0; i < g_nover; i++) {
+        size_t pl = strlen(path), kl = strlen(g_over[i].key);
+        if (name && !_stricmp(name, g_over[i].name) && pl > kl && path[pl - kl - 1] == '\\' && !_stricmp(path + pl - kl, g_over[i].key))
+        {
+            gl_log("registry: %s : %s forced to %lu (test)", path, name, g_over[i].value);
             return copy_out(REG_DWORD, (BYTE *)&g_over[i].value, 4, type, data, size);
         }
     }
@@ -600,7 +546,6 @@ static LONG WINAPI h_RegSetValueExA(HKEY h, LPCSTR name, DWORD res, DWORD type, 
     char path[512];
     if (!make_path(h, NULL, path, sizeof path)) return ERROR_INVALID_HANDLE;
     if (type == REG_SZ && data && size == 0) size = (DWORD)strlen((const char *)data) + 1;
-    if (find_override(path, name) >= 0) return ERROR_SUCCESS;   /* forced for this process only: never stored */
     EnterCriticalSection(&g_lock);
     set_value(get_key(path), name, type, data, size);
     g_dirty = TRUE;
