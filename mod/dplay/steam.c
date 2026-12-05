@@ -313,6 +313,9 @@ static DWORD WINAPI steam_thread(LPVOID unused)
         for (int i = 0; i < nlost; i++) net_on_peer_lost(lost[i]);
         for (int i = 0; i < n; i++) {
             NetMessage *m = msgs[i];
+            static int odd;
+            if ((m->peer.type != ID_STEAMID || m->size <= 0) && odd++ < 10)
+                gl_log("steam: message dropped (identity type %d, %d bytes)", m->peer.type, m->size);
             if (m->peer.type == ID_STEAMID && m->size > 0) {
                 uint64_t sid = m->peer.u.steamid;
                 EnterCriticalSection(&st.lock);

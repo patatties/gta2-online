@@ -433,21 +433,34 @@ static void disc_send(const void *data, DWORD len)
 /* game discovery, LAN (from = UDP sender) or Steam (sid) */
 static void discovery(const struct sockaddr_in *from, unsigned long long sid, BYTE type, RBuf *r)
 {
-    if (type == M_QUERY && S.open && S.host) {
+    static DWORD logged_q, logged_i;            /* Steam discovery in the log, at most every 5 s per kind */
+    BOOL log_q = !from && GetTickCount() - logged_q > 5000, log_i = !from && GetTickCount() - logged_i > 5000;
+    if (type == M_QUERY && !(S.open && S.host)) {
+        if (log_q) { logged_q = GetTickCount(); gl_log("steam: find-games question from a friend, but no game is hosted here"); }
+    } else if (type == M_QUERY) {
         GUID app;
         r_guid(r, &app);
         static const GUID null_guid;
-        if (r->bad || !(IsEqualGUID(&app, &null_guid) || IsEqualGUID(&app, &S.desc.guidApplication))) return;
+        if (r->bad || !(IsEqualGUID(&app, &null_guid) || IsEqualGUID(&app, &S.desc.guidApplication))) {
+            if (log_q) { logged_q = GetTickCount(); gl_log("steam: find-games question ignored (%s)", r->bad ? "damaged" : "other application"); }
+            return;
+        }
         WBuf b = w_begin(M_INFO);
         w_u32(&b, from ? net_tcp_port() : 0);
         S.desc.dwCurrentPlayers = player_count();
         w_desc(&b, &S.desc, S.name, S.pass[0] != 0);
         if (from) net_send_udp(from, b.p, b.n); else steam_send_to(sid, b.p, b.n);
+        if (log_q) { logged_q = GetTickCount(); gl_log("steam: find-games question answered (%lu bytes)", (unsigned long)b.n); }
         free(b.p);
     } else if (type == M_INFO) {
         DWORD port = r_u32(r);
         Found f = { 0 };
         r_desc(r, &f.desc, f.name, &f.haspass);
+        if (log_i) {
+            logged_i = GetTickCount();
+            gl_log("steam: game info received%s: flags %lX, players %lu/%lu%s", r->bad ? " (DAMAGED)" : "", (unsigned long)f.desc.dwFlags,
+                   (unsigned long)f.desc.dwCurrentPlayers, (unsigned long)f.desc.dwMaxPlayers, f.haspass ? ", password" : "");
+        }
         if (!r->bad && !(S.open && S.host && IsEqualGUID(&f.desc.guidInstance, &S.desc.guidInstance))) {
             if (from) { f.ip = from->sin_addr.s_addr; f.port = (WORD)port; } else f.sid = sid;
             f.seen = GetTickCount();
@@ -473,7 +486,7 @@ void net_on_udp(const struct sockaddr_in *from, const BYTE *data, DWORD len)
 void net_on_steam(unsigned long long sid, int peer, const void *data, DWORD len)
 {
     RBuf r = { data, len, 0, FALSE };
-    if (r_u32(&r) != MAGIC) return;
+    if (r_u32(&r) != MAGIC) { gl_log("steam: message without our marker (%lu bytes), ignored", (unsigned long)len); return; }
     BYTE type = r_u8(&r);
     if (type == M_QUERY || type == M_INFO) {
         EnterCriticalSection(&S.lock);
