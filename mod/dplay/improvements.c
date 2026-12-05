@@ -58,7 +58,7 @@ static const Row g_rows[] = {
     { "DirectPlay built in", "Network play does not need Windows' DirectPlay feature.", NULL },
 
     { NULL, "Smoother play" },
-    { "60 fps drawing in single player", "Extra frames are drawn between the game's 30 ticks per second, with blended positions. The game itself runs as before; network games stay at 30. GTA2_FPS=30 turns it off.", st_fps },
+    { "60 fps drawing", "Extra frames are drawn between the game's ticks (30 per second in single player, 20-30 in network games), with blended positions, also while waiting for the other players. The game itself runs as before. GTA2_FPS=30 turns it off.", st_fps },
     { "Zoom out: mouse wheel, PageUp/PageDown", "See more of the city: starts a little further out, up to twice the original view. Only the picture changes, not the game.", NULL },
     { "Widescreen view (Hor+)", "On wide screens you see more to the sides instead of less at the top and bottom.", NULL },
 

@@ -1,4 +1,4 @@
-/* Smooth frame rate for gta2.exe (single player): the game keeps simulating at its own 30 ticks per
+/* Smooth frame rate for gta2.exe (single player and network games): the game keeps simulating at its own 30 ticks per
  * second, and extra frames are drawn between two ticks with positions blended between the previous
  * and the current tick (interpolation). Game speed, scripts, timers and replays stay exactly as they
  * were, because the simulation itself is untouched.
@@ -21,6 +21,25 @@
  * Every draw shows the state "alpha" of the way from the previous tick to the current one, so the
  * picture runs one tick (33 ms) behind the simulation; that is the price of interpolation.
  *
+ * Network games (lockstep, 0x673E2C set) run RunGameFrame's network part, rewritten the same way:
+ *   original: if timeGetTime() >= next tick: ExecuteGame, then 0x4626D0 (inputs, send our input, Draw at
+ *   0x46278F, then the BLOCKING receive 0x462140 at 0x462794 that waits for every player's input), then
+ *   next tick = start time + GetFrameDurationMs (game+0x34: 40 ms at Normal, 25 ticks/s). Nothing else.
+ *   net_run_frame does exactly those calls in exactly that order (the simulation and the message order
+ *   are untouched), and in addition:
+ *   - the call at 0x46278F (Draw in 0x4626D0) goes to net_tick_draw: a blended draw, skipped when the last
+ *     draw was less than one draw interval ago (keeps the draws evenly spaced at 25 ticks/s);
+ *   - the call at 0x462794 (receive 0x462140) goes to net_receive, which only marks "inside the receive";
+ *   - the call at 0x40C255 (NetPlay receive 0x40BEC0 = IDirectPlay::Receive, never waits; the poll inside
+ *     ReceiveGameMessage 0x40C120's own up-to-500 ms wait loop) goes to recv_poll: after the original poll
+ *     found no message, and only inside net_receive, an extra blended draw may happen while we wait for
+ *     the other players;
+ *   - between ticks (main loop, before the next tick time) extra draws or Sleep(1), as in single player.
+ *   Blending in network games uses the measured tick interval (at least game+0x34, at most twice it), so
+ *   the picture also moves evenly when the other players' messages make every tick a little late.
+ *   Drop-in catch-up (session.c sets game+0x34 to 1 ms): no extra draws, and the per-tick draw is the
+ *   game's own plain draw (one draw per tick, as before).
+ *
  * GTA2_FPS=30 (or 0) keeps the original loop (A/B tests); GTA2_FPS=n (31..500) sets the target draw
  * rate; default 60.
  */
@@ -41,6 +60,12 @@ void fps_init(void);
 #define A_FRAMEMS       0x45A460       /* s32 __thiscall Game::GetFrameDurationMs(Game*) */
 #define A_CAM_BOUNDS    0x41E7A0       /* void __thiscall Camera::UpdateBoundaries(Camera*) */
 #define A_FPSCOUNT      0x4C3760       /* void __thiscall FpsCounter::Update(FpsCounter*, drew, updated) */
+#define A_CALL_NETDRAW  0x46278F       /* call Draw in do_network_and_local_inputs 0x4626D0 */
+#define A_CALL_NETRECV  0x462794       /* call Net_Receive_Players_Inputs 0x462140 in 0x4626D0 */
+#define A_NETRECV       0x462140       /* void Net_Receive_Players_Inputs(void): waits for every player */
+#define A_CALL_DPRECV   0x40C255       /* call 0x40BEC0 in ReceiveGameMessage 0x40C120's wait loop */
+#define A_DPRECV        0x40BEC0       /* bool __thiscall NetPlay::Receive(this, 4 args), ret 0x10, never waits */
+#define NET_MIN_FRAME_MS 10            /* shorter network frame period = drop-in catch-up: no extra draws */
 
 #define G_NETGAME       (*(volatile int  *)0x673E2C)
 #define G_NEXT_TICK     (*(volatile DWORD *)0x662748)
@@ -76,14 +101,20 @@ typedef void (__thiscall *SprDraw_t)(void *);
 typedef int (__thiscall *FrameMs_t)(void *);
 typedef void (__thiscall *CamBounds_t)(void *);
 typedef void (__thiscall *FpsCount_t)(void *, int, int);
+typedef BYTE (__thiscall *DpRecv_t)(void *, void *, void *, void *, void *);
 
 /* ---- state ---- */
 static int g_on;                       /* interpolation active (single player) */
+static int g_net_on;                   /* network calls patched: interpolation in network games too */
+static int g_in_recv;                  /* inside the blocking receive 0x462140 of a network tick */
+static DWORD g_net_deadline;           /* network: timeGetTime() at which the next tick is due */
+static long long g_net_period;         /* network: measured tick interval in us (smoothed), 0 = none yet */
 static long long g_draw_us = 1000000 / 60;   /* target time between draws */
 static long long g_qpc_freq, g_qpc_start; /* integer timing: Direct3D may switch the FPU to single precision */
 static DWORD g_tick;                   /* our count of executed ticks */
 static long long g_tick_time;          /* us of the last tick */
-static long long g_last_draw;
+static long long g_last_draw;          /* end of the last draw (single player pacing) */
+static long long g_draw_start;         /* start of the last draw (network pacing: draws start every g_draw_us) */
 static int g_alpha;                    /* 0..256 during our draws, -1 = no blending */
 
 static BYTE *g_cam_ptr;                /* view camera recorded at the last tick */
@@ -91,7 +122,7 @@ static LONG g_cam_prev[4], g_cam_cur[4];      /* x, y, z, zoom (zoom as left by 
 static int g_cam_valid;                /* 2: prev and cur are both from this camera */
 
 static long long g_draw_cost = 2000;    /* us a draw takes (recent peak, decays): an extra draw must end before the tick */
-static struct { DWORD ticks, draws, extra, sleeps, sprites, snaps, misses, late; long long draw_max; } g_st;
+static struct { DWORD ticks, draws, extra, sleeps, sprites, snaps, misses, late, recv_draws, skipped; long long draw_max, recv_us; } g_st;
 static long long g_st_start;
 
 static long long now_us(void)
@@ -217,6 +248,7 @@ static void cam_record(void)           /* after every tick */
 static void draw_blended(int extra)
 {
     long long period = (long long)((FrameMs_t)A_FRAMEMS)(G_GAME) * 1000;
+    if (G_NETGAME && g_net_period > period) period = g_net_period < 2 * period ? g_net_period : 2 * period;
     long long a = period > 0 ? (now_us() - g_tick_time) * 256 / period : 256;
     if (a < 0) a = 0;
     if (a > 256) a = 256;
@@ -237,6 +269,7 @@ static void draw_blended(int extra)
     }
 
     long long t0 = now_us();
+    g_draw_start = t0;
     ((Void_t)A_DRAW)();
     long long cost = now_us() - t0;
     g_draw_cost = cost > g_draw_cost * 7 / 8 ? cost : g_draw_cost * 7 / 8;
@@ -260,14 +293,21 @@ static void stats(void)
            (unsigned long)ms, PER_S10(g_st.ticks) / 10, PER_S10(g_st.ticks) % 10, PER_S10(g_st.draws) / 10, PER_S10(g_st.draws) % 10,
            PER_S10(g_st.extra) / 10, PER_S10(g_st.extra) % 10, PER_S10(g_st.sleeps) / 10, g_st.late, (unsigned long)g_st.draw_max,
            g_st.sprites, g_st.snaps, g_st.misses);
+    if (G_NETGAME && G_GAME)
+        gl_log("fps: network: frame %d ms, tick interval %lu us, waiting for players %lu ms/s, draws while waiting %lu, per-tick draws skipped %lu",
+               ((FrameMs_t)A_FRAMEMS)(G_GAME), (unsigned long)g_net_period, (unsigned long)(g_st.recv_us / ms),
+               g_st.recv_draws, g_st.skipped);
 #undef PER_S10
     memset(&g_st, 0, sizeof g_st);
     g_st_start = t;
 }
 
 /* RunGameFrame 0x462A30, single-player part rewritten with extra draws; network games unchanged */
+static BOOL __cdecl net_run_frame(void);
+
 static BOOL __cdecl fps_run_frame(void)
 {
+    if (G_NETGAME && g_net_on && G_GAME) return net_run_frame();
     if (G_NETGAME || !g_on || !G_GAME) {
         g_alpha = -1;
         return ((Execute_t)A_RUNFRAME)();
@@ -320,6 +360,99 @@ static BOOL __cdecl fps_run_frame(void)
 
     void *counter = G_FPSCOUNTER;
     if (counter) ((FpsCount_t)A_FPSCOUNT)(counter, drew, updated);
+    stats();
+    return exit_requested;
+}
+
+/* ---- network games ---- */
+static int net_extra_ok(void)          /* extra draws allowed (not during drop-in catch-up) */
+{
+    return ((FrameMs_t)A_FRAMEMS)(G_GAME) >= NET_MIN_FRAME_MS;
+}
+
+/* an extra draw if one is due; the next tick is due at g_net_deadline (timeGetTime ms) */
+static int net_try_draw(int in_recv)
+{
+    long long t = now_us();
+    if (t - g_draw_start < g_draw_us - 500 || !net_extra_ok()) return 0;
+    long to_tick = (long)(g_net_deadline - timeGetTime());
+    /* the draw must end before the tick is due; once we are late anyway (waiting for the other players'
+       messages), one draw per draw interval keeps the picture moving */
+    if ((long long)to_tick * 1000 > g_draw_cost + 1500 || (in_recv && to_tick <= 0 && t - g_draw_start >= g_draw_us)) {
+        draw_blended(1);
+        if (in_recv) g_st.recv_draws++;
+        return 1;
+    }
+    return 0;
+}
+
+/* the call at 0x46278F: the game's one draw per network tick */
+static void __cdecl net_tick_draw(void)
+{
+    if (!G_NETGAME || !g_net_on || !G_GAME || !net_extra_ok()) {   /* catch-up: the game's plain draw */
+        g_alpha = -1;
+        ((Void_t)A_DRAW)();
+        g_draw_start = g_last_draw = now_us();
+        g_st.draws++;
+        return;
+    }
+    if (now_us() - g_draw_start < g_draw_us - 500) { g_st.skipped++; return; }   /* drawn very recently */
+    draw_blended(0);
+}
+
+/* the call at 0x462794: the blocking receive of every player's input for the next tick */
+static void __cdecl net_receive(void)
+{
+    long long t0 = now_us();
+    g_in_recv = 1;
+    ((Void_t)A_NETRECV)();
+    g_in_recv = 0;
+    g_st.recv_us += now_us() - t0;
+}
+
+/* the call at 0x40C255: one poll for a message inside ReceiveGameMessage's wait loop */
+static BYTE __fastcall recv_poll(void *self, void *edx_unused, void *a, void *b, void *c, void *d)
+{
+    BYTE got = ((DpRecv_t)A_DPRECV)(self, a, b, c, d);
+    if (!got && g_in_recv && G_NETGAME && g_net_on && G_GAME) net_try_draw(1);
+    return got;
+}
+
+/* RunGameFrame 0x462A30, network part: the same calls in the same order, extra draws in between */
+static BOOL __cdecl net_run_frame(void)
+{
+    BOOL exit_requested = FALSE;
+    DWORD time = timeGetTime();
+
+    if (time >= G_NEXT_TICK) {
+        if ((long)(time - G_NEXT_TICK) > 2) g_st.late++;        /* tick started more than 2 ms late */
+        exit_requested = ((Execute_t)A_EXECUTE)() & 0xFF;
+        long long t = now_us();
+        int frame_ms = ((FrameMs_t)A_FRAMEMS)(G_GAME);
+        long long iv = t - g_tick_time;
+        if (!g_net_period || frame_ms < NET_MIN_FRAME_MS) g_net_period = (long long)frame_ms * 1000;
+        else if (iv > 0 && iv < 4LL * frame_ms * 1000) g_net_period += (iv - g_net_period) / 8;
+        g_tick++;
+        g_tick_time = t;
+        g_st.ticks++;
+        cam_record();
+        g_net_deadline = time + frame_ms;    /* what the game sets below (unless 0x4626D0 changes the period) */
+        ((Void_t)A_INPUTS)();                /* inputs, send, draw (net_tick_draw), receive (net_receive) */
+        G_NEXT_TICK = time + ((FrameMs_t)A_FRAMEMS)(G_GAME);
+        g_net_deadline = G_NEXT_TICK;
+    } else {
+        g_net_deadline = G_NEXT_TICK;
+        if (!net_try_draw(0)) {
+            long to_tick = (long)(G_NEXT_TICK - timeGetTime());
+            if (to_tick >= 2 && g_draw_start + g_draw_us - now_us() >= 2000) {
+                Sleep(1);
+                g_st.sleeps++;
+            }
+        }
+    }
+
+    void *counter = G_FPSCOUNTER;
+    if (counter) ((FpsCount_t)A_FPSCOUNT)(counter, 0, 0);   /* the network path never reports drew/updated */
     stats();
     return exit_requested;
 }
@@ -379,7 +512,18 @@ void fps_init(void)
         return;
     }
     patch_call(A_CALL_SPRDRAW, A_SPRDRAW, (void *)spr_draw, "Sprite::Draw call");
+    /* network games: all three network calls or none (then network games keep the original loop) */
+    BYTE *n1 = (BYTE *)A_CALL_NETDRAW, *n2 = (BYTE *)A_CALL_NETRECV, *n3 = (BYTE *)A_CALL_DPRECV;
+    if (n1[0] == 0xE8 && A_CALL_NETDRAW + 5 + *(LONG *)(n1 + 1) == A_DRAW &&
+        n2[0] == 0xE8 && A_CALL_NETRECV + 5 + *(LONG *)(n2 + 1) == A_NETRECV &&
+        n3[0] == 0xE8 && A_CALL_DPRECV + 5 + *(LONG *)(n3 + 1) == A_DPRECV) {
+        patch_call(A_CALL_NETDRAW, A_DRAW, (void *)net_tick_draw, "network Draw call");
+        patch_call(A_CALL_NETRECV, A_NETRECV, (void *)net_receive, "network receive call");
+        patch_call(A_CALL_DPRECV, A_DPRECV, (void *)recv_poll, "network message poll call");
+        g_net_on = 1;
+    } else gl_log("fps: network calls differ, network games keep the original loop");
     patch_call(A_CALL_RUNFRAME, A_RUNFRAME, (void *)fps_run_frame, "RunGameFrame call");
     g_on = 1;
-    gl_log("fps: interpolated drawing on, target %d fps (simulation stays at 30 ticks/s; network games unchanged)", target);
+    gl_log("fps: interpolated drawing on, target %d fps (simulation unchanged: 30 ticks/s in single player, "
+           "network games at their own rate; network games: %s)", target, g_net_on ? "on" : "off");
 }
