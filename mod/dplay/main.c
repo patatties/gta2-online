@@ -136,6 +136,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         patches_apply();
         bink_init();
         managerui_init();
+        lobbyui_init();
         hooks_apply_all();
     } else if (reason == DLL_PROCESS_DETACH) {
         portreg_shutdown();

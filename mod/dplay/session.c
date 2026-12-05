@@ -309,6 +309,7 @@ static void send_out(const WBuf *b, int except_peer)
 }
 
 static int g_nbots;                           /* open slots, see "open slots" below */
+static DPID g_bot_group;                      /* host: the game group the bots join */
 static void bots_add(DPID group);
 static void bots_on_send(DPID from, DPID to, const BYTE *d, DWORD n);
 
@@ -728,7 +729,7 @@ HRESULT ses_Close(void)
         gl_log("session: closed");
         if (g_steam) steam_host(FALSE, NULL);
     }
-    S.open = FALSE; S.host = FALSE; S.host_peer = -1; S.async = FALSE; g_nbots = 0;
+    S.open = FALSE; S.host = FALSE; S.host_peer = -1; S.async = FALSE; g_nbots = 0; g_bot_group = 0;
     while (S.nent) free_ent(S.ent[--S.nent]);
     clear_queue();
     LeaveCriticalSection(&S.lock);
@@ -952,14 +953,15 @@ static void bot_say(int k, DPID to, const void *data, DWORD size)
 }
 
 /* host: its player joined the game group: the bots join it too */
-static void bots_add(DPID group)
+
+
+/* adds n open slots (bots) to the host's game group */
+static void bots_fill(int want)
 {
-    char v[8];
-    int want = GetEnvironmentVariableA("GTA2_BOTS", v, sizeof v) ? atoi(v) : 0;
-    if (g_nbots || want <= 0) return;
-    if (want > MAX_BOTS) want = MAX_BOTS;
-    Ent *ge = find_ent(group);
-    for (int k = 0; k < want && S.nent < MAX_ENT && ge; k++) {
+    Ent *ge = find_ent(g_bot_group);
+    DPID group = g_bot_group;
+    for (; want > 0 && g_nbots < MAX_BOTS && S.nent < MAX_ENT && ge; want--) {
+        int k = g_nbots;
         Ent *e = calloc(1, sizeof *e);
         e->id = ((DPID)(BOT_MACHINE + k) << 16) | 1;
         e->shortn = wdup(L"Open slot"); e->longn = wdup(L"Open slot");
@@ -970,10 +972,26 @@ static void bots_add(DPID group)
         m = sysmsg(DPSYS_ADDPLAYERTOGROUP); m->a = group; m->b = e->id; queue(m);
         WBuf b = w_begin(M_ADD); w_ent(&b, e); send_out(&b, -1); free(b.p);
         b = w_begin(M_GADD); w_u32(&b, group); w_u32(&b, e->id); send_out(&b, -1); free(b.p);
-        g_nbots++;
         gl_log("bots: open slot %d = player %lX, index %d", k, e->id, g_bot[k].index);
+        g_nbots++;
     }
     bcast_desc_update();
+}
+
+static void bots_add(DPID group)
+{
+    g_bot_group = group;
+    char v[8];
+    int want = GetEnvironmentVariableA("GTA2_BOTS", v, sizeof v) ? atoi(v) : 0;   /* test: slots at once */
+    if (!g_nbots && want > 0) bots_fill(want);
+}
+
+/* GTA2's host lobby (lobbyui.c): fill the game up with n open slots before Start */
+void ses_fill_open_slots(int n)
+{
+    EnterCriticalSection(&S.lock);
+    if (S.host && S.open && g_bot_group && n > 0) bots_fill(n);
+    LeaveCriticalSection(&S.lock);
 }
 
 /* host: the bots react to what the host's own player sends */

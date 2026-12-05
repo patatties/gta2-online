@@ -84,6 +84,10 @@ const char *steam_name(void);
 void net_on_steam(unsigned long long sid, int peer, const void *data, DWORD len);
 void ses_set_steam(BOOL steam);
 void ses_init(void);
+void ses_fill_open_slots(int n);   /* host lobby: add n open slots (bots) */
+
+/* lobbyui.c: Start with fewer players than the map, free places become open slots */
+void lobbyui_init(void);
 void net_on_udp(const struct sockaddr_in *from, const BYTE *data, DWORD len);
 void net_on_tcp(int peer, const BYTE *data, DWORD len);
 void net_on_peer_lost(int peer);
