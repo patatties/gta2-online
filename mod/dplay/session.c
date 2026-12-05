@@ -787,6 +787,7 @@ HRESULT ses_Close(void)
     }
     S.open = FALSE; S.host = FALSE; S.host_peer = -1; S.async = FALSE; g_nbots = 0; g_bot_group = 0;
     g_started = FALSE; g_frame = 0; g_dropin = FALSE; g_handover = 0; rec_clear();
+    inputgate_block(FALSE);
     memset(g_catchup, 0, sizeof g_catchup); memset(g_dropin_peer, 0, sizeof g_dropin_peer);
     while (S.nent) free_ent(S.ent[--S.nent]);
     clear_queue();
@@ -1122,6 +1123,7 @@ static BOOL dropin_keep_in(const BYTE *d, DWORD n)
     if (!g_dropin) return FALSE;
     frame_seen(d, n);
     BOOL live = g_handover && g_frame >= g_handover;
+    inputgate_block(!live);                                       /* catching up: no local input (the slot had none) */
     static DWORD saved_period;
     BYTE *game = *(BYTE **)0x5EB4FC;                                /* game object; +0x34 = ms per network frame */
     static int fast = -1;                                         /* GTA2_DROPIN_FAST=0: catch up at normal speed (test) */

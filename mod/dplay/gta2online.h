@@ -101,5 +101,10 @@ void net_on_tick(void);
 
 /* testmode.c */
 void testmode_init(void);
+void testmode_input_device(void *dev);   /* called by inputgate.c for every DirectInput device the game creates */
+
+/* inputgate.c: while blocked, the game sees no local input (keyboard, mouse, joystick); used by drop-in catch-up */
+void inputgate_init(void);
+void inputgate_block(BOOL block);
 
 #endif

@@ -133,6 +133,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         static const HookDef com[] = { { "ole32.dll", "CoCreateInstance", (void *)h_CoCreateInstance } };
         hooks_register(com, 1);
         testmode_init();
+        inputgate_init();               /* after testmode_init: the gate wraps the scripted test keys */
         patches_apply();
         fps_init();
         bink_init();
