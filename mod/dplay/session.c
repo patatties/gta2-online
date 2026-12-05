@@ -923,8 +923,36 @@ HRESULT ses_EnumEnts(BOOL w, BOOL groups, DPID ingroup, LPDPENUMPLAYERSCALLBACK2
     return DP_OK;
 }
 
+/* GTA2_NETLOG=1 (research): every game message sent or received, to gta2-net-<pid>.log in GTA2_TEST_DIR or the
+ * game folder: "ms dir from to flags size: hex" */
+static void netlog(const char *dir, DPID from, DPID to, DWORD flags, const void *data, DWORD size)
+{
+    static int on = -1;
+    static FILE *f;
+    static DWORD t0;
+    if (on < 0) {
+        char v[8], d[MAX_PATH], p[MAX_PATH];
+        on = GetEnvironmentVariableA("GTA2_NETLOG", v, sizeof v) && v[0] == '1';
+        if (on) {
+            if (!GetEnvironmentVariableA("GTA2_TEST_DIR", d, sizeof d)) lstrcpynA(d, g_game_dir, sizeof d);
+            snprintf(p, sizeof p, "%s\\gta2-net-%lu.log", d, GetCurrentProcessId());
+            f = fopen(p, "w");
+            t0 = GetTickCount();
+            if (!f) on = 0;
+        }
+    }
+    if (!on) return;
+    fprintf(f, "%lu %s %lX %lX %lX %lu:", (unsigned long)(GetTickCount() - t0), dir, (unsigned long)from, (unsigned long)to,
+            (unsigned long)flags, (unsigned long)size);
+    const BYTE *b = data;
+    for (DWORD i = 0; i < size && i < 256; i++) fprintf(f, " %02X", b[i]);
+    fputc('\n', f);
+    fflush(f);
+}
+
 HRESULT ses_Send(DPID from, DPID to, DWORD flags, const void *data, DWORD size)
 {
+    netlog("send", from, to, flags, data, size);
     EnterCriticalSection(&S.lock);
     if (!S.open) { LeaveCriticalSection(&S.lock); return DPERR_INVALIDOBJECT; }
     Ent *f = find_ent(from);
@@ -1074,6 +1102,7 @@ HRESULT ses_Receive(BOOL w, DPID *from, DPID *to, DWORD flags, void *data, DWORD
     *size = need;
     if (from) *from = m->from;
     if (to) *to = m->to;
+    if (!(flags & DPRECEIVE_PEEK)) netlog(m->sys ? "sys " : "recv", m->from, m->to, flags, data, need);
     if (!(flags & DPRECEIVE_PEEK)) {
         if (prev) prev->next = m->next; else S.qhead = m->next;
         if (S.qtail == m) S.qtail = prev;

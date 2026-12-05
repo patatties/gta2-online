@@ -243,6 +243,7 @@ switch ($Action) {
         $env:GTA2_TEST = '1'          # dplayx.dll test mode
         $env:GTA2_TEST_DIR = $GameDir # marker and requests (the single exe runs its programs from a temporary folder)
         if (-not $Hidden) { $env:GTA2_TEST_POS = $Pos }   # visible: never activated, at -Pos (default top left)
+        if ($Hidden -and -not $env:GTA2_TEST_VOLUME) { $env:GTA2_TEST_VOLUME = '0' }   # invisible: silent too (the user may be playing something else)
         $Desk = if ($Hidden) { 'gta2-test' } else { 'Default' }
         $file = if ($Exe -eq 'game') { 'gta2.exe' } else { 'gta2 manager.exe' }
         if ($Exe -eq 'single') {      # dist\GTA2.exe, with its own saves folder (never the user's Documents\My Games\GTA2)
