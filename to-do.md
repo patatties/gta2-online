@@ -214,6 +214,13 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
 - [ ] Game password over Steam: user test with two accounts (wrong/right password, drop-in into a running
       password game)
 
+## Open from 2026-12-06 (development paused by the user)
+
+- [ ] Steam drop-in hangs: the joiner catches up and then hangs, never gets into the game (user test with a second account). Suspected: the host feeds the whole recording at once and the Steam send buffer overflows. Unfinished, untested fix on local branch `steamfix` (worktree ..\GTA2-steamfix): feed pacing, launcher fallback, lobby text
+- [ ] Launcher: 'Cannot write ...\GTA2-run\d3dimm.dll (error 32)' when a previous session still holds the run folder; must fall back to its own GTA2-run-<pid> folder
+- [ ] Lobby still says 'Players Required: 6' although games start with 1-6 players
+- [ ] Public release 0.4.0 (dynamic players, lobby browser, passwords, version check, 60 fps in MP, menu version, auto-update) after the Steam drop-in fix; release notes: 0.3.0 users update by hand once
+
 ## To do – other
 
 - [ ] Fullscreen widescreen: user to try (1920x1080, 3440x1440); HUD/view OK?
