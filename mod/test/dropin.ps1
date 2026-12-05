@@ -1,0 +1,51 @@
+# Drop-in test (invisible test desktop, no sound): A hosts alone with an open slot and starts the game; after
+# -Wait seconds B joins the running game, catches up and takes over the slot. Screenshots and log lines to -Out.
+param([string]$Out = (Join-Path $env:TEMP 'gta2-dropin'), [int]$Map = 0, [int]$Wait = 20, [int]$After = 25, [switch]$Hidden)   # -Hidden: invisible desktop, no sound
+$ErrorActionPreference = 'Stop'
+$t = Join-Path $PSScriptRoot 'gta2.ps1'
+$game = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'dist\GTA2'
+$log = Join-Path $game 'gta2-online.log'
+New-Item -ItemType Directory -Force $Out | Out-Null
+function T { & $t @args }
+function New-Pid($exe) {
+    for ($i = 0; $i -lt 50; $i++) {
+        $p = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$game\$exe" -and $_.StartTime -gt $since -and (Test-Path (Join-Path $game "gta2-test-$($_.Id).run")) } | Sort-Object StartTime | Select-Object -Last 1
+        if ($p) { return $p.Id }
+        Start-Sleep -Milliseconds 200
+    }
+    throw "no new $exe"
+}
+
+T stop | Out-Null
+$env:GTA2_BOTS = '0'
+$since = Get-Date
+if ($Hidden) { T start -Exe manager -Hidden } else { T start -Exe manager -Pos '0,0' }
+T tab -Id 4 -Title 'GTA2 Manager'
+Start-Sleep 1
+T select -Id 1167 -X 0 -Title 'GTA2 Manager'     # LAN
+Start-Sleep 1
+T cmd -Id 1297 -Title 'GTA2 Manager'             # Start Network Game
+$a = New-Pid 'gta2.exe'
+Start-Sleep 4
+T text -Proc $a -Title 'Network GTA2' -Id 1004 -Text 'Host'
+T cmd -Proc $a -Title 'Network GTA2' -Id 1002    # Create
+Start-Sleep 3
+T select -Proc $a -Title 'Network GTA2' -Id 1026 -X $Map
+Start-Sleep 1
+T cmd -Proc $a -Title 'Network GTA2' -Id 1021    # Start: free places become open slots
+Start-Sleep $Wait
+"host A = $a, game running $Wait s"
+T keys -Id $a -Keys 'up*2000 right*300 up*2000' | Out-Null
+
+$since = Get-Date
+if ($Hidden) { T start -GameArgs '-N' -Hidden } else { T start -GameArgs '-N' -Pos '0,520' }
+$b = New-Pid 'gta2.exe'
+Start-Sleep 3
+T text -Proc $b -Title 'Network GTA2' -Id 1004 -Text 'Late'
+Start-Sleep 3
+T wshot -Proc $b -Title 'Network GTA2' -Out (Join-Path $Out 'join-list.png')
+T cmd -Proc $b -Title 'Network GTA2' -Id 1001    # Join (first game in the list)
+"joiner B = $b"
+Start-Sleep $After
+foreach ($p in $a, $b) { try { T shot -Id $p -Out (Join-Path $Out "game-$p.png") | Out-Null } catch { "no frame from $p : $_" } }
+Get-Content $log | Select-String "\[($a|$b)\]" | Select-String 'dropin|bots:|session:|lobby:|FAULT|left' | Select-Object -Last 25 | ForEach-Object { $_.Line.Substring(13) }
