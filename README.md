@@ -1,44 +1,104 @@
 # gta2-online
 
-GTA2 as a portable folder for Windows 10/11, with multiplayer over LAN and Steam (work in progress,
-see `to-do.md`). Rockstar offered a free download of the game, but [explicitly said it was **not freeware** and prohibited third-party mirrors without written permission](https://web.archive.org/web/20120119105457/www.rockstargames.com/classics/?id=3). You need your own legitimately obtained copy of the installer.
+A mod for **GTA2 9.6** (Rockstar's PC version) that makes it run well on Windows 10/11 and brings its
+multiplayer back: **LAN and Steam** in the game's own screens, games that start with fewer players, and
+**joining a game that is already running**.
 
-- No installer run, no registry keys, no Windows DirectPlay feature: everything stays in one folder you
-  can copy to another PC.
-- Settings live in `gta2-settings.ini` in the game folder.
+You need your own copy of GTA2. Rockstar offered a free download of the game, but
+[explicitly said it was **not freeware** and prohibited third-party mirrors without written permission](https://web.archive.org/web/20120119105457/www.rockstargames.com/classics/?id=3).
+This project contains none of Rockstar's files.
 
-## Build the folder
+## What it changes
 
-Put Rockstar's `GTA2INSTALLER.exe` in the repo root, then:
+**Runs on Windows 10 and 11**
+- Renderer through [dgVoodoo2](https://github.com/dege-diosg/dgVoodoo2) (GTA2's DirectDraw/Direct3D path finds no device on modern Windows).
+- Widescreen resolutions up to 3840x2160, window mode on a 32-bit desktop, no crash in the fullscreen intro movie.
+- Steady frame timing (1 ms timer) and the attract-mode demo that stopped the game after idling in the menu.
+
+**Smoother play**
+- 60 fps drawing in single player: the game still runs at its own 30 ticks per second; the frames in between are drawn with interpolated positions.
+- Zoom out with the **mouse wheel** or **PageUp / PageDown** (up to 2x). Wide screens show more to the sides instead of less on top and bottom.
+
+**Single player**
+- All levels and bonus stages are open from the start.
+
+**Multiplayer**
+- *Protocols Available* in GTA2 Manager lists **LAN** and **Steam** (IPX, modem and serial are gone; no Windows DirectPlay feature needed).
+- **Steam:** host a game and your Steam friends see it in their game list, through Steam's relay (no port forwarding). It uses Steam's test app ID 480, so friends see you "playing Spacewar".
+- **Start with fewer players:** every map is made for an exact number of players (2 to 6). Press Start with fewer people and the free places become *Open slot* players that just stand still.
+- **Join a running game:** while a game has an open slot it stays in the game list. A late joiner's game catches up with the match in a few seconds (keys do nothing until then) and takes over the slot, with its own name.
+- Random legendary criminal as your player name until you type your own.
+
+**Tidy and portable**
+- No registry: all settings go to `gta2-settings.ini` in the game folder.
+- GTA2 Manager shows only settings that matter today and has an **Improvements** tab listing all of the above.
+
+## Install on your own GTA2
+
+Requirements: Windows 10 or 11, GTA2 **9.6** (the version of Rockstar's 2004 PC download), an internet
+connection for the first install (dgVoodoo2 is downloaded from its official release).
+
+1. Put your GTA2 folder somewhere you can write to, e.g. `C:\Games\GTA2` (not `C:\Program Files`: the mod
+   keeps its settings in the game folder).
+2. Download `gta2-online-<version>.zip` from [Releases](https://github.com/patatties/gta2-online/releases)
+   and unzip it **into** your GTA2 folder, next to `gta2.exe`.
+3. Double-click **`install.cmd`**. It checks that `gta2.exe` is version 9.6, downloads dgVoodoo2 2.87.6
+   (checked against a fixed SHA-256), writes a `dgVoodoo.conf` for GTA2 and adds the missing attract-mode
+   file. Files it replaces are kept as `*.gta2online-backup`. Nothing outside the folder is changed.
+4. Start **`gta2 manager.exe`**: Video for the resolution, Network for LAN/Steam games, then GTA2 or
+   *Start Network Game*.
+
+To remove the mod, double-click **`uninstall.cmd`**: it puts back what was replaced. Your saves (`player\`)
+and `gta2-settings.ini` stay.
+
+## Playing online
+
+- **LAN:** Network tab → *LAN* → *Start Network Game*. One player clicks *Create*, the others see the game
+  in the list and click *Join*. Windows asks once to let `gta2.exe` through the firewall.
+- **Steam:** Steam must be running. Network tab → *Steam* → *Start Network Game*. Your friends find your
+  game in their list (friends only). Everyone needs the same version of the mod.
+- **Fewer players than the map:** pick e.g. a 4-player map with two of you and press Start; the two free
+  places become open slots. Someone can join later and take one over.
+- GTA2 multiplayer is lockstep: every PC computes the whole game and waits each frame for everybody's
+  input, so a steady connection matters more than bandwidth.
+
+## Problems
+
+- **"gta2.exe is not the GTA2 9.6 version"**: the mod's fixes are made for 9.6. `install.ps1 -Force`
+  installs anyway; the parts that don't match switch themselves off.
+- **"Cannot write to ..."**: move the GTA2 folder out of `C:\Program Files` (or run `install.cmd` as administrator).
+- **Anything else**: the mod writes `gta2-online.log` in the game folder; please attach it to an issue.
+
+## Build from source
+
+You need Rockstar's `GTA2INSTALLER.exe` and [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (portable C compiler)
+in `mod\tools\llvm-mingw`. Put the installer in the repo root, then:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File mod\build.ps1
 ```
 
-The result is `dist\GTA2`. Start `gta2.exe` to play, or `gta2 manager.exe` for settings and network games.
-`dgVoodooCpl.exe` in the folder changes the graphics wrapper settings.
+The installer is unpacked without running it. The build makes:
 
-The build also makes **`dist\GTA2.exe`**: the whole game in one file (~385 MB). Copy it anywhere and
-start it: it opens GTA2 Manager (with arguments, e.g. `GTA2.exe -N`, it starts the game itself). Saves,
-settings and the log go to `Documents\My Games\GTA2`; nothing else is written except a temporary folder
-with the programs (`%TEMP%\GTA2-run`), removed when the game exits. It contains Rockstar's files, so it is
-for your own use and is never part of this repository.
-
-Needs llvm-mingw (portable C compiler) in `mod\tools\llvm-mingw`. dgVoodoo2 is downloaded from its
-official GitHub release on the first build.
+| Output | What |
+|--------|------|
+| `dist\gta2-online-<version>.zip` | the mod for your own GTA2 folder (what Releases contains; no Rockstar files) |
+| `dist\GTA2\` | a complete portable GTA2 folder with the mod |
+| `dist\GTA2.exe` | the whole game in one file (saves in `Documents\My Games\GTA2`); contains Rockstar's files, so it is for your own use only and never published |
 
 ## What is in the repo
 
 | Path | What |
 |------|------|
-| `mod/dplay` | our `dplayx.dll`: portable settings, DirectPlay replacement (LAN/Steam), test mode |
-| `mod/launcher` | `GTA2.exe` launcher (single-file build); the game reads its data from the exe through `mod/dplay/vfs.c` |
+| `mod/dplay` | the mod: our `dplayx.dll` (DirectPlay replacement with LAN/Steam, open slots and drop-in, portable settings, renderer and Manager fixes, zoom, 60 fps, test mode) |
+| `mod/package` | install and uninstall scripts and the readme of the release zip |
+| `mod/launcher` | launcher of the one-file `GTA2.exe` (`mod/dplay/vfs.c` serves the game data from the exe) |
 | `mod/tools` | installer and InstallShield cabinet extractors, `pack.ps1` (builds `GTA2.exe`) |
-| `mod/test/gta2.ps1` | test helper: visible test windows that never take focus, mouse or keyboard; in-game screenshots, scripted keys (only touches its own test processes) |
+| `mod/test` | test helpers: windows that never take focus, mouse or keyboard; LAN, drop-in and desync tests |
 | `goal.md`, `to-do.md` | goals and work list |
-
-Rockstar's game files are never part of this repository. Valve's `mod/steam/steam_api.dll` is included for Steam transport, but is not part of our MIT-licensed code.
 
 ## License and credits
 
-Our original code and documentation are available under the [MIT license](LICENSE). Third-party files and branding keep their own terms: see [third-party notices](THIRD-PARTY-NOTICES.md), including the Steamworks DLL, Rockstar game files and dgVoodoo2. Do not copy their files or remove existing copyright/license notices just because this project's code is MIT.
+Our original code and documentation are available under the [MIT license](LICENSE). Third-party files and branding keep their own terms: see [third-party notices](THIRD-PARTY-NOTICES.md), including the Steamworks DLL (`mod/steam/steam_api.dll`, Valve), Rockstar's game files and dgVoodoo2 (Dege). Do not copy their files or remove existing copyright/license notices just because this project's code is MIT.
+
+The structure of GTA2's code was worked out with help from the [gta2_re](https://github.com/CriminalRETeam/gta2_re) decompilation project.

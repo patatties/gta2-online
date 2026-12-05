@@ -55,14 +55,18 @@ static void delete_tree(const char *dir)
     RemoveDirectoryA(dir);
 }
 
+/* name of the run folder in %TEMP%. Test runs (GTA2_TEST=1) use their own: Windows keeps a program's volume
+ * per exe path, and a silent test once left the user's game without sound (2026-12-05). */
+static const char *g_runname = "GTA2-run";
+
 /* run folders of earlier sessions that were not cleaned up (crash, power loss) */
 static void clean_old_runs(const char *temp)
 {
-    char pat[MAX_PATH]; snprintf(pat, sizeof pat, "%sGTA2-run-*", temp);
+    char pat[MAX_PATH]; snprintf(pat, sizeof pat, "%s%s-*", temp, g_runname);
     WIN32_FIND_DATAA fd; HANDLE h = FindFirstFileA(pat, &fd);
     if (h == INVALID_HANDLE_VALUE) return;
     do {
-        DWORD pid = strtoul(fd.cFileName + 9, NULL, 10);
+        DWORD pid = strtoul(fd.cFileName + strlen(g_runname) + 1, NULL, 10);
         HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, pid);
         if (p) { DWORD alive = WaitForSingleObject(p, 0) == WAIT_TIMEOUT; CloseHandle(p); if (alive) continue; }
         char d[MAX_PATH]; snprintf(d, sizeof d, "%s%s", temp, fd.cFileName);
@@ -111,13 +115,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     char probe[MAX_PATH]; snprintf(probe, sizeof probe, "%s\\player\\x", g_saves); mkdirs(probe);
 
     char temp[MAX_PATH]; GetTempPathA(sizeof temp, temp);
+    char tv[4];
+    if (GetEnvironmentVariableA("GTA2_TEST", tv, sizeof tv) && tv[0] == '1') g_runname = "GTA2-test-run";
     clean_old_runs(temp);
     /* Always the same folder, so Windows Firewall remembers its permission for gta2.exe (LAN games): it
      * goes by program path. A second GTA2 at the same time gets its own folder. */
-    char lock[MAX_PATH]; snprintf(lock, sizeof lock, "%sGTA2-run.lock", temp);
+    char lock[MAX_PATH]; snprintf(lock, sizeof lock, "%s%s.lock", temp, g_runname);
     HANDLE held = CreateFileA(lock, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, NULL);
-    if (held != INVALID_HANDLE_VALUE) snprintf(g_run, sizeof g_run, "%sGTA2-run", temp);
-    else snprintf(g_run, sizeof g_run, "%sGTA2-run-%lu", temp, GetCurrentProcessId());
+    if (held != INVALID_HANDLE_VALUE) snprintf(g_run, sizeof g_run, "%s%s", temp, g_runname);
+    else snprintf(g_run, sizeof g_run, "%s%s-%lu", temp, g_runname, GetCurrentProcessId());
     delete_tree(g_run);                         /* leftovers of a session that crashed */
     CreateDirectoryA(g_run, NULL);
 

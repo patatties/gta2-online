@@ -105,7 +105,14 @@ No world state on the wire: pure input lockstep, so a late joiner can recompute 
 - [x] Drop-in: the joiner's name replaces "Open slot" on the other machines (netnames.c writes it into GTA2's three name copies: NetPlay player table, Player +0x83C, GameSession end-screen names; host end screen shows it, still in sync)
 - [x] Drop-in on by default (GTA2_DROPIN=0 turns it off) after 3-player test: in sync for 18 checkpoints`r`n- [ ] Drop-in over Steam: user test with two accounts
 - [ ] A player who leaves becomes an open slot again (bot resumes at the frame they left), so someone can take the place
+- [x] No sound in the user's game (2026-12-05): test runs of the single exe ran from the same %TEMP%\GTA2-run\gta2.exe and set its session volume to 0%; Windows keeps that per exe path. Test runs now use %TEMP%\GTA2-test-run, and a normal start sets the game's own session back to 100% when it is below 5% or muted
 - [ ] Network tests on one PC must use their own -LanPort (parallel runs saw each other's games)
+
+## Release for your own GTA2 (2026-12-05)
+
+- [x] dist\gta2-online-<version>.zip (build step 7): dplayx.dll, steam_api.dll, install.cmd/.ps1 (checks gta2.exe 9.6 by SHA-256, downloads dgVoodoo2 2.87.6 with a pinned SHA-256, writes dgVoodoo.conf, adds attr3.rep, backups as *.gta2online-backup), uninstall.cmd/.ps1, readme; tested on a bare Rockstar folder: install, level 1 runs, uninstall restores
+- [x] README rewritten for GitHub visitors (features, install on your own GTA2, playing online, problems, build)
+- [ ] mod\release.ps1 for GTA2: build and upload the zip as the public release
 
 ## To do – other
 

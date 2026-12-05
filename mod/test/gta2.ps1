@@ -222,7 +222,7 @@ foreach ($k in $rows.Keys) { $i = $k; foreach ($c in $rows[$k].ToCharArray()) { 
 function Get-TestPids {
     # only processes in test mode (dplayx.dll writes gta2-test-<pid>.run): the user's own GTA2 is never touched
     @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
-        $_.Path -and ($_.Path.StartsWith($GameDir, [StringComparison]::OrdinalIgnoreCase) -or $_.Path -match '\\GTA2-run(-\d+)?\\') -and (Test-Path (Join-Path $GameDir "gta2-test-$($_.Id).run"))
+        $_.Path -and ($_.Path.StartsWith($GameDir, [StringComparison]::OrdinalIgnoreCase) -or $_.Path -match '\\GTA2-(test-)?run(-\d+)?\\') -and (Test-Path (Join-Path $GameDir "gta2-test-$($_.Id).run"))
     } | ForEach-Object Id)
 }
 function Get-GamePid {

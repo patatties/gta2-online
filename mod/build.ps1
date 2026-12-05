@@ -166,3 +166,16 @@ $skip = '^(gta2-online\.log|gta2-settings\.ini|gta2-test-.*|gta2-net-.*|dgVoodoo
 $files = Get-ChildItem $GameDir -Recurse -File | ForEach-Object { $_.FullName.Substring($GameDir.Length + 1) } | Where-Object { $_ -notmatch $skip }
 $extract = $files | Where-Object { $_ -notmatch '[\\/]' -and $_ -notmatch '\.(txt|ico)$' }   # programs + configs; data stays in the exe
 & (Join-Path $mod 'tools\pack.ps1') -Launcher $launcherExe -GameDir $GameDir -Out (Join-Path $repo 'dist\GTA2.exe') -Files $files -Extract $extract
+
+# ---- 7. dist\gta2-online-<version>.zip: the mod for your own GTA2 9.6 folder (public release; no Rockstar
+# files): our dplayx.dll, Valve's steam_api.dll, install/uninstall scripts (they fetch dgVoodoo2 themselves)
+$pkg = Join-Path $build 'package'
+Remove-Item -Recurse -Force $pkg -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force $pkg | Out-Null
+Copy-Item $dll, (Join-Path $mod 'steam\steam_api.dll') $pkg
+Copy-Item (Join-Path $mod 'package\*') $pkg
+Copy-Item (Join-Path $repo 'LICENSE'), (Join-Path $repo 'THIRD-PARTY-NOTICES.md') $pkg
+$zipOut = Join-Path $repo "dist\gta2-online-$version.zip"
+Remove-Item $zipOut -ErrorAction SilentlyContinue
+Compress-Archive -Path (Join-Path $pkg '*') -DestinationPath $zipOut
+"$zipOut ({0:N0} KB)" -f ((Get-Item $zipOut).Length / 1KB)

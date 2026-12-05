@@ -416,10 +416,75 @@ static HWND WINAPI h_SetCapture(HWND h) { (void)h; return NULL; }
 
 /* ---------------------------------------------------------------- setup */
 
+/* Normal play: Windows keeps each program's volume per exe path. Test runs once shared the single exe's run
+ * folder with the user's game and left its volume at 0% (2026-12-05: no sound in the user's game). If this
+ * program's own session is (almost) silent or muted at the start, it goes back to 100%; later changes by
+ * the user in the Volume Mixer are left alone. */
+static DWORD WINAPI restore_volume_thread(LPVOID unused)
+{
+    DWORD pid = GetCurrentProcessId();
+    HRESULT (WINAPI *cci)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID *) = hooks_original("ole32.dll", "CoCreateInstance");
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    IMMDeviceEnumerator *en = NULL;
+    if (FAILED(cci(&CLSID_MMDeviceEnumerator_, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator_, (void **)&en))) return 0;
+    for (int tries = 0; tries < 120; tries++) {               /* the game opens its sound a few seconds in */
+        BOOL seen = FALSE;
+        IMMDeviceCollection *col = NULL;
+        if (SUCCEEDED(en->lpVtbl->EnumAudioEndpoints(en, eRender, DEVICE_STATE_ACTIVE, &col))) {
+            UINT n = 0;
+            col->lpVtbl->GetCount(col, &n);
+            for (UINT i = 0; i < n; i++) {
+                IMMDevice *dev = NULL;
+                IAudioSessionManager2 *mgr = NULL;
+                IAudioSessionEnumerator *se = NULL;
+                if (FAILED(col->lpVtbl->Item(col, i, &dev))) continue;
+                if (SUCCEEDED(dev->lpVtbl->Activate(dev, &IID_IAudioSessionManager2_, CLSCTX_ALL, NULL, (void **)&mgr)) &&
+                    SUCCEEDED(mgr->lpVtbl->GetSessionEnumerator(mgr, &se))) {
+                    int k = 0;
+                    se->lpVtbl->GetCount(se, &k);
+                    for (int j = 0; j < k; j++) {
+                        IAudioSessionControl *c = NULL; IAudioSessionControl2 *c2 = NULL; ISimpleAudioVolume *sv = NULL;
+                        DWORD spid = 0;
+                        if (SUCCEEDED(se->lpVtbl->GetSession(se, j, &c)) &&
+                            SUCCEEDED(c->lpVtbl->QueryInterface(c, &IID_IAudioSessionControl2_, (void **)&c2)) &&
+                            SUCCEEDED(c2->lpVtbl->GetProcessId(c2, &spid)) && spid == pid &&
+                            SUCCEEDED(c->lpVtbl->QueryInterface(c, &IID_ISimpleAudioVolume_, (void **)&sv))) {
+                            float vol = 1; BOOL mute = FALSE;
+                            sv->lpVtbl->GetMasterVolume(sv, &vol);
+                            sv->lpVtbl->GetMute(sv, &mute);
+                            if (vol < 0.05f || mute) {
+                                sv->lpVtbl->SetMasterVolume(sv, 1.0f, NULL);
+                                sv->lpVtbl->SetMute(sv, FALSE, NULL);
+                                gl_log("audio: this program's volume was %d%%%s (left by a test run?), set back to 100%%",
+                                       (int)(vol * 100 + 0.5f), mute ? " and muted" : "");
+                            }
+                            seen = TRUE;
+                        }
+                        if (sv) sv->lpVtbl->Release(sv);
+                        if (c2) c2->lpVtbl->Release(c2);
+                        if (c) c->lpVtbl->Release(c);
+                    }
+                }
+                if (se) se->lpVtbl->Release(se);
+                if (mgr) mgr->lpVtbl->Release(mgr);
+                dev->lpVtbl->Release(dev);
+            }
+            col->lpVtbl->Release(col);
+        }
+        if (seen) break;
+        Sleep(500);
+    }
+    en->lpVtbl->Release(en);
+    return 0;
+}
+
 void testmode_init(void)
 {
     char v[16];
-    if (!GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) || v[0] != '1') return;
+    if (!GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) || v[0] != '1') {
+        CloseHandle(CreateThread(NULL, 0, restore_volume_thread, NULL, 0, NULL));
+        return;
+    }
     real_FindWindowExA = hooks_original("user32.dll", "FindWindowExA");
     real_GetProcAddress = hooks_original("kernel32.dll", "GetProcAddress");
     InitializeCriticalSection(&g_lock);
