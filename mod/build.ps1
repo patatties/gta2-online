@@ -161,7 +161,7 @@ $ErrorActionPreference = 'Stop'
 if (-not $ok) { throw 'launcher build failed' }
 # everything of the folder except what the player or a test run made there, and dgVoodooCpl (its changes
 # would be lost with the temporary folder)
-$skip = '^(gta2-online\.log|gta2-settings\.ini|gta2-test-.*|dgVoodooCpl\.exe|player[\\/].*)$'
+$skip = '^(gta2-online\.log|gta2-settings\.ini|gta2-test-.*|gta2-net-.*|dgVoodooCpl\.exe|player[\\/].*)$'
 $files = Get-ChildItem $GameDir -Recurse -File | ForEach-Object { $_.FullName.Substring($GameDir.Length + 1) } | Where-Object { $_ -notmatch $skip }
 $extract = $files | Where-Object { $_ -notmatch '[\\/]' -and $_ -notmatch '\.(txt|ico)$' }   # programs + configs; data stays in the exe
 & (Join-Path $mod 'tools\pack.ps1') -Launcher $launcherExe -GameDir $GameDir -Out (Join-Path $repo 'dist\GTA2.exe') -Files $files -Extract $extract

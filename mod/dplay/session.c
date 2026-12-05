@@ -308,6 +308,10 @@ static void send_out(const WBuf *b, int except_peer)
     } else if (S.host_peer >= 0) net_send(S.host_peer, b->p, b->n);
 }
 
+static int g_nbots;                           /* open slots, see "open slots" below */
+static void bots_add(DPID group);
+static void bots_on_send(DPID from, DPID to, const BYTE *d, DWORD n);
+
 static void bcast_desc_update(void)
 {
     if (!S.host) return;
@@ -724,7 +728,7 @@ HRESULT ses_Close(void)
         gl_log("session: closed");
         if (g_steam) steam_host(FALSE, NULL);
     }
-    S.open = FALSE; S.host = FALSE; S.host_peer = -1; S.async = FALSE;
+    S.open = FALSE; S.host = FALSE; S.host_peer = -1; S.async = FALSE; g_nbots = 0;
     while (S.nent) free_ent(S.ent[--S.nent]);
     clear_queue();
     LeaveCriticalSection(&S.lock);
@@ -786,6 +790,8 @@ HRESULT ses_GroupMember(DPID g, DPID p, BOOL add)
     QMsg *m = sysmsg(add ? DPSYS_ADDPLAYERTOGROUP : DPSYS_DELETEPLAYERFROMGROUP);
     m->a = g; m->b = p;
     queue(m);
+    Ent *pe = find_ent(p);
+    if (S.host && add && pe && pe->local) bots_add(g);
     LeaveCriticalSection(&S.lock);
     return DP_OK;
 }
@@ -923,6 +929,78 @@ HRESULT ses_EnumEnts(BOOL w, BOOL groups, DPID ingroup, LPDPENUMPLAYERSCALLBACK2
     return DP_OK;
 }
 
+/* ---------------------------------------------------------------- open slots ("bots", prototype)
+ *
+ * GTA2's in-game protocol (captured with GTA2_NETLOG, 2026-12-05), every message to all players:
+ *   lobby  02 01 00 <i> 00 00 00 00 00 <t4>   ping, answered with bytes 5..8 = 01 00 <own number, 1-based> 00
+ *   start  08 (host, "start pressed"), then every player: 03 <30 bytes, same for all> <own index, 0-based>, 04
+ *          then 01 00 00 00 00 00 (buttons at the start)
+ *   game   09 <nn> every frame (lockstep: everyone waits for everyone), 01 <frame> <..> <buttons> 00 on a key change
+ * A bot is a player that our layer plays on the host: it does the start ritual and ticks along with the host,
+ * never pressing a key. GTA2_BOTS=n (test) adds n of them, so a map for more players starts with fewer people;
+ * later a player joining a running game takes over a bot's place. */
+#define MAX_BOTS 5
+#define BOT_MACHINE 0x100                     /* bot k is machine BOT_MACHINE + k, player id (machine << 16) | 1 */
+static struct { DPID id; int index; BOOL said_buttons; } g_bot[MAX_BOTS];
+
+
+static void bot_say(int k, DPID to, const void *data, DWORD size)
+{
+    deliver_app(g_bot[k].id, to, data, size);                     /* the host's own player */
+    WBuf b = w_begin(M_APP); w_u32(&b, g_bot[k].id); w_u32(&b, to); w_blob(&b, data, size);
+    send_out(&b, -1); free(b.p);                                  /* and the other machines */
+}
+
+/* host: its player joined the game group: the bots join it too */
+static void bots_add(DPID group)
+{
+    char v[8];
+    int want = GetEnvironmentVariableA("GTA2_BOTS", v, sizeof v) ? atoi(v) : 0;
+    if (g_nbots || want <= 0) return;
+    if (want > MAX_BOTS) want = MAX_BOTS;
+    Ent *ge = find_ent(group);
+    for (int k = 0; k < want && S.nent < MAX_ENT && ge; k++) {
+        Ent *e = calloc(1, sizeof *e);
+        e->id = ((DPID)(BOT_MACHINE + k) << 16) | 1;
+        e->shortn = wdup(L"Open slot"); e->longn = wdup(L"Open slot");
+        S.ent[S.nent++] = e;
+        if (ge->nmem < MAX_MEMBERS) ge->members[ge->nmem++] = e->id;
+        g_bot[k].id = e->id; g_bot[k].index = ge->nmem - 1; g_bot[k].said_buttons = FALSE;
+        QMsg *m = sysmsg(DPSYS_CREATEPLAYERORGROUP); snap_ent(m, e); m->cur = player_count(); queue(m);
+        m = sysmsg(DPSYS_ADDPLAYERTOGROUP); m->a = group; m->b = e->id; queue(m);
+        WBuf b = w_begin(M_ADD); w_ent(&b, e); send_out(&b, -1); free(b.p);
+        b = w_begin(M_GADD); w_u32(&b, group); w_u32(&b, e->id); send_out(&b, -1); free(b.p);
+        g_nbots++;
+        gl_log("bots: open slot %d = player %lX, index %d", k, e->id, g_bot[k].index);
+    }
+    bcast_desc_update();
+}
+
+/* host: the bots react to what the host's own player sends */
+static void bots_on_send(DPID from, DPID to, const BYTE *d, DWORD n)
+{
+    if (!S.host || !g_nbots || !n) return;
+    for (int k = 0; k < g_nbots; k++) {
+        if (to && to != g_bot[k].id && !(find_ent(to) && find_ent(to)->group)) continue;
+        if (d[0] == 0x02 && n == 13 && d[5] == 0) {               /* lobby ping: answer it */
+            BYTE r[13]; memcpy(r, d, 13); r[5] = 1; r[6] = 0; r[7] = (BYTE)(g_bot[k].index + 1); r[8] = 0;
+            bot_say(k, from, r, 13);
+        } else if (d[0] == 0x03 && n == 32) {                     /* game start: same settings, own index */
+            BYTE r[32]; memcpy(r, d, 32); r[31] = (BYTE)g_bot[k].index;
+            bot_say(k, DPID_ALLPLAYERS, r, 32);
+            BYTE go = 0x04; bot_say(k, DPID_ALLPLAYERS, &go, 1);
+            g_bot[k].said_buttons = FALSE;
+            gl_log("bots: slot %d starts as index %d", k, g_bot[k].index);
+        } else if (d[0] == 0x01 && n == 6 && !g_bot[k].said_buttons) {   /* buttons at the start: none */
+            static const BYTE none[6] = { 0x01 };
+            bot_say(k, DPID_ALLPLAYERS, none, 6);
+            g_bot[k].said_buttons = TRUE;
+        } else if (d[0] == 0x09 && n == 2) {                      /* frame tick: tick along */
+            bot_say(k, DPID_ALLPLAYERS, d, 2);
+        }
+    }
+}
+
 /* GTA2_NETLOG=1 (research): every game message sent or received, to gta2-net-<pid>.log in GTA2_TEST_DIR or the
  * game folder: "ms dir from to flags size: hex" */
 static void netlog(const char *dir, DPID from, DPID to, DWORD flags, const void *data, DWORD size)
@@ -964,6 +1042,7 @@ HRESULT ses_Send(DPID from, DPID to, DWORD flags, const void *data, DWORD size)
         WBuf b = w_begin(M_APP); w_u32(&b, from); w_u32(&b, to); w_blob(&b, data, size);
         send_out(&b, -1); free(b.p);
     }
+    bots_on_send(from, to, data, size);
     LeaveCriticalSection(&S.lock);
     return DP_OK;
 }

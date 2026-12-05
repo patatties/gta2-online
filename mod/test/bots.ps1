@@ -1,0 +1,40 @@
+# Open-slot test: one host alone with -Bots open slots (GTA2_BOTS) creates a LAN game and starts it.
+# Runs on the invisible test desktop without sound. Screenshots and the host's log lines go to -Out.
+param([int]$Bots = 1, [string]$Out = (Join-Path $env:TEMP 'gta2-bots'), [int]$Map = -1, [int]$Seconds = 15)
+$ErrorActionPreference = 'Stop'
+$t = Join-Path $PSScriptRoot 'gta2.ps1'
+$game = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'dist\GTA2'
+$log = Join-Path $game 'gta2-online.log'
+New-Item -ItemType Directory -Force $Out | Out-Null
+function T { & $t @args }
+function New-Pid($exe) {
+    for ($i = 0; $i -lt 50; $i++) {
+        $p = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$game\$exe" -and $_.StartTime -gt $since -and (Test-Path (Join-Path $game "gta2-test-$($_.Id).run")) } | Sort-Object StartTime | Select-Object -Last 1
+        if ($p) { return $p.Id }
+        Start-Sleep -Milliseconds 200
+    }
+    throw "no new $exe"
+}
+
+T stop | Out-Null
+$env:GTA2_BOTS = "$Bots"
+$since = Get-Date
+T start -Exe manager -Hidden
+T tab -Id 4 -Title 'GTA2 Manager'
+Start-Sleep 1
+T select -Id 1167 -X 0 -Title 'GTA2 Manager'     # LAN
+Start-Sleep 1
+T cmd -Id 1297 -Title 'GTA2 Manager'             # Start Network Game
+$a = New-Pid 'gta2.exe'
+Start-Sleep 4
+T text -Proc $a -Title 'Network GTA2' -Id 1004 -Text 'Host'
+T cmd -Proc $a -Title 'Network GTA2' -Id 1002    # Create
+Start-Sleep 3
+if ($Map -ge 0) { T select -Proc $a -Title 'Network GTA2' -Id 1026 -X $Map; Start-Sleep 1 }
+T wshot -Proc $a -Title 'Network GTA2' -Out (Join-Path $Out 'lobby.png')
+T dump -Proc $a -Title 'Network GTA2' | Select-String 'Start|Required|Player' | ForEach-Object { "$_" }
+T cmd -Proc $a -Title 'Network GTA2' -Id 1021    # Start
+Start-Sleep $Seconds
+try { T shot -Id $a -Out (Join-Path $Out 'game.png') } catch { "no frame: $_" }
+Get-Content $log | Select-String "\[$a\]" | Select-String 'bots:|session:|FAULT' | Select-Object -Last 15 | ForEach-Object { $_.Line.Substring(13) }
+"host = $a"

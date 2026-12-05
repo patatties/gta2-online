@@ -1,7 +1,7 @@
 # LAN test with two game instances on this PC (visible test windows that never take focus/mouse/keyboard):
 # GTA2 Manager -> Network -> LAN -> Start Network Game (instance A, host), a second "gta2.exe -N" (B, joins),
 # A creates a game, B joins it, A presses Start. Screenshots go to -Out.
-param([string]$Out = (Join-Path $env:TEMP 'gta2-lan2'), [switch]$NoStart, [switch]$Steam, [switch]$Hidden)   # -Hidden: invisible desktop, no sound   # -Steam: the Steam protocol instead of LAN
+param([string]$Out = (Join-Path $env:TEMP 'gta2-lan2'), [switch]$NoStart, [switch]$Steam, [switch]$Hidden, [int]$Bots = 0, [int]$Map = -1)   # -Hidden: invisible desktop, no sound; -Bots: open slots on the host; -Map: map list index   # -Steam: the Steam protocol instead of LAN
 $ErrorActionPreference = 'Stop'
 $t = Join-Path $PSScriptRoot 'gta2.ps1'
 $game = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'dist\GTA2'
@@ -18,6 +18,7 @@ function New-Pid($exe) {   # newest process of the game folder with this exe nam
 }
 
 T stop | Out-Null
+$env:GTA2_BOTS = "$Bots"
 $since = Get-Date
 
 if ($Hidden) { T start -Exe manager -Hidden } else { T start -Exe manager -Pos '0,0' }
@@ -36,6 +37,7 @@ Start-Sleep 2
 
 T text -Proc $a -Title 'Network GTA2' -Id 1004 -Text 'Host'
 T cmd -Proc $a -Title 'Network GTA2' -Id 1002     # Create
+if ($Map -ge 0) { Start-Sleep 2; T select -Proc $a -Title 'Network GTA2' -Id 1026 -X $Map }
 Start-Sleep 3
 T text -Proc $b -Title 'Network GTA2' -Id 1004 -Text 'Joiner'
 T cmd -Proc $b -Title 'Network GTA2' -Id 1001     # Join (first game in the list)
