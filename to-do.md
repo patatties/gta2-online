@@ -84,8 +84,12 @@ FRAGS, TIME LIMIT, COPS, GAME SPEED; JOINER LOBBY), USING IDIRECTPLAY3 (UNICODE)
 - [x] Icon: taken from gta2.exe at build time (not stored in the repo)
 - [ ] Network game from the single exe (same dplayx.dll; not run yet)
 - [ ] dgVoodooCpl is not in GTA2.exe (its changes would be lost with the temporary folder)
-- [ ] Single exe: OPTIONS in the main menu starts GTA2 Manager, which says "No language files could be found"
-      (the folder build opens it normally; seen 2026-12-05 in a -Hidden test)
+- [x] Single exe: OPTIONS in the main menu started GTA2 Manager with "No language files could be found". Cause:
+      with an 8.3 %TEMP% (C:\Users\LONGNA~1\...) gta2.exe runs from C:\Users\LONGNA~1\...\GTA2-run and starts the
+      Manager with ShellExecute; the Manager gets the long module path but inherits that current folder, a mixed
+      form vfs.c did not recognise (only all-long or all-8.3), so data\*.gxt was not served. vfs.c now converts
+      such paths to the long form. Tested: OPTIONS opens the Manager, its GTA2 button starts the game, both use
+      the same settings file; the folder build is unchanged
 
 ## Drop-in / drop-out (dev branch, 2026-12-05)
 
