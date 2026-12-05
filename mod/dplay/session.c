@@ -14,7 +14,7 @@
 
 #define MAGIC 0x31443247u   /* "G2D1" */
 enum { M_QUERY = 1, M_INFO, M_JOIN, M_JOIN_OK, M_JOIN_FAIL, M_ADD, M_DEL, M_DATA, M_NAME, M_SESS, M_GADD, M_GDEL,
-       M_APP, M_CHAT, M_BYE, M_HANDOVER };
+       M_APP, M_CHAT, M_BYE, M_HANDOVER, M_SLOT };   /* M_SLOT: dynamic player slots, see "dynamic slots" */
 
 /* ---------------------------------------------------------------- state */
 
@@ -337,9 +337,24 @@ static struct {
     int peer;                                 /* drop-in: connection that takes this place over, -1 = none */
     int cursor;                               /* drop-in: next recorded message to feed it */
     DWORD handover;                           /* drop-in: from this frame the joiner plays the place, 0 = not yet */
+    DWORD last; BOOL has_last;                /* dynamic slots: last frame the bot ticked for this place */
+    BOOL explicit_;                           /* dynamic slots: next bot frame is an explicit 01 with buttons 0 */
+    BOOL joined;                              /* dynamic slots: the occupy event for the joiner went out */
 } g_bot[MAX_BOTS];
 static void bots_add(DPID group);
 static void bots_on_send(DPID from, DPID to, const BYTE *d, DWORD n);
+/* dynamic slots (see "dynamic slots" below) */
+static BOOL dyn_on(void);
+static void dyn_start(void);
+static void dyn_host_frame(void);
+static void dyn_start(void);
+static BOOL dyn_client_msg(int peer, const BYTE *data, DWORD len);
+static BOOL dyn_peer_lost(int peer, WORD m);
+static void dyn_watchdog(void);
+static BOOL dyn_own_input(DPID from, DPID to, const BYTE *d, DWORD n);
+static void dyn_reset(void);
+static void bot_frame(int k, DWORD f);
+static BYTE g_left_peer[NPEERS];              /* host: connection whose player left a running game (its place is a bot's) */
 
 static void bcast_desc_update(void)
 {
@@ -427,8 +442,14 @@ static void apply(BYTE type, RBuf *r, int from_peer)
         DPID from = r_u32(r), to = r_u32(r);
         DWORD size;
         BYTE *d = r_blob(r, &size);
-        if (!r->bad) { rec_add(from, to, d, size); deliver_app(from, to, d, size); }
+        if (!r->bad && !dyn_own_input(from, to, d, size)) { rec_add(from, to, d, size); deliver_app(from, to, d, size); }
         free(d);
+        break;
+    }
+    case M_SLOT: {                            /* dynamic slots: a place becomes empty/occupied at a tick */
+        DWORD tick = r_u32(r);
+        int idx = r_u8(r), occ = r_u8(r);
+        if (!r->bad) slots_event(tick, idx, occ);
         break;
     }
     case M_CHAT: {
@@ -662,6 +683,7 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
     EnterCriticalSection(&S.lock);
     if (S.host) {
         if (type == M_JOIN) {
+            g_left_peer[peer] = 0;                     /* a new connection on this number */
             GUID inst;
             r_guid(&r, &inst);
             WCHAR *pass = r_wstr(&r);
@@ -691,7 +713,11 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
                 net_send(peer, b.p, b.n); free(b.p);
                 gl_log("session: machine %u joined (connection %d)", m, peer);
             }
-        } else if (S.peer_machine[peer]) {
+        } else if (S.peer_machine[peer] || g_left_peer[peer]) {
+            if (dyn_client_msg(peer, data, len)) {         /* dynamic slots: a leaver's messages, PlayerQuit/GiveUp */
+                LeaveCriticalSection(&S.lock);
+                return;
+            }
             /* a drop-in joiner's player is the slot's placeholder already: its entity messages change nothing */
             if (g_dropin_peer[peer] && type == M_GADD && g_catchup[peer] == 2) {
                 g_catchup[peer] = 1; g_feed_at[peer] = GetTickCount();
@@ -753,6 +779,7 @@ void net_on_peer_lost(int peer)
                 g_bot[k].peer = -1; g_bot[k].cursor = 0; g_bot[k].handover = 0; slot_back = TRUE;
                 gl_log("dropin: joiner left while catching up, slot %d open again", k);
             }
+        if (!slot_back && dyn_peer_lost(peer, m)) slot_back = TRUE;   /* running game: its place becomes an open slot */
         g_catchup[peer] = 0; g_dropin_peer[peer] = 0;
         for (int i = S.nent - 1; i >= 0 && !slot_back; i--) {   /* its players and groups go */
             Ent *e = S.ent[i];
@@ -776,7 +803,7 @@ void net_on_peer_lost(int peer)
 void net_on_tick(void)
 {
     EnterCriticalSection(&S.lock);
-    if (S.host && S.open && g_started) dropin_pump();
+    if (S.host && S.open && g_started) { dropin_pump(); dyn_watchdog(); }
     if (S.async && GetTickCount() - S.last_query > 1000) {
         S.last_query = GetTickCount();
         WBuf b = w_begin(M_QUERY); w_guid(&b, &S.query_app);
@@ -862,6 +889,7 @@ HRESULT ses_Open(BOOL w, DPSESSIONDESC2 *sd, DWORD flags)
     EnterCriticalSection(&S.lock);
     if (S.open) { LeaveCriticalSection(&S.lock); return DPERR_ALREADYINITIALIZED; }
     S.async = FALSE;
+    dyn_reset();                              /* dynamic slots: nothing from an earlier game */
     if (flags & DPOPEN_CREATE) {
         S.desc = *sd;
         S.desc.dwSize = sizeof S.desc;
@@ -919,7 +947,7 @@ HRESULT ses_Close(void)
     }
     S.open = FALSE; S.host = FALSE; S.host_peer = -1; S.async = FALSE; g_nbots = 0; g_bot_group = 0;
     S.map[0] = 0; S.mode[0] = 0;
-    g_started = FALSE; g_frame = 0; g_dropin = FALSE; g_handover = 0; rec_clear();
+    g_started = FALSE; g_frame = 0; g_dropin = FALSE; g_handover = 0; rec_clear(); dyn_reset();
     inputgate_block(FALSE);
     memset(g_catchup, 0, sizeof g_catchup); memset(g_dropin_peer, 0, sizeof g_dropin_peer);
     while (S.nent) free_ent(S.ent[--S.nent]);
@@ -1172,6 +1200,7 @@ HRESULT ses_EnumEnts(BOOL w, BOOL groups, DPID ingroup, LPDPENUMPLAYERSCALLBACK2
  *  - when the feed has caught up, the host picks a handover frame H a little ahead: the slot's bot ticks up to
  *    H-1, the joiner's own messages from frame H go out. */
 typedef struct { DPID from, to; DWORD size; BYTE *data; } Rec;
+#define REC_SLOT 0xFFFFFFFFu                  /* dynamic slots: a slot event in the recording (data: tick, place, occupied) */
 static Rec *g_rec; static int g_nrec, g_caprec;
 
 static void rec_add(DPID from, DPID to, const void *d, DWORD n)
@@ -1197,7 +1226,14 @@ static void dropin_pump(void)
         if (GetTickCount() - g_feed_at[p] < 3000) continue;   /* let its lobby settle, as in a normal join */
         for (int sent = 0; g_bot[k].cursor < g_nrec && sent < 20000; g_bot[k].cursor++) {
             Rec *r = &g_rec[g_bot[k].cursor];
-            if (r->from == g_bot[k].id) continue;                    /* the joiner's own game makes these */
+            if (r->from == REC_SLOT) {                               /* dynamic slots: a slot event, same position */
+                WBuf b = w_begin(M_SLOT); w_u32(&b, *(DWORD *)r->data); w_u8(&b, r->data[4]); w_u8(&b, r->data[5]);
+                net_send(p, b.p, b.n); free(b.p); sent++;
+                continue;
+            }
+            /* the place's own messages: with dynamic slots they are the joiner's recorded input (someone may have
+             * played the place before); without, the joiner's own game makes these */
+            if (r->from == g_bot[k].id && !dyn_on()) continue;
             WBuf b = w_begin(M_APP); w_u32(&b, r->from); w_u32(&b, r->to); w_blob(&b, r->data, r->size);
             net_send(p, b.p, b.n); free(b.p); sent++;
         }
@@ -1229,9 +1265,10 @@ static int dropin_free_slot(void)
 /* host: connection `peer` joins the running game in open slot k */
 static void dropin_take(int k, int peer)
 {
-    WORD m = (WORD)(BOT_MACHINE + k);         /* its player becomes (m << 16) | 1 = the slot's id */
+    WORD m = (WORD)(g_bot[k].id >> 16);       /* its player becomes (m << 16) | 1 = the slot's id (an open slot's
+                                                 machine BOT_MACHINE + k, or the machine of a player who left) */
     S.peer_machine[peer] = m; g_catchup[peer] = 2;   /* 2: wait until its player is in the game group */ g_dropin_peer[peer] = 1;
-    g_bot[k].peer = peer; g_bot[k].cursor = 0; g_bot[k].handover = 0;
+    g_bot[k].peer = peer; g_bot[k].cursor = 0; g_bot[k].handover = 0; g_bot[k].joined = FALSE;
     WBuf b = w_begin(M_JOIN_OK);
     w_u32(&b, m);
     DPSESSIONDESC2 d = S.desc;
@@ -1302,6 +1339,7 @@ static void bots_fill(int want)
         if (ge->nmem < MAX_MEMBERS) ge->members[ge->nmem++] = e->id;
         g_bot[k].id = e->id; g_bot[k].index = ge->nmem - 1; g_bot[k].said_buttons = FALSE;
         g_bot[k].peer = -1; g_bot[k].cursor = 0; g_bot[k].handover = 0;
+        g_bot[k].last = 0; g_bot[k].has_last = FALSE; g_bot[k].explicit_ = FALSE; g_bot[k].joined = FALSE;
         QMsg *m = sysmsg(DPSYS_CREATEPLAYERORGROUP); snap_ent(m, e); m->cur = player_count(); queue(m);
         m = sysmsg(DPSYS_ADDPLAYERTOGROUP); m->a = group; m->b = e->id; queue(m);
         WBuf b = w_begin(M_ADD); w_ent(&b, e); send_out(&b, -1); free(b.p);
@@ -1348,13 +1386,244 @@ static void bots_on_send(DPID from, DPID to, const BYTE *d, DWORD n)
             static const BYTE none[6] = { 0x01 };
             bot_say(k, DPID_ALLPLAYERS, none, 6);
             g_bot[k].said_buttons = TRUE;
+            g_bot[k].last = 0; g_bot[k].has_last = TRUE;
         } else if (!to && ((d[0] == 0x09 && n == 2) || (d[0] == 0x01 && n == 6))) {
             /* a frame of the host: 09 <frame>, or 01 <frame> <buttons> when it pressed something (that replaces
              * the 09). GTA2 waits for every player's message for that frame: the bot ticks it. Messages to one
              * player (to != 0) are GTA2's resends to a player it misses, not new frames. */
-            BYTE tick[2] = { 0x09, d[1] };
-            bot_say(k, DPID_ALLPLAYERS, tick, 2);
+            bot_frame(k, g_frame);
         }
+    }
+}
+
+/* ---------------------------------------------------------------- dynamic slots
+ *
+ * Every network game runs with 6 places (lobbyui.c: the map's 6-player variant, open slots for the rest) and a
+ * place without a human has no ped (slots.c). The transport and the game state are kept apart: GTA2 waits for
+ * all 6 places' input every frame for the whole game (its NetPlay entries never change), while the host decides
+ * which places have a ped and announces it as slot events (M_SLOT: tick, place, occupied):
+ *  - Start: every open slot is empty from tick 0 (sent before the host's 08, so everyone has them first);
+ *  - a drop-in joiner's place is occupied when its handover frame comes (the joiner's first own input);
+ *  - a player who leaves (connection lost, PlayerQuit 05, or no input for 4 s while the host waits for it): the
+ *    place's bot takes the transport over from the last frame relayed for it (first an explicit 01 with buttons
+ *    0: a 09 would repeat the leaver's held buttons), the place is empty from the next announcement on, and it is
+ *    free for the next joiner. GTA2's own leave path (PlayerQuit 05, GiveUp 06, DELETEPLAYERFROMGROUP, its 6 s
+ *    timeout) never runs for a place: the host drops 05/06 and keeps the leaver's entity as the place's player.
+ * An event goes out right before the host's own frame message, for the host's tick + 2: every machine has it
+ * before it can run that tick. It is recorded at the same position, so a joiner replays it at the same tick.
+ * A joiner gets the recorded input of its place (whoever played it before) and its GTA2 recomputes the place
+ * with it (slots.c replaces the local input while catching up, ses_replay_input).
+ * The host itself leaving still ends the game for everyone (vanilla GTA2). */
+static struct { int idx; BOOL occ; } g_pend[16];
+static int g_npend;
+static DWORD g_slot_last[6], g_slot_time[6], g_behind_since[6];   /* host: last frame relayed per place */
+static BYTE g_slot_seen[6];
+static DWORD *g_hist, g_nhist, g_caphist;    /* drop-in joiner: recorded input of its place per frame */
+
+static BOOL dyn_on(void) { return slots_on(); }
+
+static void dyn_reset(void)
+{
+    g_npend = 0;
+    memset(g_slot_last, 0, sizeof g_slot_last); memset(g_slot_seen, 0, sizeof g_slot_seen);
+    memset(g_slot_time, 0, sizeof g_slot_time); memset(g_behind_since, 0, sizeof g_behind_since);
+    memset(g_left_peer, 0, sizeof g_left_peer);
+    free(g_hist); g_hist = NULL; g_nhist = g_caphist = 0;
+    slots_reset();
+}
+
+/* host: a frame number from its low 8 bits, near the host's own frame */
+static DWORD near_frame(BYTE b)
+{
+    DWORD f = (g_frame & ~0xFFu) | b;
+    if (f > g_frame + 128 && f >= 0x100) f -= 0x100;
+    else if (f + 128 < g_frame) f += 0x100;
+    return f;
+}
+
+/* host: one slot event to everyone (and to its own game, and into the recording) */
+static void slot_announce(DWORD tick, int idx, BOOL occ)
+{
+    BYTE d[6];
+    memcpy(d, &tick, 4); d[4] = (BYTE)idx; d[5] = (BYTE)(occ != 0);
+    rec_add(REC_SLOT, 0, d, 6);
+    slots_event(tick, idx, occ);
+    WBuf b = w_begin(M_SLOT); w_u32(&b, tick); w_u8(&b, d[4]); w_u8(&b, d[5]);
+    send_out(&b, -1); free(b.p);
+    gl_log("slots: host: player %d %s at tick %lu (frame %lu)", idx, occ ? "joins" : "becomes empty", tick, g_frame);
+}
+
+/* host: a chat line from a player to everyone (shown in GTA2's chat) */
+static void dyn_notice(DPID from, const WCHAR *text)
+{
+    WBuf b = w_begin(M_CHAT); w_u32(&b, from); w_u32(&b, DPID_ALLPLAYERS); w_wstr(&b, text);
+    RBuf r = { b.p, b.n, 5, FALSE };
+    apply(M_CHAT, &r, -1);
+    send_out(&b, -1); free(b.p);
+}
+
+/* host: bot k ticks frame f for its place (never twice, the first after a takeover explicitly without buttons) */
+static void bot_frame(int k, DWORD f)
+{
+    if (g_bot[k].has_last && (LONG)(f - g_bot[k].last) <= 0) return;
+    BYTE m[6] = { 0x09, (BYTE)f };
+    DWORD n = 2;
+    if (g_bot[k].explicit_) { m[0] = 0x01; n = 6; g_bot[k].explicit_ = FALSE; }
+    bot_say(k, DPID_ALLPLAYERS, m, n);
+    g_bot[k].last = f; g_bot[k].has_last = TRUE;
+    int idx = g_bot[k].index;
+    if (idx >= 0 && idx < 6) { g_slot_last[idx] = f; g_slot_seen[idx] = 1; g_slot_time[idx] = GetTickCount(); }
+}
+
+/* host (lock held): the game starts: every open slot is empty from tick 0 */
+static void dyn_start(void)
+{
+    if (!dyn_on()) return;
+    for (int k = 0; k < g_nbots; k++) slot_announce(0, g_bot[k].index, FALSE);
+}
+
+/* host, game thread (lock held): its own frame message is about to go out: pending slot events first */
+static void dyn_host_frame(void)
+{
+    if (!dyn_on()) return;
+    for (int k = 0; k < g_nbots; k++)
+        if (g_bot[k].peer >= 0 && g_bot[k].handover && g_frame >= g_bot[k].handover && !g_bot[k].joined && g_npend < 16) {
+            g_bot[k].joined = TRUE;                               /* the joiner's own input starts with this frame */
+            g_pend[g_npend].idx = g_bot[k].index; g_pend[g_npend].occ = TRUE; g_npend++;
+        }
+    if (!g_npend) return;
+    DWORD tick = slots_now() + 2;
+    for (int i = 0; i < g_npend; i++) slot_announce(tick, g_pend[i].idx, g_pend[i].occ);
+    g_npend = 0;
+}
+
+/* host (lock held): the player `id` left the running game; peer = its connection (or -1) */
+static void slot_left(DPID id, int peer, const char *why)
+{
+    int idx = slots_index_of(id);
+    if (idx <= 0) { gl_log("slots: player %lX left (%s) but has no place in the game", id, why); return; }
+    int k;
+    for (k = 0; k < g_nbots; k++) if (g_bot[k].id == id) break;
+    if (k == g_nbots) {
+        if (g_nbots >= MAX_BOTS) { gl_log("slots: no bot left for place %d", idx); return; }
+        memset(&g_bot[k], 0, sizeof g_bot[k]);
+        g_bot[k].id = id; g_bot[k].said_buttons = TRUE;
+        g_nbots++;
+    }
+    g_bot[k].index = idx; g_bot[k].peer = -1; g_bot[k].cursor = 0; g_bot[k].handover = 0; g_bot[k].joined = FALSE;
+    g_bot[k].has_last = g_slot_seen[idx]; g_bot[k].last = g_slot_seen[idx] ? g_slot_last[idx] : (g_frame ? g_frame - 1 : 0);
+    if (!g_slot_seen[idx] && g_frame) g_bot[k].has_last = TRUE;
+    g_bot[k].explicit_ = TRUE;
+    if (peer >= 0) { S.peer_machine[peer] = 0; g_left_peer[peer] = 1; g_catchup[peer] = 0; g_dropin_peer[peer] = 0; }
+    DWORD from = g_bot[k].last + 1;
+    for (DWORD f = g_bot[k].has_last ? from : 0; (LONG)(f - g_frame) <= 0; f++) bot_frame(k, f);   /* up to the host */
+    if (g_npend < 16) { g_pend[g_npend].idx = idx; g_pend[g_npend].occ = FALSE; g_npend++; }
+    g_behind_since[idx] = 0;
+    gl_log("slots: player %lX (place %d) left (%s): bot %d plays the place from frame %lu, place free again", id, idx, why, k, from);
+    dyn_notice(id, L"(left the game)");
+}
+
+/* host (lock held): a message from a client connection; TRUE = handled here, not applied or passed on */
+static BOOL dyn_client_msg(int peer, const BYTE *data, DWORD len)
+{
+    if (g_left_peer[peer]) return TRUE;                          /* its place is a bot's now */
+    if (!g_started || !dyn_on()) return FALSE;
+    RBuf r = { data, len, 0, FALSE };
+    r_u32(&r);
+    if (r_u8(&r) != M_APP) return FALSE;
+    DPID from = r_u32(&r), to = r_u32(&r);
+    DWORD n = r_u32(&r);
+    const BYTE *d = r_raw(&r, n);
+    if (r.bad || !n) return FALSE;
+    if (d[0] == 0x05 && n == 2) { slot_left(from, peer, "quit"); return TRUE; }      /* PlayerQuit */
+    if (d[0] == 0x06 && n == 6) {                                                       /* GiveUp(place) */
+        gl_log("slots: GiveUp from %lX for player %d dropped (dynamic slots)", from, d[2]);
+        return TRUE;
+    }
+    if (!to && ((n == 2 && d[0] == 0x09) || (n == 6 && d[0] == 0x01))) {
+        int idx = slots_index_of(from);
+        if (idx > 0 && idx < 6) { g_slot_last[idx] = near_frame(d[1]); g_slot_seen[idx] = 1; g_slot_time[idx] = GetTickCount(); }
+    }
+    return FALSE;
+}
+
+/* host (lock held): the player of machine m played a place: it becomes an open slot again */
+static BOOL dyn_peer_lost(int peer, WORD m)
+{
+    if (g_left_peer[peer]) return TRUE;
+    if (!g_started || !dyn_on()) return FALSE;
+    for (int i = 0; i < S.nent; i++) {
+        Ent *e = S.ent[i];
+        if (e->group || (e->id >> 16) != m || slots_index_of(e->id) <= 0) continue;
+        slot_left(e->id, peer, "connection lost");
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* host, transport thread (lock held): a player whose input is missing for 4 s while the host waits for it has
+ * left (before GTA2's own 6 s timeout would give up on it) */
+static void dyn_watchdog(void)
+{
+    if (!dyn_on()) return;
+    DWORD now = GetTickCount();
+    for (int p = 0; p < NPEERS; p++) {
+        WORD m = S.peer_machine[p];
+        if (!m || g_catchup[p] || g_left_peer[p]) continue;
+        for (int i = 0; i < S.nent; i++) {
+            Ent *e = S.ent[i];
+            int idx;
+            if (e->group || (e->id >> 16) != m || (idx = slots_index_of(e->id)) <= 0) continue;
+            BOOL bot = FALSE;
+            for (int k = 0; k < g_nbots; k++)
+                if (g_bot[k].id == e->id && (g_bot[k].peer < 0 || !g_bot[k].handover || g_frame < g_bot[k].handover)) bot = TRUE;
+            if (bot || !g_slot_seen[idx] || (LONG)(g_frame - g_slot_last[idx]) <= 0) { g_behind_since[idx] = 0; break; }
+            if (!g_behind_since[idx]) g_behind_since[idx] = now;
+            else if (now - g_behind_since[idx] > 4000) {
+                slot_left(e->id, p, "no input for 4 s");
+                net_close_peer(p);
+            }
+            break;
+        }
+    }
+}
+
+/* drop-in joiner (lock held): a recorded message of its own place: its input for that frame, never delivered */
+static BOOL dyn_own_input(DPID from, DPID to, const BYTE *d, DWORD n)
+{
+    if (!g_dropin || !dyn_on() || !n) return FALSE;
+    Ent *fe = find_ent(from);
+    if (!fe || !fe->local || fe->group) return FALSE;
+    if (!to && ((n == 2 && d[0] == 0x09) || (n == 6 && d[0] == 0x01))) {
+        DWORD f = g_nhist ? (g_nhist - 1) + (BYTE)(d[1] - (BYTE)(g_nhist - 1)) : d[1];
+        if (g_nhist && f < g_nhist) return TRUE;                  /* the same frame again */
+        DWORD prev = g_nhist ? g_hist[g_nhist - 1] : 0;
+        DWORD v = d[0] == 0x01 ? *(const DWORD *)(d + 2) : prev;
+        if (f + 1 > g_caphist) { g_caphist = (f + 1) * 2 + 1024; g_hist = realloc(g_hist, g_caphist * sizeof *g_hist); }
+        while (g_nhist < f) g_hist[g_nhist++] = prev;
+        g_hist[g_nhist++] = v;
+    }
+    return TRUE;
+}
+
+/* slots.c, drop-in joiner's game thread: the input of its place for `frame` while catching up (TRUE), or FALSE
+ * from the handover on (its own input). Waits for the frame's recorded input: the host's bot sends it right
+ * after the host's own frame, which can be a moment after the other inputs this frame needs. */
+BOOL ses_replay_input(DWORD frame, DWORD *input)
+{
+    DWORD start = GetTickCount();
+    for (;;) {
+        EnterCriticalSection(&S.lock);
+        if (!g_dropin || !dyn_on() || (g_handover && frame >= g_handover)) { LeaveCriticalSection(&S.lock); return FALSE; }
+        if (frame < g_nhist) { *input = g_hist[frame]; LeaveCriticalSection(&S.lock); return TRUE; }
+        DWORD have = g_nhist;
+        LeaveCriticalSection(&S.lock);
+        if (GetTickCount() - start > 15000) {
+            gl_log("slots: no recorded input for frame %lu (have %lu), buttons 0", frame, have);
+            *input = 0;
+            return TRUE;
+        }
+        Sleep(1);
     }
 }
 
@@ -1396,8 +1665,11 @@ HRESULT ses_Send(DPID from, DPID to, DWORD flags, const void *data, DWORD size)
     const BYTE *d = data;
     if (S.host && size == 1 && d[0] == 0x08 && !g_started) {      /* the host pressed Start: record from here */
         rec_clear(); g_started = TRUE; g_frame = 0;
+        dyn_start();                                              /* open slots start without a ped */
     }
     if (S.host && !to) frame_seen(d, size);
+    if (S.host && g_started && !to && ((size == 2 && d[0] == 0x09) || (size == 6 && d[0] == 0x01)))
+        dyn_host_frame();                                         /* slot events go out before this frame */
     rec_add(from, to, data, size);
     deliver_app(from, to, data, size);                           /* local players */
     Ent *t = to ? find_ent(to) : NULL;

@@ -8,9 +8,8 @@
  * mod/test/synccheck.ps1 matches the lines of two or more processes by frame and reports the first difference.
  *
  * gta2.exe 9.6f (evidence in the comments; names from the gta2_re decompilation):
- *   - the call at 0x461937 in ExecuteGame 0x461930 (call Game::ExecuteGame 0x45C3B0, ecx = game) runs once per
- *     simulated tick on every machine, in single player and network games; fps.c calls ExecuteGame too, so
- *     both main loops pass here. The probe wraps that call and looks at the state right after the tick.
+ *   - the shared per-tick hook (tick.c: the call at 0x461937 in ExecuteGame 0x461930) runs once per simulated
+ *     tick on every machine; the probe looks at the state right after the tick.
  *   - tick counter: gpRng [0x5E8108] -> +0 (rng::AdvanceCycle 0x44AA30: inc [esi]; [esi+4] = rand();
  *     called once per Game::Update 0x45C1F0 at 0x45C357). Zeroed by its constructor 0x45A960.
  *   - RNG: the game uses the static CRT rand() 0x4D71F7: holdrand at 0x595410 (imul 0x343FD, add 0x269EC3).
@@ -28,8 +27,6 @@
 
 void syncprobe_init(void);
 
-#define A_CALL_GAME_EXEC 0x461937      /* call Game::ExecuteGame in ExecuteGame 0x461930 */
-#define A_GAME_EXEC      0x45C3B0      /* bool __thiscall Game::ExecuteGame(Game*) */
 #define A_ADVANCE_CYCLE  0x44AA30
 #define A_RAND           0x4D71F7
 
@@ -53,8 +50,6 @@ void syncprobe_init(void);
 #define SPR_ROT        0x00
 #define SPR_POS        0x14
 #define LIST_MAX       4000            /* far more than either pool holds */
-
-typedef BYTE (__thiscall *GameExec_t)(void *);
 
 static DWORD g_every = 100;
 static DWORD g_last = 0xFFFFFFFF;      /* tick logged last */
@@ -126,12 +121,10 @@ static void probe(void)
     gl_log("%s", line);
 }
 
-/* replaces `call Game::ExecuteGame` at 0x461937 (ecx = game) */
-static BYTE __fastcall game_exec_hook(void *game, void *edx)
+/* right after every tick (tick.c) */
+static void after_tick(void)
 {
-    BYTE r = ((GameExec_t)A_GAME_EXEC)(game);
     if (G_NETGAME) probe();
-    return r;
 }
 
 void syncprobe_init(void)
@@ -149,18 +142,10 @@ void syncprobe_init(void)
     static const BYTE advance[] = { 0x56, 0x8B, 0xF1, 0xB9, 0x64, 0x37, 0x66, 0x00, 0xFF, 0x06, 0xE8 };   /* inc [esi]; call rand */
     static const BYTE rnd[] = { 0xA1, 0x10, 0x54, 0x59, 0x00, 0x69, 0xC0, 0xFD, 0x43, 0x03, 0x00 };       /* mov eax,[holdrand]; imul */
     static const BYTE upd_call[] = { 0x8B, 0x0D, 0x08, 0x81, 0x5E, 0x00, 0xE8 };                           /* 0x45C351: mov ecx,[gpRng]; call */
-    BYTE *at = (BYTE *)A_CALL_GAME_EXEC;
     if (memcmp((void *)A_ADVANCE_CYCLE, advance, sizeof advance) || memcmp((void *)A_RAND, rnd, sizeof rnd) ||
-        memcmp((void *)0x45C351, upd_call, sizeof upd_call) ||
-        at[0] != 0xE8 || A_CALL_GAME_EXEC + 5 + *(LONG *)(at + 1) != A_GAME_EXEC) {
+        memcmp((void *)0x45C351, upd_call, sizeof upd_call) || !tick_add(NULL, after_tick)) {
         gl_log("sync: probe not installed (unknown gta2.exe)");
         return;
     }
-    LONG rel = (LONG)((DWORD)(ULONG_PTR)game_exec_hook - (A_CALL_GAME_EXEC + 5));
-    DWORD old;
-    VirtualProtect(at, 5, PAGE_EXECUTE_READWRITE, &old);
-    memcpy(at + 1, &rel, 4);
-    VirtualProtect(at, 5, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), at, 5);
     gl_log("sync: probe on, every %lu ticks%s", g_every, g_nudge ? " (nudge set)" : "");
 }

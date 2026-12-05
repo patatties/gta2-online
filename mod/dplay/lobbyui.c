@@ -38,9 +38,75 @@ static BOOL host_page(HWND d)
     return s && IsWindowVisible(s);
 }
 
+/* ---------------------------------------------------------------- dynamic slots: maps for 6
+ *
+ * With dynamic player slots (slots.c) every network game runs with 6 places, so the map list offers only the
+ * 6-player variant of each map ("Industrial 6Player" -> "Industrial"; the 2P..6P scripts of a map differ only in
+ * the number of start positions). The item data stays GTA2's map number: its CBN_SELCHANGE handler uses
+ * CB_GETITEMDATA. Maps without a 6-player variant cannot run with 6 places and are left out; if no map has one
+ * the list stays as GTA2 made it. */
+static BOOL g_maps_done;
+
+/* "Industrial 6Player" -> 6 and "Industrial"; 0 when the text has no "<n>player" at the end */
+static int map_players(const char *text, char *name, int cap)
+{
+    char t[128];
+    lstrcpynA(t, text, sizeof t);
+    int n = (int)strlen(t);
+    while (n && t[n - 1] == ' ') t[--n] = 0;
+    if (n < 8 || _stricmp(t + n - 6, "player")) return 0;
+    char c = t[n - 7];
+    if (c < '1' || c > '9') return 0;
+    int k = n - 7;
+    while (k && t[k - 1] == ' ') k--;
+    t[k] = 0;
+    lstrcpynA(name, t, cap);
+    return c - '0';
+}
+
+static void maps_six(HWND d)
+{
+    HWND cb = GetDlgItem(d, ID_MAP);
+    int n = cb ? (int)SendMessageA(cb, CB_GETCOUNT, 0, 0) : 0;
+    if (n <= 0) return;
+    g_maps_done = TRUE;
+    if (!slots_on()) return;
+    enum { MAXM = 128 };
+    static char names[MAXM][128];
+    static LPARAM data[MAXM];
+    char cur[128] = "", text[128], name[128];
+    int sel = (int)SendMessageA(cb, CB_GETCURSEL, 0, 0), keep = 0;
+    if (sel >= 0 && SendMessageA(cb, CB_GETLBTEXTLEN, sel, 0) < 127) {
+        SendMessageA(cb, CB_GETLBTEXT, sel, (LPARAM)text);
+        if (!map_players(text, cur, sizeof cur)) lstrcpynA(cur, text, sizeof cur);
+    }
+    for (int i = 0; i < n && keep < MAXM; i++) {
+        if (SendMessageA(cb, CB_GETLBTEXTLEN, i, 0) >= 127) continue;
+        SendMessageA(cb, CB_GETLBTEXT, i, (LPARAM)text);
+        if (map_players(text, name, sizeof name) != 6) continue;
+        lstrcpynA(names[keep], name, 128);
+        data[keep++] = SendMessageA(cb, CB_GETITEMDATA, i, 0);
+    }
+    if (!keep) { gl_log("lobby: no 6-player maps, map list unchanged"); return; }
+    SendMessageA(cb, CB_RESETCONTENT, 0, 0);
+    int pick = 0;
+    for (int i = 0; i < keep; i++) {
+        int at = (int)SendMessageA(cb, CB_ADDSTRING, 0, (LPARAM)names[i]);
+        SendMessageA(cb, CB_SETITEMDATA, at, data[i]);
+    }
+    for (int i = 0; i < keep; i++) {
+        int at = (int)SendMessageA(cb, CB_FINDSTRINGEXACT, -1, (LPARAM)names[i]);
+        if (!_stricmp(names[i], cur) && at >= 0) pick = at;
+    }
+    SendMessageA(cb, CB_SETCURSEL, pick, 0);
+    SendMessageA(d, WM_COMMAND, MAKEWPARAM(ID_MAP, CBN_SELCHANGE), (LPARAM)cb);   /* GTA2 takes the 6-player map */
+    gl_log("lobby: %d maps, each as its 6-player variant (dynamic player slots)", keep);
+}
+
 static LRESULT CALLBACK lobby_proc(HWND d, UINT msg, WPARAM w, LPARAM l)
 {
     if (msg == WM_TIMER && w == TIMER_ID) {
+        if (host_page(d) && !g_maps_done) maps_six(d);
         if (host_page(d)) {
             /* map and game type for the game list of other players (Steam lobby data, session.c) */
             WCHAR map[64] = L"", mode[32] = L"";
@@ -81,6 +147,7 @@ static LRESULT CALLBACK ret_hook(int code, WPARAM w, LPARAM l)
         if (m->message == WM_INITDIALOG && m->hwnd != g_dlg && GetDlgItem(m->hwnd, ID_START) && GetDlgItem(m->hwnd, ID_REQUIRED)) {
             g_dlg = m->hwnd;
             g_pending = FALSE;
+            g_maps_done = FALSE;
             shown_map[0] = shown_mode[0] = 0;
             g_old = (WNDPROC)SetWindowLongPtrA(m->hwnd, GWLP_WNDPROC, (LONG_PTR)lobby_proc);
             SetTimer(m->hwnd, TIMER_ID, 250, NULL);

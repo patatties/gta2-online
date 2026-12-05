@@ -47,6 +47,19 @@ void zoom_init(void);
 /* fps.c: single player drawn at 60 fps with interpolated positions (the game itself stays at 30 ticks/s) */
 void fps_init(void);
 
+/* tick.c: the one shared per-tick hook (gta2.exe 9.6f): before/after every simulated game tick */
+typedef void (*TickFn)(void);
+BOOL tick_add(TickFn before, TickFn after);   /* while the DLL loads; FALSE: unknown gta2.exe */
+
+/* slots.c: dynamic player slots in network games (6 places, a place without a human has no ped) */
+void slots_init(void);
+BOOL slots_on(void);                          /* on (gta2.exe 9.6f, GTA2_DYNSLOTS not 0) */
+void slots_reset(void);                       /* new session / game: no pending events */
+void slots_event(DWORD tick, int idx, BOOL occupied);   /* apply right before the tick with this counter */
+DWORD slots_now(void);                        /* the game's tick counter (finished ticks) */
+int slots_index_of(DWORD id);                 /* GTA2's player number of a player id in the running game, -1 */
+BOOL ses_replay_input(DWORD frame, DWORD *input);   /* session.c, drop-in joiner: recorded input of its place */
+
 /* syncprobe.c: lockstep desync detector for tests (GTA2_SYNCPROBE=1 or =<ticks>; gta2.exe only, off otherwise) */
 void syncprobe_init(void);
 
