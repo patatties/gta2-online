@@ -119,7 +119,7 @@ No world state on the wire: pure input lockstep, so a late joiner can recompute 
 - [ ] Mod version small in the game's main menu (GTA2 Manager has it already)
 - [ ] Public mod auto-updates at start: the installed dplayx.dll checks the latest gta2-online release and updates itself (opt-out)
 - [ ] Lobby browser: public Steam games (Spacewar lobby list) besides friends-only, so people can find running games
-- [ ] Test helper: background (invisible desktop, silent) by default; visible only on request
+- [x] Test helper: background (invisible desktop, volume 0) by default in gta2.ps1/lan2/dropin/bots; `-Visible` only on request
 - [ ] Dynamic players: join and leave any time without AFK placeholder peds, player limit not bound to the map variant (research running)
 - [ ] 60 fps drawing in network games too (sub-agent running)
 
