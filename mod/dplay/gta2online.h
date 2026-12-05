@@ -12,6 +12,9 @@
 #define GTA2_VERSION_RAW 0.0.0
 #endif
 #define GTA2_VERSION STR(GTA2_VERSION_RAW)
+#define WSTR2(x) L## #x
+#define WSTR(x) WSTR2(x)
+#define GTA2_VERSION_W WSTR(GTA2_VERSION_RAW)
 
 /* main.c */
 extern char g_game_dir[MAX_PATH];
@@ -44,6 +47,19 @@ void zoom_init(void);
 /* fps.c: single player drawn at 60 fps with interpolated positions (the game itself stays at 30 ticks/s) */
 void fps_init(void);
 
+/* tick.c: the one shared per-tick hook (gta2.exe 9.6f): before/after every simulated game tick */
+typedef void (*TickFn)(void);
+BOOL tick_add(TickFn before, TickFn after);   /* while the DLL loads; FALSE: unknown gta2.exe */
+
+/* slots.c: dynamic player slots in network games (6 places, a place without a human has no ped) */
+void slots_init(void);
+BOOL slots_on(void);                          /* on (gta2.exe 9.6f, GTA2_DYNSLOTS not 0) */
+void slots_reset(void);                       /* new session / game: no pending events */
+void slots_event(DWORD tick, int idx, BOOL occupied);   /* apply right before the tick with this counter */
+DWORD slots_now(void);                        /* the game's tick counter (finished ticks) */
+int slots_index_of(DWORD id);                 /* GTA2's player number of a player id in the running game, -1 */
+BOOL ses_replay_input(DWORD frame, DWORD *input);   /* session.c, drop-in joiner: recorded input of its place */
+
 /* syncprobe.c: lockstep desync detector for tests (GTA2_SYNCPROBE=1 or =<ticks>; gta2.exe only, off otherwise) */
 void syncprobe_init(void);
 
@@ -59,6 +75,13 @@ void unlock_levels(const char *dir);
 
 /* managerui.c */
 void managerui_init(void);
+void managerui_update_notice(void);   /* an update was installed: the version label says so */
+
+/* update.c: the public mod updates itself from the latest GitHub release (background thread, next start) */
+void update_init(void);
+void update_status(char *out, size_t cap);
+const char *update_ready(void);       /* version installed for the next start, or NULL */
+BOOL update_on(void);                 /* the mod updates itself at a next start (not switched off) */
 
 /* improvements.c: GTA2 Manager's "Improvements" tab (what this mod adds, and what is on now) */
 void improvements_add(HWND sheet);
@@ -67,7 +90,8 @@ int fps_target(void);              /* fps.c: single-player draw rate from GTA2_F
 BOOL ses_dropin_on(void);          /* session.c: joining running games allowed (GTA2_DROPIN) */
 
 /* dplay.c */
-extern const GUID GTA2_SP_LAN, GTA2_SP_STEAM;
+extern const GUID GTA2_SP_LAN, GTA2_SP_STEAM, GTA2_SP_STEAM_FRIENDS;   /* Steam (everyone) / Steam (friends only) */
+BOOL dp_is_steam_sp(const GUID *sp);
 HRESULT dp_create(REFIID iid, void **out, BOOL lobby);
 void guid_to_str(const GUID *g, char *out);
 
@@ -95,26 +119,38 @@ void steam_close_peer(int peer);
 void steam_close_peers(void);
 void steam_query(const void *data, DWORD len);
 void steam_host(BOOL on, const WCHAR *game_name);
-void steam_joinable(BOOL joinable);
+void steam_set_public(BOOL everyone);   /* host: public lobby (everyone finds it) or friends only */
 const char *steam_name(void);
 
+/* A hosted game as others see it: what the host answers to "find games" and what its Steam lobby data says
+ * (lobby browser). Filled by the host (ses_advert), and by a joiner from a public lobby's data (ses_found_lobby). */
+typedef struct {
+    GUID inst, app;
+    DWORD flags, max, cur, user[4];
+    WCHAR name[64];                    /* game name */
+    BOOL haspass, started, joinable;   /* started: the game runs (joinable then only through an open slot) */
+    int open_slots;                    /* running game: free open slots */
+    DWORD people;                      /* players, without free open slots */
+    WCHAR map[64], mode[32];           /* host lobby's map and game type, as shown in GTA2's host dialog */
+} SesAdvert;
+
 /* session.c: called by the transport thread */
+BOOL ses_advert(SesAdvert *a);          /* host: the game hosted here, FALSE when none */
+void ses_found_lobby(const SesAdvert *a, unsigned long long host_sid);   /* joiner: a public game from the lobby list */
+void ses_set_details(const WCHAR *map, const WCHAR *mode);   /* host lobby dialog (lobbyui.c): map and game type */
 void net_on_steam(unsigned long long sid, int peer, const void *data, DWORD len);
 void ses_set_steam(BOOL steam);
 void ses_init(void);
 void ses_fill_open_slots(int n);   /* host lobby: add n open slots (bots) */
 
-/* password.c: optional game password (host prompt, joiner prompt, challenge-response proof) */
-#define PASS_CHALLENGE 16
-#define PASS_PROOF 32
-void pass_ask_host(WCHAR *out, int cap);
-BOOL pass_ask_join(const WCHAR *game, BOOL wrong, WCHAR *out, int cap);
-void pass_random(BYTE *out, DWORD n);
-BOOL pass_proof(const WCHAR *pass, const BYTE challenge[PASS_CHALLENGE], const GUID *inst, BYTE out[PASS_PROOF]);
-BOOL pass_equal(const BYTE *a, const BYTE *b, DWORD n);
-
 /* lobbyui.c: Start with fewer players than the map, free places become open slots */
 void lobbyui_init(void);
+
+/* passui.c: game password: a "Password" field next to Name in "Network GTA2" (host), asked when joining a password game */
+void passui_init(void);
+BOOL passui_ask(const WCHAR *game, BOOL wrong, WCHAR *out, int count);   /* FALSE: cancelled */
+void passui_notice(const WCHAR *title, const WCHAR *text);   /* a message with OK, in the same style (other mod version) */
+void ses_set_host_password(const WCHAR *pw);   /* session.c: password for the next game created here */
 void net_on_udp(const struct sockaddr_in *from, const BYTE *data, DWORD len);
 void net_on_tcp(int peer, const BYTE *data, DWORD len);
 void net_on_peer_lost(int peer);

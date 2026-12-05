@@ -62,8 +62,6 @@ FRAGS, TIME LIMIT, COPS, GAME SPEED; JOINER LOBBY), USING IDIRECTPLAY3 (UNICODE)
       steam_appid.txt in the folder can override it (then every player needs the same)
 - [x] Lower latency (v0.2.0, 2026-12-04): GTA2 waits each frame until every player's packets are in, so delay per message counts. Steam: sends without Nagle delay (k_nSteamNetworkingSend_NoNagle), receive thread checks every 1 ms with a 1 ms Windows timer while a Steam player is connected (was Sleep(1)/Sleep(10) at 15.6 ms resolution). LAN was already event-driven with TCP_NODELAY. LAN 2-instance test passed, Steam host/lobby OK; effect on a real Steam game still to measure
 - [ ] **Steam join between two accounts fails (2026-12-05):** the joiner finds the host (`friend in a lobby`) and sends "find games"; the host gets the session but ~11 s later logs `connection to <friend> failed` (Steam's 10 s connect timeout), so no answer reaches the joiner and the list stays empty. Cause found with the v0.2.1 logs: GTA2 Manager (which stays open) also started Steam networking, so each PC had two processes on one Steam account and the friend's connection landed in the host's Manager (timeout 4001). v0.2.3: only gta2.exe starts Steam. Second cause (v0.2.4 log: "message dropped (identity type 8)"): SteamNetworkingMessage_t is packed to 4 bytes in the 32-bit steam_api, the peer identity is at offset 12, not 16, so every received Steam message was dropped. Fixed in v0.2.5; next: user to test host + join
-- [x] Optional game password (2026-12-05, mod/dplay/password.c), LAN and Steam: a small window after Create asks the host for one (empty = open game, as before); the game list shows `[locked] <name>`; Join asks for it (again after a wrong one, up to 6 tries). Never sent: per join attempt the host sends a fresh 16-byte random challenge (single use) and the joiner answers HMAC-SHA256(password, challenge + game GUID) (Windows CNG, bcrypt.dll). Running games with an open slot (drop-in) ask for it too. Test mode: no window, GTA2_TEST_PASSWORD; `lan2.ps1 -Password x [-JoinPassword y]`
-- [ ] Game password: user test (LAN 2 instances: right, wrong, cancel; Steam with two accounts). Only built and compile-checked so far (mingw-w64 on Linux, not run)
 - [x] Discovery fallback: a host also sets rich presence `gta2=host`; a friend playing the app with that value is a target even when Steam hides the lobby (v0.2.1)
 - [x] Default player name: a legendary criminal (mod/dplay/names.c), the same for the whole session (GTA2_SESSION_NAME shared by Manager and game), until the player types a name (v0.2.1)
 - [ ] Steam join test: needs a second Steam account / a friend (Steam cannot deliver messages to yourself;
@@ -86,6 +84,12 @@ FRAGS, TIME LIMIT, COPS, GAME SPEED; JOINER LOBBY), USING IDIRECTPLAY3 (UNICODE)
 - [x] Icon: taken from gta2.exe at build time (not stored in the repo)
 - [ ] Network game from the single exe (same dplayx.dll; not run yet)
 - [ ] dgVoodooCpl is not in GTA2.exe (its changes would be lost with the temporary folder)
+- [x] Single exe: OPTIONS in the main menu started GTA2 Manager with "No language files could be found". Cause:
+      with an 8.3 %TEMP% (C:\Users\LONGNA~1\...) gta2.exe runs from C:\Users\LONGNA~1\...\GTA2-run and starts the
+      Manager with ShellExecute; the Manager gets the long module path but inherits that current folder, a mixed
+      form vfs.c did not recognise (only all-long or all-8.3), so data\*.gxt was not served. vfs.c now converts
+      such paths to the long form. Tested: OPTIONS opens the Manager, its GTA2 button starts the game, both use
+      the same settings file; the folder build is unchanged
 
 ## Drop-in / drop-out (dev branch, 2026-12-05)
 
@@ -98,8 +102,6 @@ No world state on the wire: pure input lockstep, so a late joiner can recompute 
 - [x] Open slots (session.c "open slots"): players our layer plays on the host (start ritual, tick on every host
       frame incl. input frames, never a key). Host lobby (lobbyui.c): Start with fewer players than the map, the free
       places become open slots
-- [x] Lobby label "Players Required: N" now reads "Max Players: N" (lobbyui.c), since Start works with fewer
-      players, even alone (2026-12-05). To test on Windows: host alone, label shows "Max Players", Start works
 - [x] Drop-in (session.c "drop-in", behind GTA2_DROPIN=1): host records every game message from Start; a joiner takes
       over a free slot (its machine number = the slot's, so its player gets the slot's id), gets the recording, its
       GTA2 starts and recomputes at full speed (network frame period 1 ms) with its own messages kept in and local
@@ -108,15 +110,116 @@ No world state on the wire: pure input lockstep, so a late joiner can recompute 
       ped crash at 0x433BA0). Proven with the desync detector: in sync for 15 checkpoints incl. the joiner moving
 - [x] Drop-in: the joiner's name replaces "Open slot" on the other machines (netnames.c writes it into GTA2's three name copies: NetPlay player table, Player +0x83C, GameSession end-screen names; host end screen shows it, still in sync)
 - [x] Drop-in on by default (GTA2_DROPIN=0 turns it off) after 3-player test: in sync for 18 checkpoints`r`n- [ ] Drop-in over Steam: user test with two accounts
-- [ ] A player who leaves becomes an open slot again (bot resumes at the frame they left), so someone can take the place
+- [x] A player who leaves becomes an open slot again (2026-12-06, dynamic player slots below)
 - [x] No sound in the user's game (2026-12-05): test runs of the single exe ran from the same %TEMP%\GTA2-run\gta2.exe and set its session volume to 0%; Windows keeps that per exe path. Test runs now use %TEMP%\GTA2-test-run, and a normal start sets the game's own session back to 100% when it is below 5% or muted
+- [x] 60 fps drawing in network games too (2026-12-05, mod/dplay/fps.c): the network part of RunGameFrame runs the same calls in the same order, with blended extra draws between ticks and while the blocking receive waits for the other players (hooks at 0x46278F, 0x462794, 0x40C255); ticks stay at the game's rate (25/s at Normal), no extra draws during drop-in catch-up. LAN 2 instances with keys: 25.0 ticks/s, ~60 draws/s on both, in sync; drop-in: in sync for 14 checkpoints (host waiting 90% of each tick for the joiner, still 60 draws/s)
+- [ ] 60 fps in network games over Steam: user test (with latency the ticks come late; blending follows the measured tick interval, up to 2x the frame period)
 - [ ] Network tests on one PC must use their own -LanPort (parallel runs saw each other's games)
+
+## Dynamic player slots (branch dynplayers, 2026-12-06)
+
+Every network game runs with 6 places; a place without a human has no ped. Files: mod/dplay/slots.c (game side),
+tick.c (one shared per-tick hook at 0x461937, also used by syncprobe.c), session.c "dynamic slots" (host side),
+lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variants, standing open slots).
+
+- [x] Lobby: the map list shows each map once (its 6-player variant, item data = GTA2's map number); Start with 1..6
+      players, the rest become open slots (transport only: the bots tick for GTA2's lockstep, which keeps waiting for
+      6 inputs the whole game)
+- [x] Slot events (tick, place, empty/occupied) from the host, in-band right before its own frame message for its
+      tick T, applied at T+2 in the tick hook on every machine, recorded for drop-in at the same position. Open slots
+      empty from tick 0 (sent before the host's 08)
+- [x] Empty: weapons like Wasted, the player's own weapon objects back to the pool, Player::Disconnect,
+      Ped::Deallocate on ped and corpse, TagGame fugitive/quit flag. Not in the HUD score list; end screen "(QUITTER)"
+- [x] Occupied (drop-in handover): the place's PLAYER_PED command (copied while the map script loads) runs again ->
+      new ped at the place's start point, cameras, state fields, score/frag values 0, HUD colour. Not the score reset
+      0x4B7D50: it registers HUD digit textures again and the next draw crashed
+- [x] A joiner's view follows another player while its own place has no ped (Game +0x38/+0x1C, display only)
+- [x] A joiner recomputes its place with the place's recorded input (whoever played it before; key events stripped:
+      a quitter's Esc+Enter made the re-joiner quit itself) instead of its blocked local input (call at 0x462778)
+- [x] Leave: connection lost, PlayerQuit 05, or 4 s without input while the host waits (watchdog, before GTA2's 6 s
+      timeout): the bot takes over from the last relayed frame (explicit 01 with buttons 0 first), empty event, place
+      free; GiveUp 06 / PlayerQuit 05 never reach the games, the leaver's entity stays as the place's player. A joiner
+      takes the lowest free place (a lobby player's place too: it gets that machine number)
+- [x] Tests (all background, desync detector): host alone, 6 places: peds only for player 0 ("1:none .. 5:none");
+      lan2 host + lobby joiner with keys: in sync; drop-in: ped appears at the agreed tick, in sync 18 checkpoints;
+      drop-in joiner killed -> empty at tick 1512 ~0.1 s later, host plays on, new joiner takes the place and
+      replays the first joiner's join/input/leave: in sync 26-27 checkpoints; lobby joiner killed/quit + rejoin: in
+      sync 17; frozen joiner (suspended): given up after 4 s, no GiveUp; GTA2_DYNSLOTS=0: old drop-in still in sync.
+      Test options: dropin.ps1 -Leave kill|quit|freeze -Rejoin, lan2.ps1 -Leave kill|quit -Rejoin
+- [ ] The host leaving still ends the game for everyone (vanilla); host migration would need a new host to take over
+      the relay, the recording and the bots
+- [x] All machines must run the same mod version (an older client ignores M_SLOT and desyncs): version check
+      (branch vercheck, 2026-12-06, session.c "mod version check"). M_INFO answers end with "VER1" + the host's
+      version (older versions stop reading before it); the game list marks other versions `Host's Game (version
+      0.3.0)` / `(older version)`, and Join shows "Other version" (passui_notice, GTA2's dialog style): "... runs
+      gta2-online X, you have Y. Everyone needs the same version." + "updates itself the next time you start it" /
+      "Install gta2-online X" (other newer, self-update on/off) or "The host needs to update gta2-online". M_JOIN
+      ends with "VER1" + the joiner's version (the password hash is now always sent, empty without a password, so
+      the version can follow); the host refuses another or a missing version (pre-check clients) with
+      DPERR_ACCESSDENIED before the password and any slot (drop-in too), plus its version for the joiner's message;
+      an old client returns it to GTA2 like any refusal. Log lines on both sides. Test-only env:
+      GTA2_TEST_FAKEVERSION=<x>|old, GTA2_TEST_NOLISTCHECK=1 (exercises the host's check). Tested (hidden, own LAN
+      ports): lan2 -Sync in sync, dropin -Sync in sync 14 checkpoints, password.ps1 and password.ps1 -DropIn pass;
+      fake 0.2.9 listed "(version 0.3.0)" and refused with the message; fake 0.3.1 and "old" with the list check
+      skipped refused by the host
+- [ ] Version check over Steam: user test with two accounts (friend's game of another version marked/refused)
+- [ ] A joiner always spawns at its place's start point (could use a restart zone like a respawn); the HUD arrow for a
+      player who joins later (CreatePlayerArrows not found in 9.6f) and the "(left the game)" chat line are not verified
+- [ ] End screen lists empty places as "Open slot (QUITTER)" instead of hiding them; the joiner's end screen shows
+      other joiners' names as "Open slot" (netnames only on the host)
+- [ ] Steam: user test with two accounts (join, leave, rejoin over the relay)
 
 ## Release for your own GTA2 (2026-12-05)
 
 - [x] dist\gta2-online-<version>.zip (build step 7): dplayx.dll, steam_api.dll, install.cmd/.ps1 (checks gta2.exe 9.6 by SHA-256, downloads dgVoodoo2 2.87.6 with a pinned SHA-256, writes dgVoodoo.conf, adds attr3.rep, backups as *.gta2online-backup), uninstall.cmd/.ps1, readme; tested on a bare Rockstar folder: install, level 1 runs, uninstall restores
 - [x] README rewritten for GitHub visitors (features, install on your own GTA2, playing online, problems, build)
 - [x] mod\release.ps1: builds, uploads the zip as public release v<version>, then release-full.ps1 (first: v0.3.0)
+
+## From the user's programming rules (2026-12-05, see CLAUDE.md)
+
+- [x] Mod version small in the game's main menu (GTA2 Manager has it already): "GTA2 V9.6   GTA2 ONLINE 0.3.0"
+      at the bottom of the start page, the game's own format string swapped in memory (patches.c; upper case:
+      the menu font has no lower case or "-"). Tested folder build + single exe (-Hidden)
+- [x] Public mod auto-updates at start (2026-12-05, mod/dplay/update.c): GTA2 Manager (or gta2.exe started on its own; GTA2_UPDATE_CHECKED keeps the game the Manager starts from checking again; a lock file keeps two processes apart) asks api.github.com for the latest release in a background thread, downloads gta2-online-<version>.zip, checks GitHub's SHA-256 digest, every entry's CRC (own inflate, no extra DLLs) and the marker GTA2ONLINE-VERSION=<version> in its dplayx.dll, then swaps in the changed files (loaded DLLs renamed to *.<pid>.gta2online-old, deleted at a later start; rollback on failure). Takes effect at the next start; GTA2 Manager's version label shows "next start: x", Improvements tab has an "Updates itself" row. Off: `no-update` file, GTA2_NOUPDATE=1, test mode (unless GTA2_UPDATE_URL points at a test server), the one-file GTA2.exe, and dist\GTA2 (build.ps1 writes no-update there). Tested with a local server: update + next start, bad digest, no digest, wrong-version zip, corrupted/truncated zips, offline, lock, opt-outs, single exe; plus a read-only check against the real v0.3.0 release (https, redirect, digest OK, rejected for lacking the marker)
+- [ ] Auto-update: installs of v0.3.0 and older have no updater; players must install the first release with update.c by hand once (say so in its release notes)
+- [x] Test helper: background (invisible desktop, volume 0) by default in gta2.ps1/lan2/dropin/bots; `-Visible` only on request
+- [ ] Game passwords: optional password per network game (host sets it, list shows it as protected, joiner is asked; LAN, Steam and drop-in) (sub-agent building)
+- [x] Dynamic players: join and leave any time without AFK placeholder peds, player limit not bound to the map variant (2026-12-06, see "Dynamic player slots")
+- [x] 60 fps drawing in network games too (fps.c net_run_frame, extra frames also while waiting for other players; LAN 25 ticks/s with ~60 draws/s, in sync incl. drop-in)
+- [x] Lobby browser (branch lobbybrowser, 2026-12-05): GTA2 Manager > Network lists "Steam (everyone)" (old
+      "Steam" GUID, so the default is public) and "Steam (friends only)" (new GUID). Hosting creates a public or
+      friends-only Steam lobby whose data (game, ver, host, name, hostname, inst, app, flags, players, cur, max,
+      open, state, map, mode) follows the game every second; the lobby is joinable while the game can take a
+      player (lobby, or running with a free open slot). Both Steam protocols look for games the same way:
+      Steam's public lobby list every 3 s (filters game=gta2-online, ver=<mod version>, worldwide), each lobby
+      listed straight from its data and its host asked "find games" like a friend; plus friends' games as
+      before. Steam entries in "Network GTA2" show players, map and "running" (`Host's Game  1/5 running,
+      Downtown 5Player`); LAN entries unchanged. M_INFO answers carry the same details (older versions ignore
+      them). Tested on one PC/account (hidden): public lobby with data, second instance finds and lists it
+      (lobby and running with 4 open slots), friends-only lobby not listed, LAN 2-instance test still passes
+- [ ] Lobby browser: user test with two Steam accounts (public game found by a non-friend, join, drop-in into
+      a running public game; friends-only game not visible to a non-friend)
+- [x] Game password (branch gamepass, 2026-12-05, mod/dplay/passui.c + session.c): GTA2 has no password support
+      (it opens sessions without one), so "Network GTA2" gets a "Password" field under Name at runtime (system
+      font and edit style of the dialog, game list page only). Create: the game gets that password (empty = none).
+      Password games stay listed (LAN and Steam), marked "Name (password)"; lobby data key `pass`=1 (plus the old
+      flag in `flags`). Join on such a game opens a small "Password" dialog (Join / Cancel; a password already in
+      the Password field is tried first); a wrong one is refused by the host ("Wrong password for ... Try again."),
+      Cancel = no join, GTA2 stays on its list. The JOIN carries only SHA-256(tag | session instance GUID |
+      password); the host checks it before any slot is taken, so drop-in needs it too (before, the drop-in path
+      skipped the check). The password is never in the log, settings or lobby data. Tested (hidden, own LAN
+      ports, mod/test/password.ps1): listed marked, wrong refused + asked again, right joins, field join, cancel;
+      drop-in into a running password game: wrong refused, right takes the open slot and catches up; Steam
+      (everyone) host with password: second instance lists it marked
+- [ ] Game password over Steam: user test with two accounts (wrong/right password, drop-in into a running
+      password game)
+
+## Open from 2026-12-06 (development paused by the user)
+
+- [ ] Steam drop-in hangs: the joiner catches up and then hangs, never gets into the game (user test with a second account). Suspected: the host feeds the whole recording at once and the Steam send buffer overflows. Unfinished, untested fix on local branch `steamfix` (worktree ..\GTA2-steamfix): feed pacing, launcher fallback, lobby text
+- [ ] Launcher: 'Cannot write ...\GTA2-run\d3dimm.dll (error 32)' when a previous session still holds the run folder; must fall back to its own GTA2-run-<pid> folder
+- [ ] Lobby still says 'Players Required: 6' although games start with 1-6 players
+- [ ] Public release 0.4.0 (dynamic players, lobby browser, passwords, version check, 60 fps in MP, menu version, auto-update) after the Steam drop-in fix; release notes: 0.3.0 users update by hand once
 
 ## To do – other
 

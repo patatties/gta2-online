@@ -1,11 +1,12 @@
-# Test helper: runs GTA2 / GTA2 Manager as visible test windows that never take the user's focus, mouse or
-# keyboard (or with -Hidden on an invisible desktop). Started with GTA2_TEST=1, dplayx.dll runs
-# in test mode: 10% volume, screenshots from inside the game, scripted keyboard (DirectInput).
+# Test helper: runs GTA2 / GTA2 Manager in the background by default: on an invisible desktop, volume 0, never
+# touching the user's focus, mouse or keyboard. -Visible (only when the user is involved and asks for it): a
+# window on the user's screen at -Pos that is never activated, 10% volume, plus a focus check. Started with
+# GTA2_TEST=1, dplayx.dll runs in test mode: screenshots from inside the game, scripted keyboard (DirectInput).
 #
-#   gta2.ps1 start  [-Exe game|manager|single] [-GameArgs '...'] [-GameDir dir] [-Hidden]   prints the pid;
+#   gta2.ps1 start  [-Exe game|manager|single] [-GameArgs '...'] [-GameDir dir] [-Visible [-Pos x,y]]   prints the pid;
 #                   single: dist\GTA2.exe (one-file build; GTA2 Manager unless -GameArgs), saves in dist\test-saves
-#                   visible window top left that never takes focus, mouse or keyboard (-Hidden: invisible desktop)
-#   gta2.ps1 list                                   windows of the test processes
+#                   (-Hidden is still accepted and does nothing: background is the default)
+#   gta2.ps1 list                                   the desktop and the windows of the test processes
 #   gta2.ps1 shot   -Out file.png [-Id pid]         game: frame from inside the game (DirectDraw)
 #   gta2.ps1 wshot  -Out file.png [-Title regex]    any window (dialogs, GTA2 Manager): PrintWindow
 #   gta2.ps1 keys   -Keys 'enter down down esc' [-Id pid] [-Hold ms] [-Pause ms]   game keyboard
@@ -26,8 +27,9 @@ param(
     [int]$X, [int]$Y, [switch]$Right,
     [string]$Keys, [int]$Hold = 120, [int]$Pause = 300,
     [int]$Id, [string]$Text,
-    [switch]$Hidden,         # start: run on the invisible desktop instead of the user's screen
-    [string]$Pos = '0,0',    # start: window position x,y on the user's screen
+    [switch]$Visible,        # start: a window on the user's screen instead of the invisible desktop
+    [switch]$Hidden,         # no-op (background is the default), kept for old command lines
+    [string]$Pos = '0,0',    # start -Visible: window position x,y on the user's screen
     [int]$Proc               # window commands: only windows of this process (several instances)
 )
 $ErrorActionPreference = 'Stop'
@@ -233,7 +235,7 @@ function Get-GamePid {
 }
 $pids = [int[]]@(Get-TestPids)
 if ($Proc) { $pids = [int[]]@($Proc) }
-# window commands: the test windows are on the user's desktop, or on the invisible one (-Hidden start)
+# window commands: the test windows are on the invisible desktop (default start), or on the user's one (-Visible)
 if ($Action -ne 'start' -and $pids.Count) {
     $Desk = 'Default'
     try { if ([TestDesk]::List('Default', $pids) -notmatch '\S') { $Desk = 'gta2-test' } } catch { }
@@ -242,16 +244,19 @@ switch ($Action) {
     'start' {
         $env:GTA2_TEST = '1'          # dplayx.dll test mode
         $env:GTA2_TEST_DIR = $GameDir # marker and requests (the single exe runs its programs from a temporary folder)
-        if (-not $Hidden) { $env:GTA2_TEST_POS = $Pos }   # visible: never activated, at -Pos (default top left)
-        if ($Hidden -and -not $env:GTA2_TEST_VOLUME) { $env:GTA2_TEST_VOLUME = '0' }   # invisible: silent too (the user may be playing something else)
-        $Desk = if ($Hidden) { 'gta2-test' } else { 'Default' }
+        if ($Visible) { $env:GTA2_TEST_POS = $Pos }   # visible: never activated, at -Pos (default top left), 10% volume
+        else {
+            Remove-Item env:GTA2_TEST_POS -ErrorAction SilentlyContinue
+            if (-not $env:GTA2_TEST_VOLUME) { $env:GTA2_TEST_VOLUME = '0' }   # background: silent (the user may be playing something else)
+        }
+        $Desk = if ($Visible) { 'Default' } else { 'gta2-test' }
         $file = if ($Exe -eq 'game') { 'gta2.exe' } else { 'gta2 manager.exe' }
         if ($Exe -eq 'single') {      # dist\GTA2.exe, with its own saves folder (never the user's Documents\My Games\GTA2)
             $file = '..\GTA2.exe'
             $env:GTA2_SAVES = Join-Path (Split-Path $GameDir) 'test-saves'
             $before = @(Get-TestPids)
         }
-        if ($Hidden) { $p = [TestDesk]::Start($Desk, (Join-Path $GameDir $file), $GameArgs, $GameDir) }
+        if (-not $Visible) { $p = [TestDesk]::Start($Desk, (Join-Path $GameDir $file), $GameArgs, $GameDir) }
         else {
             # Started through WMI, so the process does not inherit foreground rights from VS Code (a process
             # started by the active app may activate its first window); it also shows without activation.
@@ -270,13 +275,13 @@ switch ($Action) {
             }
             if (-not $new.Count) { throw 'GTA2.exe started no game program within 10 s' }
         }
-        "started $file pid $p"
-        if (-not $Hidden) {
+        "started $file pid $p ($(if ($Visible) { 'visible on the user''s desktop' } else { 'background: invisible desktop, volume 0' }))"
+        if ($Visible) {
             $hits = [TestDesk]::ForegroundHits($p, 8000)
             if ($hits) { Stop-Process -Id $p -Force; throw "test window took the foreground: stopped it" } else { 'focus check: never in the foreground (8 s)' }
         }
     }
-    'list' { [TestDesk]::List($Desk, $pids) }
+    'list' { "desktop: $(if ($Desk -eq 'Default') { 'Default (the user''s screen)' } else { "$Desk (invisible)" })"; [TestDesk]::List($Desk, $pids) }
     'dump' { [TestDesk]::Dump($Desk, $pids, $Title) }
     'wshot' { [TestDesk]::WShot($Desk, $pids, $Title, [IO.Path]::GetFullPath($Out)); "saved $Out" }
     'shot' {

@@ -67,15 +67,44 @@ static int vf_find_entry(const char *rel)
     return -1;
 }
 
-/* path -> relative lower-case path if it is inside the run folder */
+/* the part of a full path after the run folder, or NULL */
+static const char *vf_in_run(const char *full)
+{
+    if (!_strnicmp(full, V.run, V.run_len) && (full[V.run_len] == '\\' || !full[V.run_len])) return full + V.run_len;
+    if (V.run_short_len && !_strnicmp(full, V.run_short, V.run_short_len) && (full[V.run_short_len] == '\\' || !full[V.run_short_len])) return full + V.run_short_len;
+    return NULL;
+}
+
+/* full path with its 8.3 names (LONGNA~1) made long. The file itself may not exist (it is in the archive):
+ * the longest existing prefix is converted, the rest is kept as it is. */
+static int vf_long_form(const char *full, char *out)
+{
+    char p[MAX_PATH];
+    lstrcpynA(p, full, sizeof p);
+    for (;;) {
+        DWORD n = GetLongPathNameA(p, out, MAX_PATH);
+        if (n && n < MAX_PATH) {
+            size_t k = strlen(out);
+            snprintf(out + k, MAX_PATH - k, "%s", full + strlen(p));
+            return 1;
+        }
+        char *s = strrchr(p, '\\');
+        if (!s || s <= p + 2) return 0;
+        *s = 0;
+    }
+}
+
+/* path -> relative lower-case path if it is inside the run folder, in any mix of long and 8.3 names.
+ * gta2.exe runs from the launcher's path (8.3 when %TEMP% is, e.g. C:\Users\LONGNA~1\...\GTA2-run) and
+ * starts GTA2 Manager (OPTIONS) with ShellExecute: the Manager gets the long module path but inherits the
+ * current folder C:\Users\LONGNA~1\...\GTA2-run, neither V.run nor V.run_short (...\GTA2-R~1). */
 static int vf_rel(const char *in, char *rel)
 {
-    char full[MAX_PATH];
+    char full[MAX_PATH], lng[MAX_PATH];
     if (!in || !*in || !GetFullPathNameA(in, sizeof full, full, NULL)) return 0;
-    const char *r;
-    if (!_strnicmp(full, V.run, V.run_len) && (full[V.run_len] == '\\' || !full[V.run_len])) r = full + V.run_len;
-    else if (V.run_short_len && !_strnicmp(full, V.run_short, V.run_short_len) && (full[V.run_short_len] == '\\' || !full[V.run_short_len])) r = full + V.run_short_len;
-    else return 0;
+    const char *r = vf_in_run(full);
+    if (!r && strchr(full, '~') && vf_long_form(full, lng)) r = vf_in_run(lng);
+    if (!r) return 0;
     if (*r == '\\') r++;
     size_t k = 0;
     for (; r[k] && k < MAX_PATH - 1; k++) rel[k] = r[k] == '/' ? '\\' : (char)tolower((unsigned char)r[k]);
@@ -414,7 +443,7 @@ void vfs_init(void)
     char pakpath[MAX_PATH];
     if (!vfs_saves_dir() || !GetEnvironmentVariableA("GTA2_PAK", pakpath, sizeof pakpath)) return;
     InitializeCriticalSection(&V.cs);
-    lstrcpynA(V.run, g_game_dir, sizeof V.run);
+    if (!GetLongPathNameA(g_game_dir, V.run, sizeof V.run)) lstrcpynA(V.run, g_game_dir, sizeof V.run);   /* the form vf_long_form gives */
     V.run_len = strlen(V.run);
     if (GetShortPathNameA(V.run, V.run_short, sizeof V.run_short)) V.run_short_len = strlen(V.run_short);
     V.pak = CreateFileA(pakpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, NULL);   /* DELETE: an update may rename the exe while it runs */

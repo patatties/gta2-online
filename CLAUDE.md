@@ -6,23 +6,44 @@ The user talks to you in Dutch. Answer in Dutch. Code, comments, commits and doc
 **This repo is PUBLIC.** Never commit Rockstar's game files, the installer, a full build, or personal data
 (Steam IDs, names from logs or screenshots). The `.gitignore` is a whitelist.
 
+## The user's programming rules (2026-12-05, the base of this project)
+
+1. **You are the coordinator.** You do not develop or investigate yourself, except very short, quick things.
+   All bigger work is done by sub-agents (each in its own git worktree when they build or test, e.g.
+   `..\GTA2-<task>` on a branch from `dev`; you merge, test the whole and publish). You stay available to talk
+   with the user while the sub-agents work.
+2. **The mod's version number is shown small in the game's main menu** (and in GTA2 Manager), for
+   troubleshooting and testing.
+3. **Mods and exes kept in public repos update themselves at start** (from the latest GitHub release, with an
+   opt-out).
+4. **A game repacked into one exe is stateless:** its settings and everything stateful go to the user's
+   profile, `Documents\My Games\<game>`.
+5. **Modern LAN and Steam multiplayer,** in an interface that fits how the game always was, but easy for
+   people to play over the internet through Steam. For games that are not on Steam, hard to get there, or not
+   Steam-native: use Spacewar (app ID 480). **Add a lobby browser,** so that if a game takes off, people can
+   easily find running games.
+6. **Test runs that don't involve the user run in the background:** invisible desktop, no sound, never
+   grabbing mouse or keyboard, so the user can keep working on the development machine undisturbed.
+   (Visible test windows only when the user is involved and asks for them.)
+
 ## Start of every session
 
-Read [goal.md](goal.md) and [to-do.md](to-do.md), then continue with the first open item.
+Read [goal.md](goal.md) and [to-do.md](to-do.md), then continue with the first open item (through sub-agents).
 
 ## Working rules (agreed with the user)
 
 - **to-do.md is the single list of open work.** Add every new problem or wish; mark finished items; update it in the same commit as the work.
+- **Branches:** work happens on `dev`; `main` gets `dev` for releases (`mod\release.ps1`: public zip release + private full build).
 - **Commit and push** after each piece of work.
 - **Full build (`dist\GTA2.exe`, the whole game in one exe):** after every committed change to the game, run `mod\release-full.ps1` without asking. It builds the exe and puts it in:
   - the GitHub repo `patatties/full-games`, release `gta2`. That repo stays **private forever**;
-  - the user's personal OneDrive folder `Full-games` (`C:\Users\patatties\OneDrive\Full-games`).
+  - the user's personal OneDrive folder `Full-games` (`C:\Users\patatties\OneDrive\Full-games`), as ONE plain `GTA2.exe`.
 
   The full build never goes anywhere public.
   Why: the user plays this exe and takes it to LAN parties, but Rockstar's files must not be shared publicly.
 - **Standalone:** only files in the game folder (folder build), or the temporary run folder plus `Documents\My Games\GTA2` (single exe). No registry keys, no system changes.
 - **Normal play stays normal:** fullscreen, normal sound, all levels open. Test settings come only from the test helper (`GTA2_TEST=1`).
-- **Test yourself** with `mod\test\gta2.ps1` (`-Exe single` for GTA2.exe; its saves go to `dist\test-saves`, never the user's own).
-  - Announce before starting test windows. Never test while the user plays.
-  - Test windows are visible and windowed, at 10% volume. They never take focus, mouse or keyboard.
+- **Tests** with `mod\test\gta2.ps1` (background by default: invisible desktop, volume 0; `-Visible` only when the user asks; `-Exe single` for GTA2.exe, saves in `dist\test-saves`, run folder `%TEMP%\GTA2-test-run`, never the user's own).
+  - Never test while the user plays; never run test processes from the user's own exe paths (Windows keeps per-app volume per path).
+  - Network tests: every parallel run uses its own `-LanPort`; the desync detector (`-Sync`) proves lockstep.
   - The helper only touches processes with a test marker.

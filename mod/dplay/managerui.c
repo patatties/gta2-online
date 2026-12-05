@@ -11,6 +11,7 @@
  * The sheet shows our version in small grey text at the bottom left.
  */
 #include "gta2online.h"
+#include <stdio.h>
 #include <string.h>
 
 static HHOOK g_hook;
@@ -121,17 +122,38 @@ static void tidy(HWND page)
 
 /* small grey "gta2-online x.y.z" at the bottom left of the property sheet, level with GTA2 / Quit */
 #define ID_VERSION 0x7A21
+static HWND g_version;
+
+static void version_text(char *out, size_t cap)
+{
+    const char *next = update_ready();           /* update.c installed a newer version for the next start */
+    if (next) snprintf(out, cap, "gta2-online %s (next start: %s)", GTA2_VERSION, next);
+    else lstrcpynA(out, "gta2-online " GTA2_VERSION, (int)cap);
+}
+
 static void version_label(HWND sheet)
 {
     HWND play = GetDlgItem(sheet, IDOK), tabs = GetDlgItem(sheet, 12320);
     if (!play || !tabs || GetDlgItem(sheet, ID_VERSION)) return;
     improvements_add(sheet);                     /* once per sheet: the "Improvements" tab (improvements.c) */
     RECT b = rect_of(sheet, play), t = rect_of(sheet, tabs);
-    HWND h = CreateWindowExA(0, "STATIC", "gta2-online " GTA2_VERSION, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
+    char text[96];
+    version_text(text, sizeof text);
+    HWND h = CreateWindowExA(0, "STATIC", text, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
                              t.left + 2, b.top, b.left - t.left - 10, b.bottom - b.top, sheet, (HMENU)ID_VERSION, NULL, NULL);
     if (!h) return;
     SendMessageA(h, WM_SETFONT, SendMessageA(sheet, WM_GETFONT, 0, 0), FALSE);
     EnableWindow(h, FALSE);                      /* drawn in grey: subtle */
+    g_version = h;
+}
+
+/* called from the update thread: the label belongs to the UI thread, so only a message with a timeout */
+void managerui_update_notice(void)
+{
+    char text[96];
+    version_text(text, sizeof text);
+    if (g_version && IsWindow(g_version))
+        SendMessageTimeoutA(g_version, WM_SETTEXT, 0, (LPARAM)text, SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, NULL);
 }
 
 static LRESULT CALLBACK ret_hook(int code, WPARAM w, LPARAM l)

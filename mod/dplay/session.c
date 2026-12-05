@@ -11,10 +11,11 @@
 #include <string.h>
 #include <objbase.h>
 #include <dplay.h>
+#include <bcrypt.h>
 
 #define MAGIC 0x31443247u   /* "G2D1" */
 enum { M_QUERY = 1, M_INFO, M_JOIN, M_JOIN_OK, M_JOIN_FAIL, M_ADD, M_DEL, M_DATA, M_NAME, M_SESS, M_GADD, M_GDEL,
-       M_APP, M_CHAT, M_BYE, M_HANDOVER };
+       M_APP, M_CHAT, M_BYE, M_HANDOVER, M_SLOT };   /* M_SLOT: dynamic player slots, see "dynamic slots" */
 
 /* ---------------------------------------------------------------- state */
 
@@ -51,6 +52,11 @@ typedef struct {
     DWORD ip; WORD port;              /* host address (LAN) */
     unsigned long long sid;           /* host Steam ID (Steam), 0 on LAN */
     DWORD seen;                       /* GetTickCount of the last answer */
+    BOOL public_;                     /* Steam: found in the public lobby list (lobby browser) */
+    BOOL started;                     /* the game runs (joinable through an open slot) */
+    DWORD people; int open_slots;     /* players without free open slots; free open slots of a running game */
+    WCHAR map[64];                    /* map in the host's lobby */
+    WCHAR ver[24];                    /* host's mod version, "" = a version before the version check */
 } Found;
 
 static struct {
@@ -68,9 +74,8 @@ static struct {
     Found found[32]; int nfound;
     BOOL async; DWORD last_query; GUID query_app;
     HANDLE join_event; HRESULT join_result;
-    BYTE challenge[STEAM_PEER_BASE + 16][PASS_CHALLENGE];   /* host: open password challenge per connection */
-    BOOL has_challenge[STEAM_PEER_BASE + 16];
-    BYTE join_challenge[PASS_CHALLENGE]; BOOL join_has_challenge;   /* joiner: the host's last challenge */
+    WCHAR join_ver[24];               /* joiner: the host's version when it refused us for another version */
+    WCHAR map[64], mode[32];          /* host: map and game type in GTA2's host dialog (lobby browser) */
 } S;
 
 static BOOL g_init;
@@ -335,9 +340,24 @@ static struct {
     int peer;                                 /* drop-in: connection that takes this place over, -1 = none */
     int cursor;                               /* drop-in: next recorded message to feed it */
     DWORD handover;                           /* drop-in: from this frame the joiner plays the place, 0 = not yet */
+    DWORD last; BOOL has_last;                /* dynamic slots: last frame the bot ticked for this place */
+    BOOL explicit_;                           /* dynamic slots: next bot frame is an explicit 01 with buttons 0 */
+    BOOL joined;                              /* dynamic slots: the occupy event for the joiner went out */
 } g_bot[MAX_BOTS];
 static void bots_add(DPID group);
 static void bots_on_send(DPID from, DPID to, const BYTE *d, DWORD n);
+/* dynamic slots (see "dynamic slots" below) */
+static BOOL dyn_on(void);
+static void dyn_start(void);
+static void dyn_host_frame(void);
+static void dyn_start(void);
+static BOOL dyn_client_msg(int peer, const BYTE *data, DWORD len);
+static BOOL dyn_peer_lost(int peer, WORD m);
+static void dyn_watchdog(void);
+static BOOL dyn_own_input(DPID from, DPID to, const BYTE *d, DWORD n);
+static void dyn_reset(void);
+static void bot_frame(int k, DWORD f);
+static BYTE g_left_peer[NPEERS];              /* host: connection whose player left a running game (its place is a bot's) */
 
 static void bcast_desc_update(void)
 {
@@ -425,8 +445,14 @@ static void apply(BYTE type, RBuf *r, int from_peer)
         DPID from = r_u32(r), to = r_u32(r);
         DWORD size;
         BYTE *d = r_blob(r, &size);
-        if (!r->bad) { rec_add(from, to, d, size); deliver_app(from, to, d, size); }
+        if (!r->bad && !dyn_own_input(from, to, d, size)) { rec_add(from, to, d, size); deliver_app(from, to, d, size); }
         free(d);
+        break;
+    }
+    case M_SLOT: {                            /* dynamic slots: a place becomes empty/occupied at a tick */
+        DWORD tick = r_u32(r);
+        int idx = r_u8(r), occ = r_u8(r);
+        if (!r->bad) slots_event(tick, idx, occ);
         break;
     }
     case M_CHAT: {
@@ -454,6 +480,174 @@ static void apply(BYTE type, RBuf *r, int from_peer)
     (void)from_peer;
 }
 
+/* ---------------------------------------------------------------- game password
+ *
+ * A host may protect its game with a password (GTA2 passes none: the "Password" field passui.c adds to the
+ * "Network GTA2" dialog sets it). Password games are still listed, marked "(password)"; joining one asks for
+ * the password (passui.c). The password never goes on the wire, into Steam lobby data or the log: a join
+ * carries SHA-256("gta2-online password" | session instance GUID | password in UTF-16), and the host compares
+ * it with its own. The check comes before any slot is taken, so a drop-in into a running game needs it too. */
+
+static WCHAR g_host_pass[64];                  /* the password field when Create was pressed */
+static HRESULT pass_join(const Found *f, const WCHAR *app_pw);
+
+/* host dialog (passui.c): the password for the next game created here, "" = none */
+void ses_set_host_password(const WCHAR *pw)
+{
+    ensure_init();
+    EnterCriticalSection(&S.lock);
+    lstrcpynW(g_host_pass, pw ? pw : L"", 64);
+    LeaveCriticalSection(&S.lock);
+}
+
+static BOOL pass_hash(const GUID *inst, const WCHAR *pw, BYTE out[32])
+{
+    static const char tag[] = "gta2-online password";
+    BCRYPT_ALG_HANDLE alg;
+    BCRYPT_HASH_HANDLE h;
+    BOOL ok = FALSE;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0) != 0) return FALSE;
+    if (BCryptCreateHash(alg, &h, NULL, 0, NULL, 0, 0) == 0) {
+        ok = BCryptHashData(h, (PUCHAR)tag, sizeof tag - 1, 0) == 0 && BCryptHashData(h, (PUCHAR)inst, sizeof *inst, 0) == 0 &&
+             BCryptHashData(h, (PUCHAR)pw, (ULONG)(wcslen(pw) * 2), 0) == 0 && BCryptFinishHash(h, out, 32, 0) == 0;
+        BCryptDestroyHash(h);
+    }
+    BCryptCloseAlgorithmProvider(alg, 0);
+    return ok;
+}
+
+/* host (lock held), a JOIN's plain password field and the hash after it (got/n, NULL = none; older versions
+ * sent the plain text only, a DirectPlay application could too). TRUE when the game has no password or it matches. */
+static BOOL pass_join_ok(const BYTE *got, DWORD n, const WCHAR *plain)
+{
+    if (!S.pass[0]) return TRUE;
+    BYTE want[32];
+    BOOL ok = (plain && plain[0] && !wcscmp(plain, S.pass)) ||
+              (got && n == 32 && pass_hash(&S.desc.guidInstance, S.pass, want) && !memcmp(got, want, 32));
+    if (!ok) gl_log("session: join refused: wrong password");
+    return ok;
+}
+
+/* game list: a password game's name gets "(password)" (fits the 32 characters a Steam entry shows of it) */
+static void pass_mark(Found *f)
+{
+    if (!f->haspass) return;
+    WCHAR n[64];
+    _snwprintf(n, 64, L"%.21ls (password)", f->name);
+    n[63] = 0;
+    lstrcpynW(f->name, n, 64);
+}
+
+/* ---------------------------------------------------------------- mod version check
+ *
+ * Every machine in a game must run the same gta2-online version: an older or newer one ignores or misreads the
+ * slot events and the drop-in protocol, and the lockstep game desyncs. The Steam lobby list only shows lobbies
+ * with ver=<our version>; for LAN, friends' games over Steam and any other join:
+ * - "find games" answers (M_INFO) end with VER_TAG + the host's version (older versions stop reading before it);
+ *   the list marks a game of another version "Name (version 0.3.0)" ("(older version)": no version at all), and
+ *   Join on it shows a message instead of joining;
+ * - a JOIN ends with VER_TAG + the joiner's version; the host refuses another or a missing one (versions before
+ *   this check) with DPERR_ACCESSDENIED (an old client returns it to GTA2 like any refusal), followed by
+ *   VER_TAG + its own version so a new joiner can say which one. Checked before the password and any slot.
+ * Same-version games carry the same messages as before plus these appended fields; nothing in the game changes.
+ * Test mode only: GTA2_TEST_FAKEVERSION=<x> plays another version on the wire ("old": none, like a version
+ * before this check); GTA2_TEST_NOLISTCHECK=1 joins a game listed as another version anyway (the host's check). */
+
+#define VER_TAG 0x31524556u                    /* "VER1" */
+
+static BOOL test_env(const char *name, char *val, DWORD cap)   /* test mode only: a set, non-empty variable */
+{
+    char t[4];
+    DWORD n;
+    return GetEnvironmentVariableA("GTA2_TEST", t, sizeof t) && t[0] == '1' && (n = GetEnvironmentVariableA(name, val, cap)) && n < cap;
+}
+
+static const WCHAR *my_version(void)           /* "" = none (test: an old version) */
+{
+    static WCHAR v[24];
+    static BOOL done;
+    if (!done) {
+        char fake[24];
+        done = TRUE;
+        lstrcpynW(v, GTA2_VERSION_W, 24);
+        if (test_env("GTA2_TEST_FAKEVERSION", fake, sizeof fake)) {
+            if (!strcmp(fake, "old")) v[0] = 0; else MultiByteToWideChar(CP_ACP, 0, fake, -1, v, 24);
+            gl_log("session: test: playing gta2-online %ls on the wire (really %s)", v[0] ? v : L"before the version check", GTA2_VERSION);
+        }
+    }
+    return v;
+}
+
+/* "1.2.3" numerically: <0 when a is older than b */
+static int ver_cmp(const WCHAR *a, const WCHAR *b)
+{
+    for (int i = 0; i < 3; i++) {
+        long x = wcstol(a, (WCHAR **)&a, 10), y = wcstol(b, (WCHAR **)&b, 10);
+        if (x != y) return x < y ? -1 : 1;
+        if (*a == '.') a++;
+        if (*b == '.') b++;
+    }
+    return wcscmp(a, b);
+}
+
+/* the tagged version at the end of a message, into out ("" = none: a version before the check) */
+static void ver_read(RBuf *r, WCHAR *out, int count)
+{
+    out[0] = 0;
+    if (r->bad || r->at + 4 > r->n || r_u32(r) != VER_TAG) return;
+    WCHAR *v = r_wstr(r);
+    if (v && !r->bad) lstrcpynW(out, v, count);
+    free(v);
+}
+static void ver_write(WBuf *b) { if (my_version()[0]) { w_u32(b, VER_TAG); w_wstr(b, my_version()); } }
+
+static BOOL ver_other(const WCHAR *v) { return wcscmp(v, my_version()) != 0; }
+
+/* game list: a game of another version is marked with it (fits the 32 characters a Steam entry shows of it) */
+static void ver_mark(Found *f)
+{
+    if (!ver_other(f->ver)) return;
+    WCHAR tail[40], n[64];
+    if (f->ver[0]) _snwprintf(tail, 40, L" (version %.16ls)", f->ver); else lstrcpynW(tail, L" (older version)", 40);
+    tail[39] = 0;
+    int room = 32 - (int)wcslen(tail);
+    _snwprintf(n, 64, L"%.*ls%ls", room < 8 ? 8 : room, f->name, tail);
+    n[63] = 0;
+    lstrcpynW(f->name, n, 64);
+}
+
+/* joiner: tells the player why a game of another version can't be joined ("" = one before the version check) */
+static void ver_refuse_msg(const WCHAR *game, const WCHAR *host_ver)
+{
+    WCHAR text[400];
+    const WCHAR *me = my_version()[0] ? my_version() : L"an older one";   /* "": test, playing a version before the check */
+    int newer = host_ver[0] ? ver_cmp(host_ver, me) > 0 : 0;
+    if (host_ver[0]) _snwprintf(text, 400, L"\"%.40ls\" runs gta2-online %ls, you have %ls. Everyone needs the same version.", game, host_ver, me);
+    else _snwprintf(text, 400, L"\"%.40ls\" runs an older gta2-online, you have %ls. Everyone needs the same version.", game, me);
+    text[399] = 0;
+    size_t len = wcslen(text);
+    if (newer && update_on())
+        _snwprintf(text + len, 400 - len, L"\n\ngta2-online updates itself to the newest version the next time you start it.");
+    else if (newer)
+        _snwprintf(text + len, 400 - len, L"\n\nInstall gta2-online %ls to join this game.", host_ver);
+    else
+        _snwprintf(text + len, 400 - len, L"\n\nThe host needs to update gta2-online.");
+    text[399] = 0;
+    gl_log("session: join: '%ls' runs gta2-online %ls, we run %ls: not joining", game, host_ver[0] ? host_ver : L"(older, no version)", me);
+    passui_notice(L"Other version", text);
+}
+
+/* joiner: JOIN for game `inst` with password `pw` (only its hash goes out) and our version */
+static void pass_join_msg(WBuf *b, const GUID *inst, const WCHAR *pw)
+{
+    BYTE hash[32];
+    w_guid(b, inst);
+    w_wstr(b, L"");                            /* plain field: always empty */
+    if (pw && pw[0] && pass_hash(inst, pw, hash)) w_blob(b, hash, 32);
+    else w_blob(b, NULL, 0);                   /* no hash: an empty one, so the version can follow */
+    ver_write(b);
+}
+
 /* ---------------------------------------------------------------- transport callbacks (net thread) */
 
 static BOOL g_steam;          /* transport of this process: Steam (TRUE) or LAN, set by InitializeConnection */
@@ -463,6 +657,110 @@ void ses_set_steam(BOOL steam) { g_steam = steam; }
 static void disc_send(const void *data, DWORD len)
 {
     if (g_steam) steam_query(data, len); else net_broadcast(data, len);
+}
+
+/* host (lock held): the session as others see it, in "find games" answers and in the Steam lobby data */
+static void advert_desc(DPSESSIONDESC2 *d)
+{
+    S.desc.dwCurrentPlayers = player_count();
+    *d = S.desc;
+    if (dropin_free_slot() >= 0) {            /* running game with an open slot: shown as joinable */
+        d->dwFlags &= ~(DWORD)(DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED);
+        if (d->dwMaxPlayers && d->dwCurrentPlayers >= d->dwMaxPlayers) d->dwCurrentPlayers = d->dwMaxPlayers - 1;
+    }
+}
+
+static BOOL desc_joinable(const DPSESSIONDESC2 *d)
+{
+    return !(d->dwFlags & (DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED)) && !(d->dwMaxPlayers && d->dwCurrentPlayers >= d->dwMaxPlayers);
+}
+
+/* host (lock held): the hosted game for "find games" answers and the lobby data (lobby browser) */
+static void fill_advert(SesAdvert *a, DPSESSIONDESC2 *d)
+{
+    memset(a, 0, sizeof *a);
+    advert_desc(d);
+    a->inst = d->guidInstance; a->app = d->guidApplication;
+    a->flags = d->dwFlags; a->max = d->dwMaxPlayers; a->cur = d->dwCurrentPlayers;
+    a->user[0] = d->dwUser1; a->user[1] = d->dwUser2; a->user[2] = d->dwUser3; a->user[3] = d->dwUser4;
+    lstrcpynW(a->name, S.name, 64);
+    a->haspass = S.pass[0] != 0;
+    a->started = g_started;
+    a->joinable = desc_joinable(d);
+    int free_slots = 0;                       /* open slots nobody has taken over */
+    for (int k = 0; k < g_nbots; k++) if (g_bot[k].peer < 0 && !g_bot[k].handover) free_slots++;
+    a->people = player_count() - (DWORD)free_slots;
+    a->open_slots = g_started && ses_dropin_on() ? free_slots : 0;
+    lstrcpynW(a->map, S.map, 64); lstrcpynW(a->mode, S.mode, 32);
+}
+
+/* host, Steam thread: the hosted game for the lobby data (lobby browser), FALSE when nothing is hosted */
+BOOL ses_advert(SesAdvert *a)
+{
+    ensure_init();
+    memset(a, 0, sizeof *a);
+    EnterCriticalSection(&S.lock);
+    BOOL on = S.open && S.host;
+    DPSESSIONDESC2 d;
+    if (on) fill_advert(a, &d);
+    LeaveCriticalSection(&S.lock);
+    return on;
+}
+
+/* game list text of a Steam game: name, players, running, map (LAN games keep their plain name) */
+static void list_text(const Found *f, WCHAR *out, int count)
+{
+    DWORD max = f->started ? f->people + f->open_slots : f->desc.dwMaxPlayers;
+    WCHAR extra[96];
+    _snwprintf(extra, 96, L"  %lu/%lu%ls%ls%ls", (unsigned long)f->people, (unsigned long)max, f->started ? L" running" : L"",
+               f->map[0] ? L", " : L"", f->map);
+    extra[95] = 0;
+    _snwprintf(out, count, L"%.32ls%ls", f->name, extra);
+    out[count - 1] = 0;
+}
+
+/* host lobby dialog: the chosen map and game type (shown in other players' game lists) */
+void ses_set_details(const WCHAR *map, const WCHAR *mode)
+{
+    ensure_init();
+    EnterCriticalSection(&S.lock);
+    lstrcpynW(S.map, map ? map : L"", 64); lstrcpynW(S.mode, mode ? mode : L"", 32);
+    LeaveCriticalSection(&S.lock);
+}
+
+/* joiner, Steam thread: a public game from the Steam lobby list. Listed straight from its lobby data; the
+ * host's answer to our "find games" (it is a target now) refreshes it, and a join goes to host_sid as for a
+ * friend's game. */
+void ses_found_lobby(const SesAdvert *a, unsigned long long host_sid)
+{
+    ensure_init();
+    EnterCriticalSection(&S.lock);
+    static const GUID null_guid;
+    BOOL ours = S.open && S.host && IsEqualGUID(&a->inst, &S.desc.guidInstance);
+    BOOL app_ok = IsEqualGUID(&S.query_app, &null_guid) || IsEqualGUID(&a->app, &S.query_app);
+    if (!ours && app_ok && host_sid) {
+        int i;
+        for (i = 0; i < S.nfound; i++) if (IsEqualGUID(&S.found[i].desc.guidInstance, &a->inst)) break;
+        if (i == S.nfound && S.nfound < 32) { S.nfound++; memset(&S.found[i], 0, sizeof S.found[i]); }
+        if (i < 32) {
+            Found *f = &S.found[i];
+            DPSESSIONDESC2 *d = &f->desc;
+            memset(d, 0, sizeof *d);
+            d->dwSize = sizeof *d;
+            d->guidInstance = a->inst; d->guidApplication = a->app;
+            d->dwFlags = a->flags; d->dwMaxPlayers = a->max; d->dwCurrentPlayers = a->cur;
+            d->dwUser1 = a->user[0]; d->dwUser2 = a->user[1]; d->dwUser3 = a->user[2]; d->dwUser4 = a->user[3];
+            lstrcpynW(f->name, a->name, 64);
+            f->haspass = a->haspass;
+            f->ip = 0; f->port = 0; f->sid = host_sid;
+            f->public_ = TRUE; f->started = a->started;
+            f->people = a->people; f->open_slots = a->open_slots;
+            lstrcpynW(f->map, a->map, 64);
+            lstrcpynW(f->ver, GTA2_VERSION_W, 24);   /* the lobby list has only lobbies with ver=<our version> */
+            f->seen = GetTickCount();
+        }
+    }
+    LeaveCriticalSection(&S.lock);
 }
 
 /* game discovery, LAN (from = UDP sender) or Steam (sid) */
@@ -482,13 +780,13 @@ static void discovery(const struct sockaddr_in *from, unsigned long long sid, BY
         }
         WBuf b = w_begin(M_INFO);
         w_u32(&b, from ? net_tcp_port() : 0);
-        S.desc.dwCurrentPlayers = player_count();
-        DPSESSIONDESC2 d = S.desc;
-        if (dropin_free_slot() >= 0) {        /* running game with an open slot: shown as joinable */
-            d.dwFlags &= ~(DWORD)(DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED);
-            if (d.dwMaxPlayers && d.dwCurrentPlayers >= d.dwMaxPlayers) d.dwCurrentPlayers = d.dwMaxPlayers - 1;
-        }
+        DPSESSIONDESC2 d;
+        SesAdvert a;
+        fill_advert(&a, &d);
         w_desc(&b, &d, S.name, S.pass[0] != 0);
+        /* game list details (older versions stop reading before them) */
+        w_u32(&b, a.people); w_u32(&b, (DWORD)a.open_slots); w_u8(&b, (BYTE)a.started); w_wstr(&b, a.map);
+        ver_write(&b);                                 /* mod version check (older versions stop before it) */
         if (from) net_send_udp(from, b.p, b.n); else steam_send_to(sid, b.p, b.n);
         if (log_q) { logged_q = GetTickCount(); gl_log("steam: find-games question answered (%lu bytes)", (unsigned long)b.n); }
         free(b.p);
@@ -496,6 +794,14 @@ static void discovery(const struct sockaddr_in *from, unsigned long long sid, BY
         DWORD port = r_u32(r);
         Found f = { 0 };
         r_desc(r, &f.desc, f.name, &f.haspass);
+        f.people = f.desc.dwCurrentPlayers;
+        if (!r->bad && r->at < r->n) {            /* game list details */
+            f.people = r_u32(r); f.open_slots = (int)r_u32(r); f.started = r_u8(r);
+            WCHAR *map = r_wstr(r);
+            lstrcpynW(f.map, map ? map : L"", 64);
+            free(map);
+            ver_read(r, f.ver, 24);
+        }
         if (log_i) {
             logged_i = GetTickCount();
             gl_log("steam: game info received%s: flags %lX, players %lu/%lu%s", r->bad ? " (DAMAGED)" : "", (unsigned long)f.desc.dwFlags,
@@ -506,8 +812,15 @@ static void discovery(const struct sockaddr_in *from, unsigned long long sid, BY
             f.seen = GetTickCount();
             int i;
             for (i = 0; i < S.nfound; i++) if (IsEqualGUID(&S.found[i].desc.guidInstance, &f.desc.guidInstance)) break;
+            BOOL news = i == S.nfound || wcscmp(S.found[i].ver, f.ver);   /* first answer, or another version now */
             if (i == S.nfound && S.nfound < 32) S.nfound++;
-            if (i < 32) S.found[i] = f;
+            else if (i < S.nfound) f.public_ = S.found[i].public_;   /* still in the public list */
+            if (i < 32) {
+                S.found[i] = f;
+                if (news && ver_other(f.ver))
+                    gl_log("session: game '%ls' runs gta2-online %ls, we run %ls: listed as another version", f.name,
+                           f.ver[0] ? f.ver : L"(older, no version)", my_version());
+            }
         }
     }
 }
@@ -550,37 +863,33 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
     EnterCriticalSection(&S.lock);
     if (S.host) {
         if (type == M_JOIN) {
+            g_left_peer[peer] = 0;                     /* a new connection on this number */
             GUID inst;
             r_guid(&r, &inst);
-            free(r_wstr(&r));                  /* old clients sent the password itself here: never used */
-            BYTE mode = r.at < r.n ? r_u8(&r) : 0, proof[PASS_PROOF];   /* 1 = hello, 2 = proof follows */
-            const BYTE *pr = mode == 2 ? r_raw(&r, PASS_PROOF) : NULL;
-            if (pr) memcpy(proof, pr, PASS_PROOF);
-            BOOL pass_ok = !S.pass[0];
-            if (!pass_ok && pr && S.has_challenge[peer]) {
-                BYTE want[PASS_PROOF];
-                pass_ok = pass_proof(S.pass, S.challenge[peer], &S.desc.guidInstance, want) && pass_equal(want, proof, PASS_PROOF);
-                SecureZeroMemory(want, sizeof want);
-            }
-            S.has_challenge[peer] = FALSE;     /* a challenge counts for one answer only */
+            WCHAR *pass = r_wstr(&r);
+            DWORD hn = 0;
+            BYTE *hash = !r.bad && r.at < r.n ? r_blob(&r, &hn) : NULL;   /* password hash (empty: none) */
+            WCHAR jver[24];
+            ver_read(&r, jver, 24);                    /* the joiner's mod version, "" = before the version check */
             HRESULT fail = DP_OK;
             if (!S.open || !IsEqualGUID(&inst, &S.desc.guidInstance)) fail = DPERR_NOSESSIONS;
-            else if (!pass_ok) fail = DPERR_INVALIDPASSWORD;
+            else if (ver_other(jver)) {                /* checked before the password and any slot: drop-in too */
+                fail = DPERR_ACCESSDENIED;
+                gl_log("session: join refused: the joiner runs gta2-online %ls, this game %ls", jver[0] ? jver : L"(older, no version)", my_version());
+            }
+            else if (!pass_join_ok(hash, hn, pass)) fail = DPERR_INVALIDPASSWORD;   /* checked before any slot: drop-in too */
             else if (S.desc.dwFlags & (DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED)) fail = DPERR_NONEWPLAYERS;
             else if (S.desc.dwMaxPlayers && player_count() >= S.desc.dwMaxPlayers) fail = DPERR_NONEWPLAYERS;
             int slot = -1;
             if (fail == DPERR_NONEWPLAYERS && (slot = dropin_free_slot()) >= 0) fail = DP_OK;   /* running game, open slot */
+            free(pass); free(hash);
             if (fail == DP_OK && slot >= 0) {
                 dropin_take(slot, peer);
             } else if (fail) {
                 WBuf b = w_begin(M_JOIN_FAIL); w_u32(&b, (DWORD)fail);
-                if (fail == DPERR_INVALIDPASSWORD) {   /* a fresh challenge for the next answer */
-                    pass_random(S.challenge[peer], PASS_CHALLENGE);
-                    S.has_challenge[peer] = TRUE;
-                    w_raw(&b, S.challenge[peer], PASS_CHALLENGE);
-                }
+                if (fail == DPERR_ACCESSDENIED) ver_write(&b);   /* our version, for the joiner's message */
                 net_send(peer, b.p, b.n); free(b.p);
-                if (fail != DPERR_INVALIDPASSWORD || pr) gl_log("session: join refused (%lX)", (DWORD)fail);
+                gl_log("session: join refused (%lX)", (DWORD)fail);
             } else {
                 WORD m = S.next_machine++;
                 S.peer_machine[peer] = m;
@@ -593,7 +902,11 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
                 net_send(peer, b.p, b.n); free(b.p);
                 gl_log("session: machine %u joined (connection %d)", m, peer);
             }
-        } else if (S.peer_machine[peer]) {
+        } else if (S.peer_machine[peer] || g_left_peer[peer]) {
+            if (dyn_client_msg(peer, data, len)) {         /* dynamic slots: a leaver's messages, PlayerQuit/GiveUp */
+                LeaveCriticalSection(&S.lock);
+                return;
+            }
             /* a drop-in joiner's player is the slot's placeholder already: its entity messages change nothing */
             if (g_dropin_peer[peer] && type == M_GADD && g_catchup[peer] == 2) {
                 g_catchup[peer] = 1; g_feed_at[peer] = GetTickCount();
@@ -636,9 +949,7 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
             SetEvent(S.join_event);
         } else if (type == M_JOIN_FAIL) {
             S.join_result = (HRESULT)r_u32(&r);
-            const BYTE *c = r_raw(&r, PASS_CHALLENGE);
-            S.join_has_challenge = c != NULL;
-            if (c) memcpy(S.join_challenge, c, PASS_CHALLENGE);
+            ver_read(&r, S.join_ver, 24);             /* refused for another version: the host's */
             SetEvent(S.join_event);
         } else apply(type, &r, peer);
     }
@@ -648,7 +959,6 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
 void net_on_peer_lost(int peer)
 {
     EnterCriticalSection(&S.lock);
-    if (peer >= 0 && peer < STEAM_PEER_BASE + 16) S.has_challenge[peer] = FALSE;   /* also one that never joined */
     if (S.host && S.peer_machine[peer]) {
         WORD m = S.peer_machine[peer];
         S.peer_machine[peer] = 0;
@@ -659,6 +969,7 @@ void net_on_peer_lost(int peer)
                 g_bot[k].peer = -1; g_bot[k].cursor = 0; g_bot[k].handover = 0; slot_back = TRUE;
                 gl_log("dropin: joiner left while catching up, slot %d open again", k);
             }
+        if (!slot_back && dyn_peer_lost(peer, m)) slot_back = TRUE;   /* running game: its place becomes an open slot */
         g_catchup[peer] = 0; g_dropin_peer[peer] = 0;
         for (int i = S.nent - 1; i >= 0 && !slot_back; i--) {   /* its players and groups go */
             Ent *e = S.ent[i];
@@ -682,7 +993,7 @@ void net_on_peer_lost(int peer)
 void net_on_tick(void)
 {
     EnterCriticalSection(&S.lock);
-    if (S.host && S.open && g_started) dropin_pump();
+    if (S.host && S.open && g_started) { dropin_pump(); dyn_watchdog(); }
     if (S.async && GetTickCount() - S.last_query > 1000) {
         S.last_query = GetTickCount();
         WBuf b = w_begin(M_QUERY); w_guid(&b, &S.query_app);
@@ -733,20 +1044,26 @@ HRESULT ses_EnumSessions(BOOL w, DPSESSIONDESC2 *sd, DWORD timeout, LPDPENUMSESS
         DWORD now = GetTickCount();
         for (int i = 0; i < S.nfound; i++) {
             Found *f = &S.found[i];
-            if (now - f->seen > 4000) continue;                         /* gone */
+            if (now - f->seen > (f->public_ ? 9000u : 4000u)) continue;   /* gone (the lobby list comes every 3 s) */
             if ((flags & DPENUMSESSIONS_AVAILABLE) || !(flags & DPENUMSESSIONS_ALL)) {
                 if (f->desc.dwFlags & (DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED)) continue;
                 if (f->desc.dwMaxPlayers && f->desc.dwCurrentPlayers >= f->desc.dwMaxPlayers) continue;
             }
-            list[n] = *f;                                               /* password games too, marked */
-            if (f->haspass) { _snwprintf(list[n].name, 64, L"[locked] %ls", f->name); list[n].name[63] = 0; }
-            n++;
+            /* password games are listed too (GTA2 never asks for them): marked, the password is asked on Join;
+             * games of another mod version are listed marked with it, Join says why it can't */
+            list[n] = *f;
+            if (ver_other(f->ver)) ver_mark(&list[n++]); else pass_mark(&list[n++]);
         }
         LeaveCriticalSection(&S.lock);
         for (int i = 0; i < n; i++) {
-            BYTE strs[256], *p = strs;
+            BYTE strs[512], *p = strs;
             DPSESSIONDESC2 out;
-            fill_desc_out(&list[i].desc, list[i].name, w, &out, &p);
+            /* Steam games: players and map in the list, so a public game list says what each game is (LAN as
+             * it always was). The session is found again by its instance GUID when joining, not by this text. */
+            WCHAR shown[128];
+            const Found *f = &list[i];
+            if (f->sid) list_text(f, shown, 128); else lstrcpynW(shown, f->name, 128);
+            fill_desc_out(&f->desc, shown, w, &out, &p);
             DWORD t = 0;
             if (!cb(&out, &t, 0, ctx)) return DP_OK;
         }
@@ -761,29 +1078,24 @@ HRESULT ses_Open(BOOL w, DPSESSIONDESC2 *sd, DWORD flags)
     ensure_init();
     if (!sd) return DPERR_INVALIDPARAMS;
     if (!start_net()) return DPERR_UNAVAILABLE;
-    WCHAR pass[64];
-    WCHAR *apw = app_str(w ? (void *)sd->lpszPassword : (void *)sd->lpszPasswordA, w);
-    lstrcpynW(pass, apw ? apw : L"", 64);
-    if (apw) { SecureZeroMemory(apw, wcslen(apw) * 2); free(apw); }
-    if ((flags & DPOPEN_CREATE) && !pass[0] && !S.open) pass_ask_host(pass, 64);   /* GTA2 has no password field */
     EnterCriticalSection(&S.lock);
-    if (S.open) { LeaveCriticalSection(&S.lock); SecureZeroMemory(pass, sizeof pass); return DPERR_ALREADYINITIALIZED; }
+    if (S.open) { LeaveCriticalSection(&S.lock); return DPERR_ALREADYINITIALIZED; }
     S.async = FALSE;
+    dyn_reset();                              /* dynamic slots: nothing from an earlier game */
     if (flags & DPOPEN_CREATE) {
         S.desc = *sd;
         S.desc.dwSize = sizeof S.desc;
         CoCreateGuid(&S.desc.guidInstance);
         WCHAR *n = app_str(w ? (void *)sd->lpszSessionName : (void *)sd->lpszSessionNameA, w);
-        lstrcpynW(S.name, n ? n : L"", 64); lstrcpynW(S.pass, pass, 64);
-        SecureZeroMemory(pass, sizeof pass);
-        memset(S.has_challenge, 0, sizeof S.has_challenge);
-        free(n);
+        WCHAR *pw = app_str(w ? (void *)sd->lpszPassword : (void *)sd->lpszPasswordA, w);
+        lstrcpynW(S.name, n ? n : L"", 64); lstrcpynW(S.pass, pw && pw[0] ? pw : g_host_pass, 64);   /* GTA2 passes none: the dialog field */
+        free(n); free(pw);
         S.desc.lpszSessionName = NULL; S.desc.lpszPassword = NULL;
         S.host = TRUE; S.open = TRUE; S.machine = 1; S.next_machine = 2; S.counter = 0;
         if (g_steam) steam_host(TRUE, S.name);
         memset(S.peer_machine, 0, sizeof S.peer_machine);
-        gl_log("session: hosting '%ls'%s, max %lu players, flags %lX, user %lX %lX %lX %lX", S.name,
-               S.pass[0] ? " with password" : "", S.desc.dwMaxPlayers, S.desc.dwFlags, S.desc.dwUser1, S.desc.dwUser2, S.desc.dwUser3, S.desc.dwUser4);
+        gl_log("session: hosting '%ls'%s, max %lu players, flags %lX, user %lX %lX %lX %lX", S.name, S.pass[0] ? " with a password" : "", S.desc.dwMaxPlayers,
+               S.desc.dwFlags, S.desc.dwUser1, S.desc.dwUser2, S.desc.dwUser3, S.desc.dwUser4);
         LeaveCriticalSection(&S.lock);
         return DP_OK;
     }
@@ -794,48 +1106,64 @@ HRESULT ses_Open(BOOL w, DPSESSIONDESC2 *sd, DWORD flags)
     if (i == S.nfound) { LeaveCriticalSection(&S.lock); gl_log("session: join: unknown session"); return DPERR_NOSESSIONS; }
     f = S.found[i];
     LeaveCriticalSection(&S.lock);
+    char nc[4];
+    if (ver_other(f.ver) && !test_env("GTA2_TEST_NOLISTCHECK", nc, sizeof nc)) {   /* another mod version: never joined (lockstep would desync) */
+        ver_refuse_msg(f.name, f.ver);
+        return DPERR_USERCANCEL;              /* GTA2 stays on its game list */
+    }
+    WCHAR *pw = app_str(w ? (void *)sd->lpszPassword : (void *)sd->lpszPasswordA, w);
+    HRESULT r = pass_join(&f, pw);
+    free(pw);
+    return r;
+}
 
-    /* password game: asked before connecting, so the host does not wait on the typing */
-    if (f.haspass && !pass[0] && !pass_ask_join(f.name, FALSE, pass, 64)) { gl_log("session: join cancelled (password)"); return DPERR_USERCANCEL; }
-    int peer = f.sid ? steam_connect(f.sid) : net_connect(f.ip, f.port);
-    if (peer < 0) { SecureZeroMemory(pass, sizeof pass); return DPERR_NOCONNECTION; }
+/* joiner: one JOIN to the host of f, with password pw (NULL/"" = none) */
+static HRESULT join_once(const Found *f, const WCHAR *pw, WCHAR host_ver[24])
+{
+    int peer = f->sid ? steam_connect(f->sid) : net_connect(f->ip, f->port);
+    if (peer < 0) return DPERR_NOCONNECTION;
     EnterCriticalSection(&S.lock);
     S.host = FALSE; S.host_peer = peer; S.open = TRUE;
+    ResetEvent(S.join_event);
+    S.join_result = DPERR_TIMEOUT;
+    S.join_ver[0] = 0;
+    WBuf b = w_begin(M_JOIN); pass_join_msg(&b, &f->desc.guidInstance, pw);
+    net_send(peer, b.p, b.n); free(b.p);
     LeaveCriticalSection(&S.lock);
-    /* round 1: hello (an open game answers it with JOIN_OK; a password game with a challenge), then the
-     * proof for each challenge: HMAC of the password, never the password itself (password.c) */
-    BYTE proof[PASS_PROOF], challenge[PASS_CHALLENGE];
-    BOOL have_proof = FALSE;
-    HRESULT r;
-    for (int attempt = 0;; attempt++) {
-        EnterCriticalSection(&S.lock);
-        ResetEvent(S.join_event);
-        S.join_result = DPERR_TIMEOUT;
-        S.join_has_challenge = FALSE;
-        WBuf b = w_begin(M_JOIN); w_guid(&b, &f.desc.guidInstance); w_wstr(&b, NULL);
-        if (have_proof) { w_u8(&b, 2); w_raw(&b, proof, PASS_PROOF); } else w_u8(&b, 1);
-        net_send(peer, b.p, b.n); free(b.p);
-        LeaveCriticalSection(&S.lock);
-        WaitForSingleObject(S.join_event, 8000);
-        EnterCriticalSection(&S.lock);
-        r = S.join_result;
-        BOOL has = S.join_has_challenge;
-        if (has) memcpy(challenge, S.join_challenge, PASS_CHALLENGE);
-        LeaveCriticalSection(&S.lock);
-        if (r != DPERR_INVALIDPASSWORD || !has) break;
-        if (have_proof) {                                  /* our answer was wrong */
-            gl_log("session: wrong password");
-            if (attempt >= 5 || !pass_ask_join(f.name, TRUE, pass, 64)) break;
-        } else if (!pass[0] && !pass_ask_join(f.name, FALSE, pass, 64)) { r = DPERR_USERCANCEL; break; }
-        if (!pass_proof(pass, challenge, &f.desc.guidInstance, proof)) { r = DPERR_GENERIC; break; }
-        have_proof = TRUE;
-    }
-    SecureZeroMemory(pass, sizeof pass); SecureZeroMemory(proof, sizeof proof);
+    WaitForSingleObject(S.join_event, 8000);
     EnterCriticalSection(&S.lock);
+    HRESULT r = S.join_result;
+    lstrcpynW(host_ver, r == DPERR_ACCESSDENIED ? S.join_ver : L"", 24);
     if (r != DP_OK) { S.open = FALSE; net_close_peer(peer); S.host_peer = -1; }
     else gl_log("session: joined '%ls' as machine %u, %d players/groups", S.name, S.machine, S.nent);
     LeaveCriticalSection(&S.lock);
     return r;
+}
+
+/* joiner: join f; a password game asks for its password (passui.c) until it is right or the player cancels */
+static HRESULT pass_join(const Found *f, const WCHAR *app_pw)
+{
+    WCHAR pw[64];
+    lstrcpynW(pw, app_pw ? app_pw : L"", 64);
+    BOOL need = f->haspass, wrong = FALSE;     /* need: the host wants a password (the list may not have known) */
+    for (;;) {
+        if (need && (!pw[0] || wrong) && !passui_ask(f->name, wrong, pw, 64)) {
+            gl_log("session: join: password asked, cancelled");
+            SecureZeroMemory(pw, sizeof pw);
+            return DPERR_USERCANCEL;
+        }
+        WCHAR host_ver[24];
+        HRESULT r = join_once(f, pw, host_ver);
+        if (r == DPERR_ACCESSDENIED && host_ver[0]) {   /* the host runs another version (the list did not know) */
+            SecureZeroMemory(pw, sizeof pw);
+            ver_refuse_msg(f->name, host_ver);
+            return DPERR_USERCANCEL;
+        }
+        if (r != DPERR_INVALIDPASSWORD) { SecureZeroMemory(pw, sizeof pw); return r; }
+        gl_log("session: join: wrong password");
+        wrong = need && pw[0];
+        need = TRUE;
+    }
 }
 
 HRESULT ses_Close(void)
@@ -849,7 +1177,8 @@ HRESULT ses_Close(void)
         if (g_steam) steam_host(FALSE, NULL);
     }
     S.open = FALSE; S.host = FALSE; S.host_peer = -1; S.async = FALSE; g_nbots = 0; g_bot_group = 0;
-    g_started = FALSE; g_frame = 0; g_dropin = FALSE; g_handover = 0; rec_clear();
+    S.map[0] = 0; S.mode[0] = 0; SecureZeroMemory(S.pass, sizeof S.pass);
+    g_started = FALSE; g_frame = 0; g_dropin = FALSE; g_handover = 0; rec_clear(); dyn_reset();
     inputgate_block(FALSE);
     memset(g_catchup, 0, sizeof g_catchup); memset(g_dropin_peer, 0, sizeof g_dropin_peer);
     while (S.nent) free_ent(S.ent[--S.nent]);
@@ -1028,7 +1357,6 @@ HRESULT ses_SetSessionDesc(BOOL w, const DPSESSIONDESC2 *sd)
     gl_log("session: desc set, flags %lX max %lu user %lX %lX %lX %lX", S.desc.dwFlags, S.desc.dwMaxPlayers,
            S.desc.dwUser1, S.desc.dwUser2, S.desc.dwUser3, S.desc.dwUser4);
     WBuf b = w_begin(M_SESS); w_desc(&b, &S.desc, S.name, S.pass[0] != 0); send_out(&b, -1); free(b.p);
-    if (g_steam) steam_joinable(!(S.desc.dwFlags & (DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED)));
     LeaveCriticalSection(&S.lock);
     return DP_OK;
 }
@@ -1103,6 +1431,7 @@ HRESULT ses_EnumEnts(BOOL w, BOOL groups, DPID ingroup, LPDPENUMPLAYERSCALLBACK2
  *  - when the feed has caught up, the host picks a handover frame H a little ahead: the slot's bot ticks up to
  *    H-1, the joiner's own messages from frame H go out. */
 typedef struct { DPID from, to; DWORD size; BYTE *data; } Rec;
+#define REC_SLOT 0xFFFFFFFFu                  /* dynamic slots: a slot event in the recording (data: tick, place, occupied) */
 static Rec *g_rec; static int g_nrec, g_caprec;
 
 static void rec_add(DPID from, DPID to, const void *d, DWORD n)
@@ -1128,7 +1457,14 @@ static void dropin_pump(void)
         if (GetTickCount() - g_feed_at[p] < 3000) continue;   /* let its lobby settle, as in a normal join */
         for (int sent = 0; g_bot[k].cursor < g_nrec && sent < 20000; g_bot[k].cursor++) {
             Rec *r = &g_rec[g_bot[k].cursor];
-            if (r->from == g_bot[k].id) continue;                    /* the joiner's own game makes these */
+            if (r->from == REC_SLOT) {                               /* dynamic slots: a slot event, same position */
+                WBuf b = w_begin(M_SLOT); w_u32(&b, *(DWORD *)r->data); w_u8(&b, r->data[4]); w_u8(&b, r->data[5]);
+                net_send(p, b.p, b.n); free(b.p); sent++;
+                continue;
+            }
+            /* the place's own messages: with dynamic slots they are the joiner's recorded input (someone may have
+             * played the place before); without, the joiner's own game makes these */
+            if (r->from == g_bot[k].id && !dyn_on()) continue;
             WBuf b = w_begin(M_APP); w_u32(&b, r->from); w_u32(&b, r->to); w_blob(&b, r->data, r->size);
             net_send(p, b.p, b.n); free(b.p); sent++;
         }
@@ -1153,16 +1489,19 @@ BOOL ses_dropin_on(void)
 static int dropin_free_slot(void)
 {
     if (!ses_dropin_on() || !S.host || !g_started) return -1;
-    for (int k = 0; k < g_nbots; k++) if (g_bot[k].peer < 0 && !g_bot[k].handover) return k;
-    return -1;
+    int best = -1;                            /* the lowest free place first (a place someone left included) */
+    for (int k = 0; k < g_nbots; k++)
+        if (g_bot[k].peer < 0 && !g_bot[k].handover && (best < 0 || g_bot[k].index < g_bot[best].index)) best = k;
+    return best;
 }
 
 /* host: connection `peer` joins the running game in open slot k */
 static void dropin_take(int k, int peer)
 {
-    WORD m = (WORD)(BOT_MACHINE + k);         /* its player becomes (m << 16) | 1 = the slot's id */
+    WORD m = (WORD)(g_bot[k].id >> 16);       /* its player becomes (m << 16) | 1 = the slot's id (an open slot's
+                                                 machine BOT_MACHINE + k, or the machine of a player who left) */
     S.peer_machine[peer] = m; g_catchup[peer] = 2;   /* 2: wait until its player is in the game group */ g_dropin_peer[peer] = 1;
-    g_bot[k].peer = peer; g_bot[k].cursor = 0; g_bot[k].handover = 0;
+    g_bot[k].peer = peer; g_bot[k].cursor = 0; g_bot[k].handover = 0; g_bot[k].joined = FALSE;
     WBuf b = w_begin(M_JOIN_OK);
     w_u32(&b, m);
     DPSESSIONDESC2 d = S.desc;
@@ -1233,6 +1572,7 @@ static void bots_fill(int want)
         if (ge->nmem < MAX_MEMBERS) ge->members[ge->nmem++] = e->id;
         g_bot[k].id = e->id; g_bot[k].index = ge->nmem - 1; g_bot[k].said_buttons = FALSE;
         g_bot[k].peer = -1; g_bot[k].cursor = 0; g_bot[k].handover = 0;
+        g_bot[k].last = 0; g_bot[k].has_last = FALSE; g_bot[k].explicit_ = FALSE; g_bot[k].joined = FALSE;
         QMsg *m = sysmsg(DPSYS_CREATEPLAYERORGROUP); snap_ent(m, e); m->cur = player_count(); queue(m);
         m = sysmsg(DPSYS_ADDPLAYERTOGROUP); m->a = group; m->b = e->id; queue(m);
         WBuf b = w_begin(M_ADD); w_ent(&b, e); send_out(&b, -1); free(b.p);
@@ -1279,13 +1619,246 @@ static void bots_on_send(DPID from, DPID to, const BYTE *d, DWORD n)
             static const BYTE none[6] = { 0x01 };
             bot_say(k, DPID_ALLPLAYERS, none, 6);
             g_bot[k].said_buttons = TRUE;
+            g_bot[k].last = 0; g_bot[k].has_last = TRUE;
         } else if (!to && ((d[0] == 0x09 && n == 2) || (d[0] == 0x01 && n == 6))) {
             /* a frame of the host: 09 <frame>, or 01 <frame> <buttons> when it pressed something (that replaces
              * the 09). GTA2 waits for every player's message for that frame: the bot ticks it. Messages to one
              * player (to != 0) are GTA2's resends to a player it misses, not new frames. */
-            BYTE tick[2] = { 0x09, d[1] };
-            bot_say(k, DPID_ALLPLAYERS, tick, 2);
+            bot_frame(k, g_frame);
         }
+    }
+}
+
+/* ---------------------------------------------------------------- dynamic slots
+ *
+ * Every network game runs with 6 places (lobbyui.c: the map's 6-player variant, open slots for the rest) and a
+ * place without a human has no ped (slots.c). The transport and the game state are kept apart: GTA2 waits for
+ * all 6 places' input every frame for the whole game (its NetPlay entries never change), while the host decides
+ * which places have a ped and announces it as slot events (M_SLOT: tick, place, occupied):
+ *  - Start: every open slot is empty from tick 0 (sent before the host's 08, so everyone has them first);
+ *  - a drop-in joiner's place is occupied when its handover frame comes (the joiner's first own input);
+ *  - a player who leaves (connection lost, PlayerQuit 05, or no input for 4 s while the host waits for it): the
+ *    place's bot takes the transport over from the last frame relayed for it (first an explicit 01 with buttons
+ *    0: a 09 would repeat the leaver's held buttons), the place is empty from the next announcement on, and it is
+ *    free for the next joiner. GTA2's own leave path (PlayerQuit 05, GiveUp 06, DELETEPLAYERFROMGROUP, its 6 s
+ *    timeout) never runs for a place: the host drops 05/06 and keeps the leaver's entity as the place's player.
+ * An event goes out right before the host's own frame message, for the host's tick + 2: every machine has it
+ * before it can run that tick. It is recorded at the same position, so a joiner replays it at the same tick.
+ * A joiner gets the recorded input of its place (whoever played it before) and its GTA2 recomputes the place
+ * with it (slots.c replaces the local input while catching up, ses_replay_input).
+ * The host itself leaving still ends the game for everyone (vanilla GTA2). */
+static struct { int idx; BOOL occ; } g_pend[16];
+static int g_npend;
+static DWORD g_slot_last[6], g_slot_time[6], g_behind_since[6];   /* host: last frame relayed per place */
+static BYTE g_slot_seen[6];
+static DWORD *g_hist, g_nhist, g_caphist;    /* drop-in joiner: recorded input of its place per frame */
+
+static BOOL dyn_on(void) { return slots_on(); }
+
+static void dyn_reset(void)
+{
+    g_npend = 0;
+    memset(g_slot_last, 0, sizeof g_slot_last); memset(g_slot_seen, 0, sizeof g_slot_seen);
+    memset(g_slot_time, 0, sizeof g_slot_time); memset(g_behind_since, 0, sizeof g_behind_since);
+    memset(g_left_peer, 0, sizeof g_left_peer);
+    free(g_hist); g_hist = NULL; g_nhist = g_caphist = 0;
+    slots_reset();
+}
+
+/* host: a frame number from its low 8 bits, near the host's own frame */
+static DWORD near_frame(BYTE b)
+{
+    DWORD f = (g_frame & ~0xFFu) | b;
+    if (f > g_frame + 128 && f >= 0x100) f -= 0x100;
+    else if (f + 128 < g_frame) f += 0x100;
+    return f;
+}
+
+/* host: one slot event to everyone (and to its own game, and into the recording) */
+static void slot_announce(DWORD tick, int idx, BOOL occ)
+{
+    BYTE d[6];
+    memcpy(d, &tick, 4); d[4] = (BYTE)idx; d[5] = (BYTE)(occ != 0);
+    rec_add(REC_SLOT, 0, d, 6);
+    slots_event(tick, idx, occ);
+    WBuf b = w_begin(M_SLOT); w_u32(&b, tick); w_u8(&b, d[4]); w_u8(&b, d[5]);
+    send_out(&b, -1); free(b.p);
+    gl_log("slots: host: player %d %s at tick %lu (frame %lu)", idx, occ ? "joins" : "becomes empty", tick, g_frame);
+}
+
+/* host: a chat line from a player to everyone (shown in GTA2's chat) */
+static void dyn_notice(DPID from, const WCHAR *text)
+{
+    WBuf b = w_begin(M_CHAT); w_u32(&b, from); w_u32(&b, DPID_ALLPLAYERS); w_wstr(&b, text);
+    RBuf r = { b.p, b.n, 5, FALSE };
+    apply(M_CHAT, &r, -1);
+    send_out(&b, -1); free(b.p);
+}
+
+/* host: bot k ticks frame f for its place (never twice, the first after a takeover explicitly without buttons) */
+static void bot_frame(int k, DWORD f)
+{
+    if (g_bot[k].has_last && (LONG)(f - g_bot[k].last) <= 0) return;
+    BYTE m[6] = { 0x09, (BYTE)f };
+    DWORD n = 2;
+    if (g_bot[k].explicit_) { m[0] = 0x01; n = 6; g_bot[k].explicit_ = FALSE; }
+    bot_say(k, DPID_ALLPLAYERS, m, n);
+    g_bot[k].last = f; g_bot[k].has_last = TRUE;
+    int idx = g_bot[k].index;
+    if (idx >= 0 && idx < 6) { g_slot_last[idx] = f; g_slot_seen[idx] = 1; g_slot_time[idx] = GetTickCount(); }
+}
+
+/* host (lock held): the game starts: every open slot is empty from tick 0 */
+static void dyn_start(void)
+{
+    if (!dyn_on()) return;
+    for (int k = 0; k < g_nbots; k++) slot_announce(0, g_bot[k].index, FALSE);
+}
+
+/* host, game thread (lock held): its own frame message is about to go out: pending slot events first */
+static void dyn_host_frame(void)
+{
+    if (!dyn_on()) return;
+    for (int k = 0; k < g_nbots; k++)
+        if (g_bot[k].peer >= 0 && g_bot[k].handover && g_frame >= g_bot[k].handover && !g_bot[k].joined && g_npend < 16) {
+            g_bot[k].joined = TRUE;                               /* the joiner's own input starts with this frame */
+            g_pend[g_npend].idx = g_bot[k].index; g_pend[g_npend].occ = TRUE; g_npend++;
+        }
+    if (!g_npend) return;
+    DWORD tick = slots_now() + 2;
+    for (int i = 0; i < g_npend; i++) slot_announce(tick, g_pend[i].idx, g_pend[i].occ);
+    g_npend = 0;
+}
+
+/* host (lock held): the player `id` left the running game; peer = its connection (or -1) */
+static void slot_left(DPID id, int peer, const char *why)
+{
+    int idx = slots_index_of(id);
+    if (idx <= 0) { gl_log("slots: player %lX left (%s) but has no place in the game", id, why); return; }
+    int k;
+    for (k = 0; k < g_nbots; k++) if (g_bot[k].id == id) break;
+    if (k == g_nbots) {
+        if (g_nbots >= MAX_BOTS) { gl_log("slots: no bot left for place %d", idx); return; }
+        memset(&g_bot[k], 0, sizeof g_bot[k]);
+        g_bot[k].id = id; g_bot[k].said_buttons = TRUE;
+        g_nbots++;
+    }
+    g_bot[k].index = idx; g_bot[k].peer = -1; g_bot[k].cursor = 0; g_bot[k].handover = 0; g_bot[k].joined = FALSE;
+    g_bot[k].has_last = g_slot_seen[idx]; g_bot[k].last = g_slot_seen[idx] ? g_slot_last[idx] : (g_frame ? g_frame - 1 : 0);
+    if (!g_slot_seen[idx] && g_frame) g_bot[k].has_last = TRUE;
+    g_bot[k].explicit_ = TRUE;
+    if (peer >= 0) { S.peer_machine[peer] = 0; g_left_peer[peer] = 1; g_catchup[peer] = 0; g_dropin_peer[peer] = 0; }
+    DWORD from = g_bot[k].last + 1;
+    for (DWORD f = g_bot[k].has_last ? from : 0; (LONG)(f - g_frame) <= 0; f++) bot_frame(k, f);   /* up to the host */
+    if (g_npend < 16) { g_pend[g_npend].idx = idx; g_pend[g_npend].occ = FALSE; g_npend++; }
+    g_behind_since[idx] = 0;
+    gl_log("slots: player %lX (place %d) left (%s): bot %d plays the place from frame %lu, place free again", id, idx, why, k, from);
+    dyn_notice(id, L"(left the game)");
+}
+
+/* host (lock held): a message from a client connection; TRUE = handled here, not applied or passed on */
+static BOOL dyn_client_msg(int peer, const BYTE *data, DWORD len)
+{
+    if (g_left_peer[peer]) return TRUE;                          /* its place is a bot's now */
+    if (!g_started || !dyn_on()) return FALSE;
+    RBuf r = { data, len, 0, FALSE };
+    r_u32(&r);
+    if (r_u8(&r) != M_APP) return FALSE;
+    DPID from = r_u32(&r), to = r_u32(&r);
+    DWORD n = r_u32(&r);
+    const BYTE *d = r_raw(&r, n);
+    if (r.bad || !n) return FALSE;
+    if (d[0] == 0x05 && n == 2) { slot_left(from, peer, "quit"); return TRUE; }      /* PlayerQuit */
+    if (d[0] == 0x06 && n == 6) {                                                       /* GiveUp(place) */
+        gl_log("slots: GiveUp from %lX for player %d dropped (dynamic slots)", from, d[2]);
+        return TRUE;
+    }
+    if (!to && ((n == 2 && d[0] == 0x09) || (n == 6 && d[0] == 0x01))) {
+        int idx = slots_index_of(from);
+        if (idx > 0 && idx < 6) { g_slot_last[idx] = near_frame(d[1]); g_slot_seen[idx] = 1; g_slot_time[idx] = GetTickCount(); }
+    }
+    return FALSE;
+}
+
+/* host (lock held): the player of machine m played a place: it becomes an open slot again */
+static BOOL dyn_peer_lost(int peer, WORD m)
+{
+    if (g_left_peer[peer]) return TRUE;
+    if (!g_started || !dyn_on()) return FALSE;
+    for (int i = 0; i < S.nent; i++) {
+        Ent *e = S.ent[i];
+        if (e->group || (e->id >> 16) != m || slots_index_of(e->id) <= 0) continue;
+        slot_left(e->id, peer, "connection lost");
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* host, transport thread (lock held): a player whose input is missing for 4 s while the host waits for it has
+ * left (before GTA2's own 6 s timeout would give up on it) */
+static void dyn_watchdog(void)
+{
+    if (!dyn_on()) return;
+    DWORD now = GetTickCount();
+    for (int p = 0; p < NPEERS; p++) {
+        WORD m = S.peer_machine[p];
+        if (!m || g_catchup[p] || g_left_peer[p]) continue;
+        for (int i = 0; i < S.nent; i++) {
+            Ent *e = S.ent[i];
+            int idx;
+            if (e->group || (e->id >> 16) != m || (idx = slots_index_of(e->id)) <= 0) continue;
+            BOOL bot = FALSE;
+            for (int k = 0; k < g_nbots; k++)
+                if (g_bot[k].id == e->id && (g_bot[k].peer < 0 || !g_bot[k].handover || g_frame < g_bot[k].handover)) bot = TRUE;
+            if (bot || !g_slot_seen[idx] || (LONG)(g_frame - g_slot_last[idx]) <= 0) { g_behind_since[idx] = 0; break; }
+            if (!g_behind_since[idx]) g_behind_since[idx] = now;
+            else if (now - g_behind_since[idx] > 4000) {
+                slot_left(e->id, p, "no input for 4 s");
+                net_close_peer(p);
+            }
+            break;
+        }
+    }
+}
+
+/* drop-in joiner (lock held): a recorded message of its own place: its input for that frame, never delivered */
+static BOOL dyn_own_input(DPID from, DPID to, const BYTE *d, DWORD n)
+{
+    if (!g_dropin || !dyn_on() || !n) return FALSE;
+    Ent *fe = find_ent(from);
+    if (!fe || !fe->local || fe->group) return FALSE;
+    if (!to && ((n == 2 && d[0] == 0x09) || (n == 6 && d[0] == 0x01))) {
+        DWORD f = g_nhist ? (g_nhist - 1) + (BYTE)(d[1] - (BYTE)(g_nhist - 1)) : d[1];
+        if (g_nhist && f < g_nhist) return TRUE;                  /* the same frame again */
+        DWORD prev = g_nhist ? g_hist[g_nhist - 1] : 0;
+        DWORD v = d[0] == 0x01 ? *(const DWORD *)(d + 2) : prev;
+        if (f + 1 > g_caphist) { g_caphist = (f + 1) * 2 + 1024; g_hist = realloc(g_hist, g_caphist * sizeof *g_hist); }
+        while (g_nhist < f) g_hist[g_nhist++] = prev;
+        g_hist[g_nhist++] = v;
+    }
+    return TRUE;
+}
+
+/* slots.c, drop-in joiner's game thread: the input of its place for `frame` while catching up (TRUE), or FALSE
+ * from the handover on (its own input). Waits for the frame's recorded input: the host's bot sends it right
+ * after the host's own frame, which can be a moment after the other inputs this frame needs. */
+BOOL ses_replay_input(DWORD frame, DWORD *input)
+{
+    DWORD start = GetTickCount();
+    for (;;) {
+        EnterCriticalSection(&S.lock);
+        if (!g_dropin || !dyn_on() || (g_handover && frame >= g_handover)) { LeaveCriticalSection(&S.lock); return FALSE; }
+        /* without the key event (scan code bits 12..20, key down 0x200000): those only drive the HUD (quit
+         * question, chat, radio), and Esc + Enter of a player who quit would make this machine quit too */
+        if (frame < g_nhist) { *input = g_hist[frame] & ~0x3FF000u; LeaveCriticalSection(&S.lock); return TRUE; }
+        DWORD have = g_nhist;
+        LeaveCriticalSection(&S.lock);
+        if (GetTickCount() - start > 15000) {
+            gl_log("slots: no recorded input for frame %lu (have %lu), buttons 0", frame, have);
+            *input = 0;
+            return TRUE;
+        }
+        Sleep(1);
     }
 }
 
@@ -1327,8 +1900,11 @@ HRESULT ses_Send(DPID from, DPID to, DWORD flags, const void *data, DWORD size)
     const BYTE *d = data;
     if (S.host && size == 1 && d[0] == 0x08 && !g_started) {      /* the host pressed Start: record from here */
         rec_clear(); g_started = TRUE; g_frame = 0;
+        dyn_start();                                              /* open slots start without a ped */
     }
     if (S.host && !to) frame_seen(d, size);
+    if (S.host && g_started && !to && ((size == 2 && d[0] == 0x09) || (size == 6 && d[0] == 0x01)))
+        dyn_host_frame();                                         /* slot events go out before this frame */
     rec_add(from, to, data, size);
     deliver_app(from, to, data, size);                           /* local players */
     Ent *t = to ? find_ent(to) : NULL;

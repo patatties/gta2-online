@@ -1,13 +1,13 @@
-# LAN test with two game instances on this PC (visible test windows that never take focus/mouse/keyboard):
+# LAN test with two game instances on this PC (background: invisible test desktop, no sound; -Visible: windows on
+# the user's screen that never take focus/mouse/keyboard, 10% volume):
 # GTA2 Manager -> Network -> LAN -> Start Network Game (instance A, host), a second "gta2.exe -N" (B, joins),
 # A creates a game, B joins it, A presses Start. Screenshots go to -Out.
-param([string]$Out = (Join-Path $env:TEMP 'gta2-lan2'), [switch]$NoStart, [switch]$Steam, [switch]$Hidden, [int]$Bots = 0, [int]$Map = -1,   # -Hidden: invisible desktop, no sound; -Bots: open slots on the host; -Map: map list index   # -Steam: the Steam protocol instead of LAN
+param([string]$Out = (Join-Path $env:TEMP 'gta2-lan2'), [switch]$NoStart, [switch]$Steam, [switch]$Visible, [switch]$Hidden, [int]$Bots = 0, [int]$Map = -1,   # -Hidden: no-op (background is the default); -Bots: open slots on the host; -Map: map list index   # -Steam: the Steam protocol instead of LAN
       [switch]$Sync, [int]$SyncEvery = 100, [int]$LanPort = 0, [int]$Nudge = 0, [string]$Keys = '', [int]$Play = 15,
-      [string]$Password = '', [string]$JoinPassword = $null)
+      [ValidateSet('', 'kill', 'quit')][string]$Leave = '', [switch]$Rejoin)   # -Leave: B leaves after -Play s (killed or Esc+Enter); -Rejoin: C takes its place
 # -Sync: lockstep desync probe on both (GTA2_SYNCPROBE, mod/dplay/syncprobe.c), checked at the end (synccheck.ps1);
 # -Nudge <tick>: the joiner's rand state is changed once at that game tick (proves the check finds a desync);
 # -Keys: key script for both players after the start (e.g. 'up*2000 left*400 up*1500'); -Play: seconds of game
-# -Password: the host's game password; -JoinPassword: what the joiner answers (default: the same; '' = it has none)
 $ErrorActionPreference = 'Stop'
 $t = Join-Path $PSScriptRoot 'gta2.ps1'
 $game = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'dist\GTA2'
@@ -28,24 +28,20 @@ $env:GTA2_BOTS = "$Bots"
 $env:GTA2_SYNCPROBE = $(if ($Sync) { "$SyncEvery" } else { '' })
 $env:GTA2_SYNCPROBE_NUDGE = ''
 $env:GTA2_TEST_LANPORT = $(if ($LanPort) { "$LanPort" } else { '' })   # own discovery ports: parallel test runs never see each other's games
-$env:GTA2_TEST_PASSWORD = $Password            # host (mod/dplay/password.c: no password window in test mode)
-if ($null -eq $JoinPassword) { $JoinPassword = $Password }
 $since = Get-Date
 
-if ($Hidden) { T start -Exe manager -Hidden } else { T start -Exe manager -Pos '0,0' }
+if ($Visible) { T start -Exe manager -Visible -Pos '0,0' } else { T start -Exe manager }
 T tab -Id 4 -Title 'GTA2 Manager'
 Start-Sleep 1
-T select -Id 1167 -X $(if ($Steam) { 1 } else { 0 }) -Title 'GTA2 Manager'   # Protocols Available: LAN, Steam
+T select -Id 1167 -X $(if ($Steam) { 1 } else { 0 }) -Title 'GTA2 Manager'   # Protocols Available: LAN, Steam (everyone), Steam (friends only)
 Start-Sleep 1
 T cmd -Id 1297 -Title 'GTA2 Manager'          # Start Network Game
 $a = New-Pid 'gta2.exe'
 Start-Sleep 4
 $since = Get-Date
 if ($Nudge) { $env:GTA2_SYNCPROBE_NUDGE = "$Nudge" }   # the joiner only
-$env:GTA2_TEST_PASSWORD = $JoinPassword
-if ($Hidden) { T start -GameArgs '-N' -Hidden } else { T start -GameArgs '-N' -Pos '0,520' }
+if ($Visible) { T start -GameArgs '-N' -Visible -Pos '0,520' } else { T start -GameArgs '-N' }
 $env:GTA2_SYNCPROBE_NUDGE = ''
-$env:GTA2_TEST_PASSWORD = ''
 $b = New-Pid 'gta2.exe'
 Start-Sleep 2
 "host A = $a, joiner B = $b"
@@ -72,4 +68,31 @@ foreach ($p in $a, $b) {
     try { T shot -Id $p -Out (Join-Path $Out "game-$p.png") } catch { "no frame from $p : $_" }
 }
 Get-Content $log | Select-String "\[($a|$b)\]" | Select-String -NotMatch 'test: (mode|Open|Find)|sync: frame' | Select-Object -Last 25 | ForEach-Object { $_.Line.Substring(13) }
-if ($Sync) { & (Join-Path $PSScriptRoot 'synccheck.ps1') -Pids $a, $b }
+$pids = @($a, $b)
+if ($Leave) {
+    # B (joined from the lobby) leaves the running game: its place becomes an open slot (dynamic player slots)
+    if ($Leave -eq 'quit') { T keys -Id $b -Keys 'esc' | Out-Null; Start-Sleep 1; T keys -Id $b -Keys 'enter' | Out-Null; "joiner B quits (Esc, Enter)" }
+    else { Stop-Process -Id $b -Force; "joiner B killed" }
+    Start-Sleep 8
+    try { T shot -Id $a -Out (Join-Path $Out "after-leave-$a.png") | Out-Null } catch { "no frame from $a : $_" }
+    if ($Leave -eq 'quit') { Stop-Process -Id $b -Force -ErrorAction SilentlyContinue }
+    if ($Rejoin) {
+        # C joins the running game in B's place: it recomputes B's inputs from the recording, then plays
+        $since = Get-Date
+        if ($Visible) { T start -GameArgs '-N' -Visible -Pos '0,520' | Out-Null } else { T start -GameArgs '-N' | Out-Null }
+        $c = New-Pid 'gta2.exe'
+        Start-Sleep 3
+        T text -Proc $c -Title 'Network GTA2' -Id 1004 -Text 'Again' | Out-Null
+        Start-Sleep 3
+        T cmd -Proc $c -Title 'Network GTA2' -Id 1001 | Out-Null   # Join (first game in the list)
+        "joiner C = $c"
+        $pids += $c
+        Start-Sleep 12
+        if ($Keys) { T keys -Id $c -Keys $Keys | Out-Null; "keys to C: $Keys" }
+        Start-Sleep 10
+        foreach ($p in $a, $c) { try { T shot -Id $p -Out (Join-Path $Out "rejoin-$p.png") | Out-Null } catch { "no frame from $p : $_" } }
+    }
+    $rx = ($pids -join '|')
+    Get-Content $log | Select-String "\[($rx)\]" | Select-String 'slots:|dropin:|FAULT' | Select-Object -Last 20 | ForEach-Object { $_.Line.Substring(13) }
+}
+if ($Sync) { foreach ($p in $pids[1..($pids.Count - 1)]) { & (Join-Path $PSScriptRoot 'synccheck.ps1') -Pids $a, $p } }

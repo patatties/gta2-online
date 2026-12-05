@@ -16,18 +16,19 @@ This project contains none of Rockstar's files.
 - Steady frame timing (1 ms timer) and the attract-mode demo that stopped the game after idling in the menu.
 
 **Smoother play**
-- 60 fps drawing in single player: the game still runs at its own 30 ticks per second; the frames in between are drawn with interpolated positions.
+- 60 fps drawing, in single player and network games: the game still runs at its own tick rate (30 per second in single player, 20/25/30 in network games by Game Speed); the frames in between are drawn with interpolated positions.
 - Zoom out with the **mouse wheel** or **PageUp / PageDown** (up to 2x). Wide screens show more to the sides instead of less on top and bottom.
 
 **Single player**
 - All levels and bonus stages are open from the start.
 
 **Multiplayer**
-- *Protocols Available* in GTA2 Manager lists **LAN** and **Steam** (IPX, modem and serial are gone; no Windows DirectPlay feature needed).
-- **Steam:** host a game and your Steam friends see it in their game list, through Steam's relay (no port forwarding). It uses Steam's test app ID 480, so friends see you "playing Spacewar".
-- **Start with fewer players:** every map is made for an exact number of players (2 to 6). Press Start with fewer people and the free places become *Open slot* players that just stand still.
-- **Join a running game:** while a game has an open slot it stays in the game list. A late joiner's game catches up with the match in a few seconds (keys do nothing until then) and takes over the slot, with its own name.
-- **Game password (optional):** after *Create* the host can set a password. Locked games show `[locked]` in the list and ask for the password on *Join*. The password itself never goes over the network (challenge-response with HMAC-SHA256).
+- *Protocols Available* in GTA2 Manager lists **LAN**, **Steam (everyone)** and **Steam (friends only)** (IPX, modem and serial are gone; no Windows DirectPlay feature needed).
+- **Steam with a game browser:** the game list shows the public games of everyone running the same mod version, plus your Steam friends' games, with players, map and whether the game is already running. Everything goes through Steam's relay (no port forwarding). It uses Steam's test app ID 480, so friends see you "playing Spacewar".
+- **Players come and go:** every network game has 6 places (the map list shows each map once; its 6-player variant is used), whatever the number of people in the lobby: Start works with 1 to 6 players. A place without a player has **no character in the world** and is not in the score list; on the end screen it shows as having quit.
+- **Join a running game:** while a game has a free place it stays in the game list. A late joiner's game catches up with the match in a few seconds (keys do nothing until then), then the new player's character appears at the place's start point, with the player's own name.
+- **Leave any time:** a player who quits, closes the game or loses the connection is taken out of the game a moment later on every PC (a hanging PC after 4 seconds without input); the others play on and the place is free for the next joiner. Only the host leaving still ends the game for everyone.
+- **Game password:** a *Password* field in *Network GTA2* keeps a game (also a public Steam game) to the friends who know it.
 - Random legendary criminal as your player name until you type your own.
 
 **Tidy and portable**
@@ -49,6 +50,13 @@ connection for the first install (dgVoodoo2 is downloaded from its official rele
 4. Start **`gta2 manager.exe`**: Video for the resolution, Network for LAN/Steam games, then GTA2 or
    *Start Network Game*.
 
+**Updates:** at start, GTA2 Manager (or `gta2.exe` when started on its own) checks the latest release here
+in the background and installs a newer version for the next start. It downloads only this mod's zip from
+its GitHub release, checks GitHub's SHA-256 digest and that the zip's `dplayx.dll` is that version, and
+replaces only the mod's own files (the old ones stay as `*.gta2online-old` until the next start). Offline,
+the game simply starts. To turn it off, create an empty file named **`no-update`** in the GTA2 folder (or
+set `GTA2_NOUPDATE=1`).
+
 To remove the mod, double-click **`uninstall.cmd`**: it puts back what was replaced. Your saves (`player\`)
 and `gta2-settings.ini` stay.
 
@@ -56,12 +64,24 @@ and `gta2-settings.ini` stay.
 
 - **LAN:** Network tab → *LAN* → *Start Network Game*. One player clicks *Create*, the others see the game
   in the list and click *Join*. Windows asks once to let `gta2.exe` through the firewall.
-- **Steam:** Steam must be running. Network tab → *Steam* → *Start Network Game*. Your friends find your
-  game in their list (friends only). Everyone needs the same version of the mod.
-- **Fewer players than the map:** pick e.g. a 4-player map with two of you and press Start; the two free
-  places become open slots. Someone can join later and take one over.
-- **Private game:** type a password in the small window after *Create* (leave it empty for an open game).
-  Friends see `[locked]` before the game's name and type the password when they click *Join*.
+- **Steam:** Steam must be running. Network tab → *Steam (everyone)* or *Steam (friends only)* →
+  *Start Network Game*. The list shows every public game of the same mod version, from anyone, and your
+  friends' games, e.g. `Bob's Game  2/6, Downtown` (`running` = already playing, with a free open
+  slot you can take over). Click a game and *Join*.
+- **Hosting over Steam:** click *Create*. With *Steam (everyone)* your game is public: everyone with the same
+  mod version sees it in their list. With *Steam (friends only)* only your Steam friends see it. The list
+  entry follows your lobby (players, map) and disappears when the game is full or has started without free
+  open slots. Everyone needs the same version of the mod.
+- **Same version:** LAN and friends' games of another mod version are listed as e.g. `Host's Game (version 0.3.0)`
+  and can't be joined; a message says which version each side has (the mod updates itself at the next start).
+- **Password:** type a password in the *Password* field under *Name* before you click *Create* (empty = no
+  password). The game is still listed for everyone, marked `(password)`. Clicking *Join* on such a game asks for
+  the password (or uses the one already typed in the *Password* field); a wrong one is refused with a message and
+  you can try again or cancel. This also applies to joining a game that is already running. The password is
+  not stored, not written to the log and not put in the Steam lobby data; only a hash of it is sent when joining.
+- **Any number of players:** with one to six people in the lobby, press Start: the free places stay empty
+  (no character) until someone joins the running game. Anyone can leave at any time; their place becomes
+  free again. If the host leaves, the game ends for everyone.
 - GTA2 multiplayer is lockstep: every PC computes the whole game and waits each frame for everybody's
   input, so a steady connection matters more than bandwidth.
 
@@ -93,11 +113,11 @@ The installer is unpacked without running it. The build makes:
 
 | Path | What |
 |------|------|
-| `mod/dplay` | the mod: our `dplayx.dll` (DirectPlay replacement with LAN/Steam, open slots and drop-in, portable settings, renderer and Manager fixes, zoom, 60 fps, test mode) |
+| `mod/dplay` | the mod: our `dplayx.dll` (DirectPlay replacement with LAN/Steam, dynamic player slots and drop-in, portable settings, renderer and Manager fixes, zoom, 60 fps, self-update, test mode) |
 | `mod/package` | install and uninstall scripts and the readme of the release zip |
 | `mod/launcher` | launcher of the one-file `GTA2.exe` (`mod/dplay/vfs.c` serves the game data from the exe) |
 | `mod/tools` | installer and InstallShield cabinet extractors, `pack.ps1` (builds `GTA2.exe`) |
-| `mod/test` | test helpers: windows that never take focus, mouse or keyboard; LAN, drop-in and desync tests |
+| `mod/test` | test helpers: run in the background (invisible desktop, no sound) or with `-Visible`; LAN, drop-in and desync tests |
 | `goal.md`, `to-do.md` | goals and work list |
 
 ## License and credits

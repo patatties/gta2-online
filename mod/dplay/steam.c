@@ -2,9 +2,14 @@
  *
  * steam_api.dll (Valve's 32-bit redistributable, flat API) is loaded at runtime with manual callback
  * dispatch. AppID 480 (Spacewar, Valve's test app) unless steam_appid.txt / SteamAppId say otherwise.
- * - hosting: a friends-only Steam lobby (key game=GTA2_STEAM_GAME) + rich presence, so friends see it
- * - finding games: "find games" goes to friends that are in a lobby of this app and to friends whose
- *   invite / "Join game" was accepted; hosts answer directly
+ * - hosting: a Steam lobby + rich presence. "Steam (everyone)" makes it public (lobby browser: everyone with
+ *   the same mod version finds it), "Steam (friends only)" a friends-only one. The lobby data describes the
+ *   game (keys game=GTA2_STEAM_GAME, ver=GTA2_VERSION, host, name, players, map, ...) and is kept current;
+ *   the lobby is joinable while the game can take a player (lobby, or a running game with an open slot)
+ * - finding games: the public lobby list of this game and mod version (strict key filter: app 480 has many
+ *   unrelated lobbies) is listed straight from the lobby data, and its hosts become targets; "find games"
+ *   goes to those hosts, to friends that are in a lobby of this app and to friends whose invite / "Join
+ *   game" was accepted; hosts answer directly
  * - traffic: ISteamNetworkingMessages, reliable and ordered, through the Steam relay (no port forwarding)
  * Session frames are the same as on LAN (session.c); Steam players get connection numbers
  * STEAM_PEER_BASE.. so session.c treats them like LAN connections.
@@ -22,6 +27,7 @@
 #define GTA2_STEAM_GAME "gta2-online"
 #define MAX_SPEERS 16
 #define MAX_TARGETS 64
+#define NKEYS_ALL (16 * 161)   /* all lobby data values, joined */
 
 typedef struct { int32_t user; int32_t id; uint8_t *param; int32_t size; } CallbackMsg;
 typedef struct { int32_t type; int32_t size; union { uint64_t steamid; uint8_t buf[128]; } u; } NetIdentity;
@@ -35,7 +41,7 @@ _Static_assert(sizeof(NetIdentity) == 136, "SteamNetworkingIdentity size");
 _Static_assert(offsetof(NetMessage, peer) == 12, "SteamNetworkingMessage_t layout (32-bit)");
 _Static_assert(offsetof(FriendGameInfo, lobby) == 16, "FriendGameInfo_t layout");
 
-enum { CB_RICH_JOIN = 337, CB_LOBBY_JOIN = 333, CB_LOBBY_CREATED = 513, CB_CALL_DONE = 703,
+enum { CB_RICH_JOIN = 337, CB_LOBBY_JOIN = 333, CB_LOBBY_MATCH_LIST = 510, CB_LOBBY_CREATED = 513, CB_CALL_DONE = 703,
        CB_MSG_SESSION_REQUEST = 1251, CB_MSG_SESSION_FAILED = 1252 };
 #define ID_STEAMID 16                 /* k_ESteamNetworkingIdentityType_SteamID */
 /* reliable (ordered on a channel), no Nagle delay (GTA2 waits for every player's packets each frame, so
@@ -46,6 +52,10 @@ static struct {
     HMODULE dll; BOOL ready, tried; int32_t pipe; uint64_t me; uint32_t appid;
     void *user, *friends, *mm, *nm, *utils;
     uint64_t lobby, lobby_call; BOOL hosting; char lobby_name[64];
+    BOOL friends_only;                       /* host: "Steam (friends only)"; default public */
+    BOOL lobby_public;                       /* the lobby was created public */
+    uint64_t list_call; DWORD last_list;     /* lobby browser: public lobby list request */
+    char lobby_data[NKEYS_ALL];              /* lobby data last set (only changes go to Steam) */
     uint64_t targets[MAX_TARGETS]; int ntargets;
     struct { uint64_t sid; DWORD last; BOOL used; } peers[MAX_SPEERS];
     CRITICAL_SECTION lock;
@@ -76,6 +86,11 @@ static struct {
     void (SAPI *LeaveLobby)(void *, uint64_t);
     bool (SAPI *SetLobbyData)(void *, uint64_t, const char *, const char *);
     bool (SAPI *SetLobbyJoinable)(void *, uint64_t, bool);
+    void (SAPI *AddStringFilter)(void *, const char *, const char *, int);
+    void (SAPI *AddDistanceFilter)(void *, int);
+    uint64_t (SAPI *RequestLobbyList)(void *);
+    uint64_t (SAPI *GetLobbyByIndex)(void *, int);
+    const char *(SAPI *GetLobbyData)(void *, uint64_t, const char *);
     void *(SAPI *NM)(void);
     int (SAPI *SendMessageToUser)(void *, const NetIdentity *, const void *, uint32_t, int, int);
     int (SAPI *ReceiveMessages)(void *, int, NetMessage **, int);
@@ -196,15 +211,25 @@ void steam_close_peers(void)
     for (int i = 0; i < MAX_SPEERS; i++) steam_close_peer(STEAM_PEER_BASE + i);
 }
 
-/* "find games": to every friend that may host (and has accepted the session) */
+/* "find games" (every second while the game list is open): to every friend or public game host that may
+ * host; every 3 s also Steam's list of public games of this mod version (the lobby browser) */
 void steam_query(const void *data, DWORD len)
 {
     if (!st.ready) return;
     EnterCriticalSection(&st.lock);
+    if (st.list_call && GetTickCount() - st.last_list >= 15000) st.list_call = 0;   /* no answer: ask again */
+    if (!st.list_call && GetTickCount() - st.last_list >= 3000) {
+        st.last_list = GetTickCount();
+        /* app 480 is shared by many games: only lobbies with our game key and exactly our mod version */
+        st.AddStringFilter(st.mm, "game", GTA2_STEAM_GAME, 0 /* k_ELobbyComparisonEqual */);
+        st.AddStringFilter(st.mm, "ver", GTA2_VERSION, 0);
+        st.AddDistanceFilter(st.mm, 3 /* k_ELobbyDistanceFilterWorldwide */);
+        st.list_call = st.RequestLobbyList(st.mm);
+    }
     static DWORD logged;                 /* once per 10 s: the game asks every second */
     if (GetTickCount() - logged > 10000) {
         logged = GetTickCount();
-        gl_log("steam: find games -> %d friend(s)%s", st.ntargets, st.ntargets ? "" : " (no friend of yours is hosting a GTA2 game, or Steam does not show it yet)");
+        gl_log("steam: find games -> %d host(s)%s", st.ntargets, st.ntargets ? "" : " (no friend's game and no public game of another Steam account found yet)");
     }
     for (int i = 0; i < st.ntargets; i++) steam_send_to(st.targets[i], data, len);
     LeaveCriticalSection(&st.lock);
@@ -219,24 +244,161 @@ void steam_host(BOOL on, const WCHAR *game_name)
     if (on && !st.hosting) {
         st.hosting = TRUE;
         WideCharToMultiByte(CP_UTF8, 0, game_name ? game_name : L"", -1, st.lobby_name, sizeof st.lobby_name, NULL, NULL);
-        st.lobby_call = st.CreateLobby(st.mm, 1 /* friends only */, 6);
+        st.lobby_public = !st.friends_only;
+        st.lobby_call = st.CreateLobby(st.mm, st.lobby_public ? 2 /* k_ELobbyTypePublic */ : 1 /* friends only */, 6);
         st.SetRichPresence(st.friends, "status", "Hosting a GTA2 network game");
         st.SetRichPresence(st.friends, "gta2", "host");      /* found by friends even when Steam hides the lobby */
-        gl_log("steam: hosting, creating a friends-only lobby");
+        gl_log("steam: hosting, creating a %s lobby", st.lobby_public ? "public (everyone)" : "friends-only");
     } else if (!on && st.hosting) {
         st.hosting = FALSE;
         if (st.lobby) { st.LeaveLobby(st.mm, st.lobby); st.lobby = 0; }
+        st.lobby_data[0] = 0;
         st.ClearRichPresence(st.friends);
         gl_log("steam: stopped hosting");
     }
     LeaveCriticalSection(&st.lock);
 }
 
-void steam_joinable(BOOL joinable)
+/* chosen with the protocol: "Steam (everyone)" or "Steam (friends only)" (before hosting) */
+void steam_set_public(BOOL everyone)
+{
+    st.friends_only = !everyone;
+}
+
+/* ---------------------------------------------------------------- lobby data (lobby browser) */
+
+static void hex_of(const void *p, int n, char *out)
+{
+    static const char hx[] = "0123456789abcdef";
+    const BYTE *b = p;
+    for (int i = 0; i < n; i++) { out[2 * i] = hx[b[i] >> 4]; out[2 * i + 1] = hx[b[i] & 15]; }
+    out[2 * n] = 0;
+}
+
+static BOOL hex_to(const char *s, void *p, int n)
+{
+    BYTE *b = p;
+    if (!s || (int)strlen(s) != 2 * n) return FALSE;
+    for (int i = 0; i < 2 * n; i++) {
+        char c = s[i];
+        int v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (v < 0) return FALSE;
+        if (i & 1) b[i / 2] |= (BYTE)v; else b[i / 2] = (BYTE)(v << 4);
+    }
+    return TRUE;
+}
+
+static void utf8_of(const WCHAR *w, char *out, int size)
+{
+    if (!WideCharToMultiByte(CP_UTF8, 0, w ? w : L"", -1, out, size, NULL, NULL)) out[0] = 0;
+    out[size - 1] = 0;
+}
+
+static void wide_of(const char *s, WCHAR *out, int count)
+{
+    if (!s || !MultiByteToWideChar(CP_UTF8, 0, s, -1, out, count)) out[0] = 0;
+    out[count - 1] = 0;
+}
+
+/* keys and values describing the hosted game; the first 3 (game, ver, host) are what finders filter on */
+#define NKEYS 16
+static const char *const g_keys[NKEYS] = { "game", "ver", "host", "name", "hostname", "inst", "app", "flags", "players",
+                                           "max", "open", "state", "map", "mode", "cur", "pass" };
+
+static void advert_values(const SesAdvert *a, char v[NKEYS][160])
+{
+    snprintf(v[0], 160, "%s", GTA2_STEAM_GAME);
+    snprintf(v[1], 160, "%s", GTA2_VERSION);
+    snprintf(v[2], 160, "%llu", (unsigned long long)st.me);
+    utf8_of(a->name, v[3], 160);
+    snprintf(v[4], 160, "%s", st.PersonaName(st.friends));
+    hex_of(&a->inst, 16, v[5]);
+    hex_of(&a->app, 16, v[6]);
+    snprintf(v[7], 160, "%lx %lx %lx %lx %lx %d", (unsigned long)a->flags, (unsigned long)a->user[0], (unsigned long)a->user[1],
+             (unsigned long)a->user[2], (unsigned long)a->user[3], a->haspass ? 1 : 0);
+    snprintf(v[8], 160, "%lu", (unsigned long)a->people);
+    snprintf(v[9], 160, "%lu", (unsigned long)a->max);
+    snprintf(v[10], 160, "%d", a->open_slots);
+    snprintf(v[11], 160, "%s", a->started ? "running" : "lobby");
+    utf8_of(a->map, v[12], 160);
+    utf8_of(a->mode, v[13], 160);
+    snprintf(v[14], 160, "%lu", (unsigned long)a->cur);           /* players for DirectPlay (free open slots count) */
+    snprintf(v[15], 160, "%d", a->haspass ? 1 : 0);              /* password game: only "1", never the password itself */
+}
+
+/* host, Steam thread (no lock held): the lobby data follows the game (players, map, running, joinable) */
+static void update_lobby(void)
 {
     EnterCriticalSection(&st.lock);
-    if (st.ready && st.lobby) st.SetLobbyJoinable(st.mm, st.lobby, joinable);
+    uint64_t lobby = st.lobby;
     LeaveCriticalSection(&st.lock);
+    if (!lobby) return;
+    SesAdvert a;
+    if (!ses_advert(&a)) return;                 /* takes the session lock: never while st.lock is held */
+    char v[NKEYS][160], all[NKEYS_ALL];
+    advert_values(&a, v);
+    int n = 0;
+    for (int i = 0; i < NKEYS && n < (int)sizeof all - 1; i++) n += snprintf(all + n, sizeof all - n, "%s|", v[i]);
+    snprintf(all + strlen(all), sizeof all - strlen(all), "%d", a.joinable);
+    EnterCriticalSection(&st.lock);
+    if (st.lobby == lobby && strcmp(all, st.lobby_data)) {
+        lstrcpynA(st.lobby_data, all, sizeof st.lobby_data);
+        for (int i = 0; i < NKEYS; i++) st.SetLobbyData(st.mm, lobby, g_keys[i], v[i]);
+        st.SetLobbyJoinable(st.mm, lobby, a.joinable);
+        gl_log("steam: lobby data: '%s'%s %s/%s players, %s open slot(s), %s, map '%s', %s (%s)", v[3], a.haspass ? " (password)" : "", v[8], v[9], v[10], v[11], v[12],
+               a.joinable ? "joinable" : "not joinable", st.lobby_public ? "public: in everyone's game list" : "friends only");
+    }
+    LeaveCriticalSection(&st.lock);
+}
+
+/* joiner: public games from the last lobby list, handed to the session layer outside st.lock */
+#define MAX_LISTED 32
+static struct { SesAdvert a; uint64_t host; } g_listed[MAX_LISTED];
+static int g_nlisted;
+
+static const char *ld(uint64_t lobby, const char *key)    /* lobby data, "" when missing */
+{
+    const char *v = st.GetLobbyData(st.mm, lobby, key);
+    return v ? v : "";
+}
+
+/* a lobby of the list (st.lock held): only a complete, matching GTA2 lobby counts */
+static void list_lobby(uint64_t lobby)
+{
+    const char *game = ld(lobby, "game"), *ver = ld(lobby, "ver");
+    if (!game || strcmp(game, GTA2_STEAM_GAME) || !ver || strcmp(ver, GTA2_VERSION)) return;   /* filtered by Steam too */
+    const char *host = ld(lobby, "host");
+    uint64_t sid = host ? strtoull(host, NULL, 10) : 0;
+    SesAdvert a;
+    memset(&a, 0, sizeof a);
+    if (!sid || !hex_to(ld(lobby, "inst"), &a.inst, 16) || !hex_to(ld(lobby, "app"), &a.app, 16))
+        return;
+    unsigned long fl = 0, u[4] = { 0 };
+    int pass = 0;
+    const char *flags = ld(lobby, "flags");
+    if (!flags || sscanf(flags, "%lx %lx %lx %lx %lx %d", &fl, &u[0], &u[1], &u[2], &u[3], &pass) != 6) return;
+    a.flags = fl; for (int i = 0; i < 4; i++) a.user[i] = u[i];
+    a.haspass = pass != 0 || !strcmp(ld(lobby, "pass"), "1");
+    a.people = strtoul(ld(lobby, "players"), NULL, 10);
+    a.cur = strtoul(ld(lobby, "cur"), NULL, 10);
+    a.max = strtoul(ld(lobby, "max"), NULL, 10);
+    a.open_slots = atoi(ld(lobby, "open"));
+    a.started = !strcmp(ld(lobby, "state"), "running");
+    a.joinable = TRUE;                           /* Steam lists joinable lobbies only */
+    wide_of(ld(lobby, "name"), a.name, 64);
+    wide_of(ld(lobby, "map"), a.map, 64);
+    wide_of(ld(lobby, "mode"), a.mode, 32);
+    if (sid != st.me) add_target(sid, "public game of");
+    static uint64_t shown[64];                   /* every public game once in the log */
+    int k = 0;
+    while (k < 64 && shown[k] && shown[k] != lobby) k++;
+    if (k < 64 && !shown[k]) {
+        shown[k] = lobby;
+        gl_log("steam: public game '%s'%s of %s: %lu/%lu players, %s, map '%s', version %s%s", ld(lobby, "name"), a.haspass ? " (password)" : "",
+               ld(lobby, "hostname"), (unsigned long)a.people, (unsigned long)a.max, a.started ? "running" : "lobby",
+               ld(lobby, "map"), ver, sid == st.me ? " (hosted with your own Steam account: listed, but Steam cannot connect you to yourself)" : "");
+    }
+    if (g_nlisted < MAX_LISTED) { g_listed[g_nlisted].a = a; g_listed[g_nlisted].host = sid; g_nlisted++; }
 }
 
 /* ---------------------------------------------------------------- polling thread */
@@ -262,12 +424,24 @@ static void callbacks(void)
                     st.SetLobbyData(st.mm, st.lobby, "ver", GTA2_VERSION);
                     st.SetLobbyData(st.mm, st.lobby, "host", sid);
                     st.SetLobbyData(st.mm, st.lobby, "name", st.lobby_name);
+                    st.lobby_data[0] = 0;                     /* the rest follows from update_lobby() */
                     char conn[64];
                     snprintf(conn, sizeof conn, "+connect_lobby %llu", (unsigned long long)st.lobby);
                     st.SetRichPresence(st.friends, "connect", conn);
-                    gl_log("steam: lobby %llu ready (friends only)", (unsigned long long)st.lobby);
+                    gl_log("steam: lobby %llu ready (%s)", (unsigned long long)st.lobby,
+                           st.lobby_public ? "public: everyone with this mod version finds it" : "friends only");
                     if (!st.hosting) { st.LeaveLobby(st.mm, st.lobby); st.lobby = 0; }
                 } else gl_log("steam: creating the lobby failed");
+            } else if (call == st.list_call) {           /* lobby browser: public games of this mod version */
+                uint32_t count = 0;
+                bool failed = true;
+                st.list_call = 0;
+                g_nlisted = 0;
+                if (st.MDCallResult(st.pipe, call, &count, sizeof count, CB_LOBBY_MATCH_LIST, &failed) && !failed) {
+                    static int last_count = -1;
+                    if ((int)count != last_count) gl_log("steam: lobby list: %u public game(s) of version %s", (unsigned)(last_count = (int)count), GTA2_VERSION);
+                    for (uint32_t i = 0; i < count && i < 50; i++) list_lobby(st.GetLobbyByIndex(st.mm, (int)i));
+                } else gl_log("steam: lobby list request failed");
             }
         } else if (cb.id == CB_MSG_SESSION_REQUEST) {
             NetIdentity *id = (NetIdentity *)cb.param;
@@ -313,8 +487,15 @@ static DWORD WINAPI steam_thread(LPVOID unused)
         int lost[MAX_SPEERS], nlost = g_nlost;
         memcpy(lost, g_lost, sizeof lost);
         g_nlost = 0;
+        static struct { SesAdvert a; uint64_t host; } listed[MAX_LISTED];
+        int nlisted = g_nlisted;                     /* a new lobby list: to the game list (session lock) */
+        if (nlisted) memcpy(listed, g_listed, nlisted * sizeof *listed);
+        g_nlisted = 0;
         LeaveCriticalSection(&st.lock);
         for (int i = 0; i < nlost; i++) net_on_peer_lost(lost[i]);
+        for (int i = 0; i < nlisted; i++) ses_found_lobby(&listed[i].a, listed[i].host);
+        static DWORD last_lobby;
+        if (now - last_lobby >= 1000) { last_lobby = now; update_lobby(); }
         for (int i = 0; i < n; i++) {
             NetMessage *m = msgs[i];
             static int odd;
@@ -374,6 +555,10 @@ BOOL steam_start(void)
     SF(MM, "SteamAPI_SteamMatchmaking_v009") SF(CreateLobby, "SteamAPI_ISteamMatchmaking_CreateLobby")
     SF(LeaveLobby, "SteamAPI_ISteamMatchmaking_LeaveLobby") SF(SetLobbyData, "SteamAPI_ISteamMatchmaking_SetLobbyData")
     SF(SetLobbyJoinable, "SteamAPI_ISteamMatchmaking_SetLobbyJoinable")
+    SF(AddStringFilter, "SteamAPI_ISteamMatchmaking_AddRequestLobbyListStringFilter")
+    SF(AddDistanceFilter, "SteamAPI_ISteamMatchmaking_AddRequestLobbyListDistanceFilter")
+    SF(RequestLobbyList, "SteamAPI_ISteamMatchmaking_RequestLobbyList")
+    SF(GetLobbyByIndex, "SteamAPI_ISteamMatchmaking_GetLobbyByIndex") SF(GetLobbyData, "SteamAPI_ISteamMatchmaking_GetLobbyData")
     SF(NM, "SteamAPI_SteamNetworkingMessages_SteamAPI_v002")
     SF(SendMessageToUser, "SteamAPI_ISteamNetworkingMessages_SendMessageToUser")
     SF(ReceiveMessages, "SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel")

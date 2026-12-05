@@ -1,6 +1,6 @@
 # Open-slot test: one host alone with -Bots open slots (GTA2_BOTS) creates a LAN game and starts it.
-# Runs on the invisible test desktop without sound. Screenshots and the host's log lines go to -Out.
-param([int]$Bots = 1, [string]$Out = (Join-Path $env:TEMP 'gta2-bots'), [int]$Map = -1, [int]$Seconds = 15)
+# Runs in the background (invisible test desktop, no sound; -Visible: on the user's screen). Screenshots and the host's log lines go to -Out.
+param([int]$Bots = 1, [string]$Out = (Join-Path $env:TEMP 'gta2-bots'), [int]$Map = -1, [int]$Seconds = 15, [switch]$Visible, [switch]$Hidden)   # -Hidden: no-op
 $ErrorActionPreference = 'Stop'
 $t = Join-Path $PSScriptRoot 'gta2.ps1'
 $game = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'dist\GTA2'
@@ -19,7 +19,7 @@ function New-Pid($exe) {
 T stop | Out-Null
 $env:GTA2_BOTS = "$Bots"
 $since = Get-Date
-T start -Exe manager -Hidden
+if ($Visible) { T start -Exe manager -Visible -Pos '0,0' } else { T start -Exe manager }
 T tab -Id 4 -Title 'GTA2 Manager'
 Start-Sleep 1
 T select -Id 1167 -X 0 -Title 'GTA2 Manager'     # LAN

@@ -136,11 +136,14 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         inputgate_init();               /* after testmode_init: the gate wraps the scripted test keys */
         patches_apply();
         fps_init();
+        slots_init();                   /* before syncprobe_init: slot changes run before the probe looks */
         syncprobe_init();
         bink_init();
         zoom_init();
         managerui_init();
         lobbyui_init();
+        passui_init();
+        update_init();                  /* after vfs_init: never in the one-file GTA2.exe */
         hooks_apply_all();
     } else if (reason == DLL_PROCESS_DETACH) {
         portreg_shutdown();

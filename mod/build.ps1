@@ -52,12 +52,15 @@ $skipSrc = @($env:GTA2_BUILD_EXCLUDE -split ',' | Where-Object { $_ })   # work 
 $src = Get-ChildItem (Join-Path $mod 'dplay\*.c') | Where-Object { $skipSrc -notcontains $_.Name } | ForEach-Object FullName
 $dll = Join-Path $build 'dplayx.dll'
 $ErrorActionPreference = 'Continue'   # compiler warnings go to stderr
-& $cc -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -shared -s -static "-DGTA2_VERSION_RAW=$version" "-Wl,-Map=$(Join-Path $build dplayx.map)" -o $dll @src (Join-Path $mod 'dplay\dplayx.def') -lws2_32 -lole32 -luuid -lgdi32 -lshlwapi -lwinmm -lbcrypt 2>&1 | ForEach-Object { "$_" }
+& $cc -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -shared -s -static "-DGTA2_VERSION_RAW=$version" "-Wl,-Map=$(Join-Path $build dplayx.map)" -o $dll @src (Join-Path $mod 'dplay\dplayx.def') -lws2_32 -lole32 -luuid -lgdi32 -lshlwapi -lwinmm -lwinhttp -lbcrypt 2>&1 | ForEach-Object { "$_" }
 $ok = $LASTEXITCODE -eq 0
 $ErrorActionPreference = 'Stop'
 if (-not $ok) { throw 'dplayx.dll build failed' }
 Install-Built $dll (Join-Path $GameDir 'dplayx.dll')
 Write-Host "built dplayx.dll $version"
+# a folder built from source never replaces itself with a public release (mod/dplay/update.c)
+$noUpdate = Join-Path $GameDir 'no-update'
+if (-not (Test-Path $noUpdate)) { Set-Content $noUpdate 'Built from source: no self-update from GitHub releases (delete this file to allow it).' -Encoding ASCII }
 
 # ---- 3. dgVoodoo2 (official release from github.com/dege-diosg/dgVoodoo2), DirectX wrapper:
 # GTA2's DirectDraw/Direct3D 3 renderer finds no usable device on modern Windows without it.
@@ -162,7 +165,7 @@ $ErrorActionPreference = 'Stop'
 if (-not $ok) { throw 'launcher build failed' }
 # everything of the folder except what the player or a test run made there, and dgVoodooCpl (its changes
 # would be lost with the temporary folder)
-$skip = '^(gta2-online\.log|gta2-settings\.ini|gta2-test-.*|gta2-net-.*|dgVoodooCpl\.exe|player[\\/].*)$'
+$skip = '^(gta2-online\.log|gta2-settings\.ini|gta2-test-.*|gta2-net-.*|dgVoodooCpl\.exe|player[\\/].*|no-update|gta2-online-update\.lock|.*\.gta2online-(old|new))$'
 $files = Get-ChildItem $GameDir -Recurse -File | ForEach-Object { $_.FullName.Substring($GameDir.Length + 1) } | Where-Object { $_ -notmatch $skip }
 $extract = $files | Where-Object { $_ -notmatch '[\\/]' -and $_ -notmatch '\.(txt|ico)$' }   # programs + configs; data stays in the exe
 & (Join-Path $mod 'tools\pack.ps1') -Launcher $launcherExe -GameDir $GameDir -Out (Join-Path $repo 'dist\GTA2.exe') -Files $files -Extract $extract

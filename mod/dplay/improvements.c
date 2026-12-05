@@ -41,6 +41,7 @@ static int st_fps(char *o, size_t c)
 static int st_steam(char *o, size_t c) { return st_set(o, c, steam_present() ? "On" : "Steam not running"); }
 static int st_dropin(char *o, size_t c) { return st_set(o, c, ses_dropin_on() ? "On" : "Off (GTA2_DROPIN=0)"); }
 static int st_version(char *o, size_t c) { return st_set(o, c, GTA2_VERSION); }
+static int st_update(char *o, size_t c) { update_status(o, c); return 0; }
 
 static const Row g_rows[] = {
     { NULL, "Runs on Windows 10 and 11" },
@@ -58,7 +59,7 @@ static const Row g_rows[] = {
     { "DirectPlay built in", "Network play does not need Windows' DirectPlay feature.", NULL },
 
     { NULL, "Smoother play" },
-    { "60 fps drawing in single player", "Extra frames are drawn between the game's 30 ticks per second, with blended positions. The game itself runs as before; network games stay at 30. GTA2_FPS=30 turns it off.", st_fps },
+    { "60 fps drawing", "Extra frames are drawn between the game's ticks (30 per second in single player, 20-30 in network games), with blended positions, also while waiting for the other players. The game itself runs as before. GTA2_FPS=30 turns it off.", st_fps },
     { "Zoom out: mouse wheel, PageUp/PageDown", "See more of the city: starts a little further out, up to twice the original view. Only the picture changes, not the game.", NULL },
     { "Widescreen view (Hor+)", "On wide screens you see more to the sides instead of less at the top and bottom.", NULL },
 
@@ -67,17 +68,19 @@ static const Row g_rows[] = {
 
     { NULL, "Multiplayer" },
     { "LAN games in the game's own screens", "Games on the local network are found automatically. IPX, modem and serial connections are gone.", NULL },
-    { "Steam games with friends", "Host or join friends over Steam: their games are found, invites work, no port forwarding. Needs the Steam client running.", st_steam },
+    { "Steam games and game browser", "Host or join over Steam, no port forwarding. The game list shows public games of everyone with this mod version and your friends' games. Host with \"Steam (everyone)\" (public) or \"Steam (friends only)\". Needs the Steam client running.", st_steam },
     { "Lower network delay", "Network messages are sent at once and checked every millisecond.", NULL },
     { "Start with fewer players", "Start works with fewer players than the map is made for; the free places become open slots.", NULL },
     { "Join a running game (drop-in)", "A new player takes over an open slot in a running game; the game catches up and goes on. GTA2_DROPIN=0 turns it off.", st_dropin },
+    { "Game password", "Network GTA2 has a Password field under Name: Create with a password and only players who know it can join (also a running game). Password games are marked (password) in the game list; joining one asks for it. The password itself is never stored, logged or put in the Steam lobby data.", NULL },
+    { "Same mod version check", "Everyone in a network game needs the same gta2-online version. Games of another version are marked with it in the game list (e.g. \"(version 0.3.0)\"), and joining one shows which version each side has instead of starting a game that would go out of sync.", NULL },
     { "Joining players' names shown", "The name of a player who joined replaces \"Open slot\" for everyone.", st_dropin },
-    { "Game password (optional)", "The host can set a password after Create; locked games show [locked] in the list and ask for it on Join. The password itself is never sent.", NULL },
     { "Legendary criminal player names", "The default player name is a famous criminal instead of the computer's name.", NULL },
 
     { NULL, "GTA2 Manager" },
     { "Tidied settings", "Settings that no longer matter (frame rate limiter, renderer choice, 3D sound) are hidden; their values stay.", NULL },
     { "gta2-online version", "The version of this mod.", st_version },
+    { "Updates itself", "At start GTA2 Manager looks for a newer gta2-online release on GitHub, checks it and installs it for the next start. A file named no-update in the game folder (or GTA2_NOUPDATE=1) turns it off. GTA2.exe (one file) never updates itself.", st_update },
 };
 #define ROW_COUNT (int)(sizeof g_rows / sizeof *g_rows)
 
