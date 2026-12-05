@@ -106,6 +106,8 @@ No world state on the wire: pure input lockstep, so a late joiner can recompute 
 - [x] Drop-in on by default (GTA2_DROPIN=0 turns it off) after 3-player test: in sync for 18 checkpoints`r`n- [ ] Drop-in over Steam: user test with two accounts
 - [ ] A player who leaves becomes an open slot again (bot resumes at the frame they left), so someone can take the place
 - [x] No sound in the user's game (2026-12-05): test runs of the single exe ran from the same %TEMP%\GTA2-run\gta2.exe and set its session volume to 0%; Windows keeps that per exe path. Test runs now use %TEMP%\GTA2-test-run, and a normal start sets the game's own session back to 100% when it is below 5% or muted
+- [x] 60 fps drawing in network games too (2026-12-05, mod/dplay/fps.c): the network part of RunGameFrame runs the same calls in the same order, with blended extra draws between ticks and while the blocking receive waits for the other players (hooks at 0x46278F, 0x462794, 0x40C255); ticks stay at the game's rate (25/s at Normal), no extra draws during drop-in catch-up. LAN 2 instances with keys: 25.0 ticks/s, ~60 draws/s on both, in sync; drop-in: in sync for 14 checkpoints (host waiting 90% of each tick for the joiner, still 60 draws/s)
+- [ ] 60 fps in network games over Steam: user test (with latency the ticks come late; blending follows the measured tick interval, up to 2x the frame period)
 - [ ] Network tests on one PC must use their own -LanPort (parallel runs saw each other's games)
 
 ## Release for your own GTA2 (2026-12-05)
