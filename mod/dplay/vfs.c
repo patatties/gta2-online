@@ -417,7 +417,7 @@ void vfs_init(void)
     lstrcpynA(V.run, g_game_dir, sizeof V.run);
     V.run_len = strlen(V.run);
     if (GetShortPathNameA(V.run, V.run_short, sizeof V.run_short)) V.run_short_len = strlen(V.run_short);
-    V.pak = CreateFileA(pakpath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, NULL);
+    V.pak = CreateFileA(pakpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, NULL);   /* DELETE: an update may rename the exe while it runs */
     if (V.pak == INVALID_HANDLE_VALUE) { gl_log("vfs: cannot open %s (error %lu)", pakpath, GetLastError()); return; }
     GetFileTime(V.pak, NULL, NULL, &V.pak_time);
     pak_footer ft;

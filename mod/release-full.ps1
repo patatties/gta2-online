@@ -35,5 +35,14 @@ if ($exists) {
 $od = if ($env:OneDriveConsumer) { $env:OneDriveConsumer } else { Join-Path $env:USERPROFILE 'OneDrive' }
 $dest = Join-Path $od 'Full-games'
 New-Item -ItemType Directory -Force $dest | Out-Null
-Copy-Item $exe $dest -Force
+$target = Join-Path $dest (Split-Path -Leaf $exe)
+Get-ChildItem $dest -Filter '*.old-*' -ErrorAction SilentlyContinue | Remove-Item -ErrorAction SilentlyContinue   # left by earlier runs
+try { Copy-Item $exe $target -Force -ErrorAction Stop }
+catch {
+    # the game is running from it: a running exe can be renamed, then the new one goes in its place
+    $old = "$target.old-$(Get-Date -Format yyyyMMddHHmmss)"
+    Move-Item $target $old -ErrorAction Stop
+    Copy-Item $exe $target -Force -ErrorAction Stop
+    "the old exe was in use: renamed to $(Split-Path -Leaf $old) (removed at the next run)"
+}
 "copied $(Split-Path -Leaf $exe) to $dest"

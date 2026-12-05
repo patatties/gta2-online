@@ -73,7 +73,7 @@ static void clean_old_runs(const char *temp)
 
 static void open_pak(void)
 {
-    g_pak = CreateFileA(g_self, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    g_pak = CreateFileA(g_self, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
     if (g_pak == INVALID_HANDLE_VALUE) die("Cannot read %s.", g_self);
     LARGE_INTEGER sz; GetFileSizeEx(g_pak, &sz);
     if (!read_at(sz.QuadPart - sizeof g_ft, &g_ft, sizeof g_ft) || memcmp(g_ft.magic, PAK_MAGIC, 8))
