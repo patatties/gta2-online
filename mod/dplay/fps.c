@@ -38,7 +38,7 @@
  *   Blending in network games uses the measured tick interval (at least game+0x34, at most twice it), so
  *   the picture also moves evenly when the other players' messages make every tick a little late.
  *   Drop-in catch-up (session.c sets game+0x34 to 1 ms): no extra draws, and the per-tick draw is the
- *   game's own plain draw (one draw per tick, as before).
+ *   game's own plain draw, at most 5 per second (the screen shows catchup.c's catch-up screen anyway).
  *
  * GTA2_FPS=30 (or 0) keeps the original loop (A/B tests); GTA2_FPS=n (31..500) sets the target draw
  * rate; default 60.
@@ -390,6 +390,12 @@ static int net_try_draw(int in_recv)
 static void __cdecl net_tick_draw(void)
 {
     if (!G_NETGAME || !g_net_on || !G_GAME || !net_extra_ok()) {   /* catch-up: the game's plain draw */
+        if (ses_catchup_progress() >= 0) {   /* drop-in catch-up: the picture is the catch-up screen (catchup.c), */
+            static DWORD last;               /* so a few draws per second are enough and the recompute runs faster */
+            DWORD now = GetTickCount();
+            if (now - last < 200) { g_st.skipped++; return; }
+            last = now;
+        }
         g_alpha = -1;
         ((Void_t)A_DRAW)();
         g_draw_start = g_last_draw = now_us();

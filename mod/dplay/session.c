@@ -316,6 +316,7 @@ static BYTE g_catchup[NPEERS];                /* host: connection still being fe
 static BYTE g_dropin_peer[NPEERS];            /* host: connection that took over an open slot */
 static DWORD g_feed_at[NPEERS];               /* host: when the joiner's player joined the game group (feed a bit later) */
 static BOOL g_dropin;                         /* client: joined a running game */
+static DWORD g_join_frame, g_join_tick;      /* drop-in joiner: the host's frame when we joined, and when (catch-up progress) */
 static DWORD g_handover;                      /* client: frame from which its own messages go out */
 static void rec_add(DPID from, DPID to, const void *d, DWORD n);
 static void rec_clear(void);
@@ -943,8 +944,9 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
                 if (e && S.nent < MAX_ENT) S.ent[S.nent++] = e; else if (e) free_ent(e);
             }
             g_dropin = !r.bad && r.at + 4 <= r.n && r_u32(&r) == 1;          /* joined a running game */
+            g_join_frame = g_dropin && r.at + 4 <= r.n ? r_u32(&r) : 0; g_join_tick = GetTickCount();
             g_frame = 0; g_handover = 0;
-            if (g_dropin) gl_log("dropin: joined a running game as machine %u, catching up", S.machine);
+            if (g_dropin) { gl_log("dropin: joined a running game as machine %u at host frame %lu, catching up", S.machine, g_join_frame); catchup_begin(); }
             S.join_result = r.bad ? DPERR_GENERIC : DP_OK;
             SetEvent(S.join_event);
         } else if (type == M_JOIN_FAIL) {
@@ -1179,6 +1181,7 @@ HRESULT ses_Close(void)
     S.open = FALSE; S.host = FALSE; S.host_peer = -1; S.async = FALSE; g_nbots = 0; g_bot_group = 0;
     S.map[0] = 0; S.mode[0] = 0; SecureZeroMemory(S.pass, sizeof S.pass);
     g_started = FALSE; g_frame = 0; g_dropin = FALSE; g_handover = 0; rec_clear(); dyn_reset();
+    catchup_end();
     inputgate_block(FALSE);
     memset(g_catchup, 0, sizeof g_catchup); memset(g_dropin_peer, 0, sizeof g_dropin_peer);
     while (S.nent) free_ent(S.ent[--S.nent]);
@@ -1477,6 +1480,25 @@ static void dropin_pump(void)
     }
 }
 
+/* drop-in joiner: catch-up progress 0..99 while recomputing the game, -1 when not catching up (catchup.c, fps.c).
+ * The target is the host's frame when we joined plus the frames the host played since (its frame period),
+ * or the handover frame once the host sent it. */
+int ses_catchup_progress(void)
+{
+    if (!g_dropin || (g_handover && g_frame >= g_handover)) return -1;
+    DWORD target = g_handover;
+    if (!target) {
+        BYTE *game = *(BYTE **)0x5EB4FC;                            /* game+0x34: ms per network frame (1 while catching up) */
+        DWORD ms = game && !IsBadReadPtr(game + 0x34, 4) ? *(DWORD *)(game + 0x34) : 0;
+        if (ms < 10 || ms > 200) ms = 40;                           /* the normal period was saved away: Normal speed */
+        target = g_join_frame + (GetTickCount() - g_join_tick) / ms;
+    }
+    if (!target) return 0;
+    DWORD f = g_frame < target ? g_frame : target;
+    int pct = (int)((unsigned long long)f * 100 / target);
+    return pct > 99 ? 99 : pct;
+}
+
 /* joining running games allowed: on unless GTA2_DROPIN=0 */
 BOOL ses_dropin_on(void)
 {
@@ -1510,6 +1532,7 @@ static void dropin_take(int k, int peer)
     w_u32(&b, S.nent);
     for (int i = 0; i < S.nent; i++) w_ent(&b, S.ent[i]);  /* the slot's entity too: the joiner's placeholder */
     w_u32(&b, 1);                                             /* drop-in */
+    w_u32(&b, g_frame);                                       /* the frame the joiner catches up to (progress) */
     net_send(peer, b.p, b.n); free(b.p);
     gl_log("dropin: connection %d takes over open slot %d (machine %u) at frame %lu, %d messages recorded", peer, k, m, g_frame, g_nrec);
 }
@@ -1531,7 +1554,8 @@ static BOOL dropin_keep_in(const BYTE *d, DWORD n)
     if (!g_dropin) return FALSE;
     frame_seen(d, n);
     BOOL live = g_handover && g_frame >= g_handover;
-    inputgate_block(!live);                                       /* catching up: no local input (the slot had none) */
+    inputgate_block(!live);
+    if (live) catchup_end();                                      /* the catch-up screen goes, sound back on */                                       /* catching up: no local input (the slot had none) */
     static DWORD saved_period;
     BYTE *game = *(BYTE **)0x5EB4FC;                                /* game object; +0x34 = ms per network frame */
     static int fast = -1;                                         /* GTA2_DROPIN_FAST=0: catch up at normal speed (test) */
