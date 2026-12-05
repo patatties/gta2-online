@@ -1258,8 +1258,10 @@ BOOL ses_dropin_on(void)
 static int dropin_free_slot(void)
 {
     if (!ses_dropin_on() || !S.host || !g_started) return -1;
-    for (int k = 0; k < g_nbots; k++) if (g_bot[k].peer < 0 && !g_bot[k].handover) return k;
-    return -1;
+    int best = -1;                            /* the lowest free place first (a place someone left included) */
+    for (int k = 0; k < g_nbots; k++)
+        if (g_bot[k].peer < 0 && !g_bot[k].handover && (best < 0 || g_bot[k].index < g_bot[best].index)) best = k;
+    return best;
 }
 
 /* host: connection `peer` joins the running game in open slot k */
