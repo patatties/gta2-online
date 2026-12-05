@@ -9,6 +9,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shlobj.h>
+#include <tlhelp32.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include "../dplay/pak.h"
@@ -18,6 +19,7 @@ static HANDLE g_pak;
 static pak_footer g_ft;
 static pak_entry *g_ent;
 static char **g_name;
+static char g_fill_file[MAX_PATH]; static DWORD g_fill_err;   /* fill_run: the file that could not be written */
 
 static void die(const char *fmt, ...)
 {
@@ -91,14 +93,52 @@ static void open_pak(void)
     }
 }
 
-static void extract(uint32_t i, const char *to)
+static BOOL extract(uint32_t i, const char *to)
 {
     uint8_t *b = malloc(g_ent[i].size ? g_ent[i].size : 1);
     if (!read_at(g_ent[i].data_off, b, g_ent[i].size)) die("GTA2.exe is damaged (%s).", g_name[i]);
     HANDLE f = CreateFileA(to, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-    if (f == INVALID_HANDLE_VALUE) die("Cannot write %s (error %lu).", to, GetLastError());
-    DWORD w; WriteFile(f, b, g_ent[i].size, &w, NULL); CloseHandle(f);
+    if (f == INVALID_HANDLE_VALUE) { free(b); return FALSE; }
+    DWORD w; BOOL ok = WriteFile(f, b, g_ent[i].size, &w, NULL) && w == g_ent[i].size; CloseHandle(f);
     free(b);
+    return ok;
+}
+
+/* a program still running from `dir` (GTA2 or GTA2 Manager whose launcher has gone, or that hangs): such a
+ * folder must not be cleared and written again */
+static DWORD running_from(const char *dir)
+{
+    char want[MAX_PATH];
+    if (!GetLongPathNameA(dir, want, sizeof want)) snprintf(want, sizeof want, "%s", dir);
+    size_t n = strlen(want);
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32 pe; pe.dwSize = sizeof pe;
+    DWORD found = 0;
+    for (BOOL more = Process32First(snap, &pe); more && !found; more = Process32Next(snap, &pe)) {
+        if (pe.th32ProcessID == GetCurrentProcessId()) continue;
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+        if (!h) continue;
+        char img[MAX_PATH]; DWORD len = sizeof img;
+        if (QueryFullProcessImageNameA(h, 0, img, &len) && len > n && img[n] == '\\' && !_strnicmp(img, want, n)) found = pe.th32ProcessID;
+        CloseHandle(h);
+    }
+    CloseHandle(snap);
+    return found;
+}
+
+/* clears `run` and writes the programs into it; FALSE when a file cannot be written (in use) */
+static BOOL fill_run(const char *run)
+{
+    delete_tree(run);                           /* leftovers of a session that crashed */
+    CreateDirectoryA(run, NULL);
+    /* the programs as files; for the data only the folders (the game may change into them) */
+    for (uint32_t i = 0; i < g_ft.count; i++) {
+        char p[MAX_PATH]; snprintf(p, sizeof p, "%s\\%s", run, g_name[i]);
+        mkdirs(p);
+        if ((g_ent[i].flags & PAK_EXTRACT) && !extract(i, p)) { g_fill_err = GetLastError(); snprintf(g_fill_file, sizeof g_fill_file, "%s", p); return FALSE; }
+    }
+    return TRUE;
 }
 
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
@@ -119,19 +159,21 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     if (GetEnvironmentVariableA("GTA2_TEST", tv, sizeof tv) && tv[0] == '1') g_runname = "GTA2-test-run";
     clean_old_runs(temp);
     /* Always the same folder, so Windows Firewall remembers its permission for gta2.exe (LAN games): it
-     * goes by program path. A second GTA2 at the same time gets its own folder. */
+     * goes by program path. A second GTA2 at the same time gets its own folder, and so does a start while
+     * something still runs from (or holds files in) the usual one: 2026-12-06 a hung GTA2 Manager (closed by
+     * Windows, its error-report copy kept the DLLs mapped) made every later start fail with "Cannot write
+     * ...\GTA2-run\d3dimm.dll (error 32)" although no launcher held the lock any more. */
     char lock[MAX_PATH]; snprintf(lock, sizeof lock, "%s%s.lock", temp, g_runname);
     HANDLE held = CreateFileA(lock, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, NULL);
-    if (held != INVALID_HANDLE_VALUE) snprintf(g_run, sizeof g_run, "%s%s", temp, g_runname);
-    else snprintf(g_run, sizeof g_run, "%s%s-%lu", temp, g_runname, GetCurrentProcessId());
-    delete_tree(g_run);                         /* leftovers of a session that crashed */
-    CreateDirectoryA(g_run, NULL);
-
-    /* the programs as files; for the data only the folders (the game may change into them) */
-    for (uint32_t i = 0; i < g_ft.count; i++) {
-        char p[MAX_PATH]; snprintf(p, sizeof p, "%s\\%s", g_run, g_name[i]);
-        mkdirs(p);
-        if (g_ent[i].flags & PAK_EXTRACT) extract(i, p);
+    char fixed[MAX_PATH]; snprintf(fixed, sizeof fixed, "%s%s", temp, g_runname);
+    BOOL ok = FALSE;
+    if (held != INVALID_HANDLE_VALUE && !running_from(fixed)) {
+        snprintf(g_run, sizeof g_run, "%s", fixed);
+        ok = fill_run(g_run);
+    }
+    if (!ok) {
+        snprintf(g_run, sizeof g_run, "%s%s-%lu", temp, g_runname, GetCurrentProcessId());
+        if (!fill_run(g_run)) { delete_tree(g_run); die("Cannot write %s (error %lu).", g_fill_file, g_fill_err); }
     }
     CloseHandle(g_pak);
 
@@ -150,6 +192,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     HANDLE port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
     JOBOBJECT_ASSOCIATE_COMPLETION_PORT acp = { job, port };
     BOOL use_job = job && port && SetInformationJobObject(job, JobObjectAssociateCompletionPortInformation, &acp, sizeof acp);
+    /* ending this launcher (it is "GTA2.exe" in Task Manager too) ends the game with it: no GTA2 left running
+     * from the run folder without a launcher to wait for it and clean up */
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim = { 0 };
+    lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (use_job) SetInformationJobObject(job, JobObjectExtendedLimitInformation, &lim, sizeof lim);
 
     STARTUPINFOA si; GetStartupInfoA(&si);       /* keeps the show state the launcher was started with */
     si.cb = sizeof si; si.lpReserved = NULL; si.lpDesktop = NULL; si.lpTitle = NULL; si.cbReserved2 = 0; si.lpReserved2 = NULL;

@@ -240,6 +240,12 @@ if ($Action -ne 'start' -and $pids.Count) {
     $Desk = 'Default'
     try { if ([TestDesk]::List('Default', $pids) -notmatch '\S') { $Desk = 'gta2-test' } } catch { }
 }
+# dialog actions wait up to 10 s for their window (a slow first start, e.g. a virus scan of the new build)
+function Invoke-Window([scriptblock]$b) {
+    for ($i = 0; ; $i++) {
+        try { return & $b } catch { if ($i -ge 40 -or "$_" -notmatch 'no window matching') { throw }; Start-Sleep -Milliseconds 250 }
+    }
+}
 switch ($Action) {
     'start' {
         $env:GTA2_TEST = '1'          # dplayx.dll test mode
@@ -310,10 +316,10 @@ switch ($Action) {
         "sent $(@($lines).Count) keys to pid $gp"
     }
     'click' { [TestDesk]::Click($Desk, $pids, $Title, $X, $Y, [bool]$Right) }
-    'cmd' { [TestDesk]::Cmd($Desk, $pids, $Title, $Id) }
-    'text' { [TestDesk]::SetText($Desk, $pids, $Title, $Id, $Text) }
-    'tab' { [TestDesk]::Tab($Desk, $pids, $Title, $Id) }
-    'select' { [TestDesk]::Select($Desk, $pids, $Title, $Id, $X) }
+    'cmd' { Invoke-Window { [TestDesk]::Cmd($Desk, $pids, $Title, $Id) } }
+    'text' { Invoke-Window { [TestDesk]::SetText($Desk, $pids, $Title, $Id, $Text) } }
+    'tab' { Invoke-Window { [TestDesk]::Tab($Desk, $pids, $Title, $Id) } }
+    'select' { Invoke-Window { [TestDesk]::Select($Desk, $pids, $Title, $Id, $X) } }
     'stop' {
         foreach ($p in $pids) { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue }
         Start-Sleep -Milliseconds 300

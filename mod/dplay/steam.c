@@ -57,7 +57,7 @@ static struct {
     uint64_t list_call; DWORD last_list;     /* lobby browser: public lobby list request */
     char lobby_data[NKEYS_ALL];              /* lobby data last set (only changes go to Steam) */
     uint64_t targets[MAX_TARGETS]; int ntargets;
-    struct { uint64_t sid; DWORD last; BOOL used; } peers[MAX_SPEERS];
+    struct { uint64_t sid; DWORD last; BOOL used; DWORD est, est_at; } peers[MAX_SPEERS];   /* est: bytes sent, for net_pending without GetSessionConnectionInfo */
     CRITICAL_SECTION lock;
     HANDLE thread;
     DWORD last_friends;
@@ -102,6 +102,7 @@ static struct {
     void *(SAPI *NU)(void);
     void (SAPI *InitRelay)(void *);
     void (SAPI *SetDebugOutput)(void *, int, void (__cdecl *)(int, const char *));
+    int (SAPI *SessionInfo)(void *, const NetIdentity *, void *, void *);   /* GetSessionConnectionInfo (optional) */
 } st;
 
 static void __cdecl steamnet_debug(int level, const char *msg)
@@ -169,6 +170,7 @@ static int peer_of(uint64_t sid, BOOL create)
     for (int i = 0; i < MAX_SPEERS; i++)
         if (!st.peers[i].used) {
             st.peers[i].used = TRUE; st.peers[i].sid = sid; st.peers[i].last = GetTickCount();
+            st.peers[i].est = 0; st.peers[i].est_at = GetTickCount();
             return STEAM_PEER_BASE + i;
         }
     return -1;
@@ -187,7 +189,38 @@ BOOL steam_send_peer(int peer, const void *data, DWORD len)
     int i = peer - STEAM_PEER_BASE;
     if (!st.ready || i < 0 || i >= MAX_SPEERS || !st.peers[i].used) return FALSE;
     NetIdentity id = identity(st.peers[i].sid);
-    return st.SendMessageToUser(st.nm, &id, data, len, SEND_RELIABLE, 0) == 1;   /* k_EResultOK */
+    int r = st.SendMessageToUser(st.nm, &id, data, len, SEND_RELIABLE, 0);
+    if (r == 1) {                                                                /* k_EResultOK */
+        if (!st.SessionInfo) { steam_pending(peer); st.peers[i].est += len; }
+        return TRUE;
+    }
+    static int logged;                   /* 25 = k_EResultLimitExceeded: the connection's send buffer is full */
+    if (logged++ < 20) gl_log("steam: send of %lu bytes to connection %d refused (result %d)", len, peer, r);
+    return FALSE;
+}
+
+/* bytes waiting to go to a connection (sent but not acknowledged included). Steam keeps at most 512 KB per
+ * connection by default and refuses more (k_EResultLimitExceeded): the drop-in feed stays well below that. */
+DWORD steam_pending(int peer)
+{
+    int i = peer - STEAM_PEER_BASE;
+    if (!st.ready || i < 0 || i >= MAX_SPEERS || !st.peers[i].used) return 0;
+    DWORD now = GetTickCount();
+    if (st.SessionInfo) {
+        /* SteamNetConnectionRealTimeStatus_t: +40 m_cbPendingReliable, +44 m_cbSentUnackedReliable (ints before
+         * the first 64-bit field at +48, so the offsets do not depend on packing) */
+        static BYTE info[4096];
+        int32_t q[64];
+        memset(q, 0, sizeof q);
+        NetIdentity id = identity(st.peers[i].sid);
+        int state = st.SessionInfo(st.nm, &id, info, q);
+        if (state > 0) return (DWORD)q[10] + (DWORD)q[11];
+    }
+    /* estimate: what we sent, minus 128 KB/s (Steam's lowest default send rate) since */
+    DWORD gone = (now - st.peers[i].est_at) * 128;
+    st.peers[i].est = st.peers[i].est > gone ? st.peers[i].est - gone : 0;
+    st.peers[i].est_at = now;
+    return st.peers[i].est;
 }
 
 void steam_send_to(uint64_t sid, const void *data, DWORD len)
@@ -581,6 +614,7 @@ BOOL steam_start(void)
     st.me = st.GetSteamID(st.user);
     st.appid = st.GetAppID(st.utils);
     /* Steam's networking reports why a connection fails (relay, NAT, timeouts) in our log */
+    st.SessionInfo = (void *)GetProcAddress(st.dll, "SteamAPI_ISteamNetworkingMessages_GetSessionConnectionInfo");
     st.SetDebugOutput = (void *)GetProcAddress(st.dll, "SteamAPI_ISteamNetworkingUtils_SetDebugOutputFunction");
     if (st.SetDebugOutput) st.SetDebugOutput(st.NU(), 5 /* k_ESteamNetworkingSocketsDebugOutputType_Msg */, steamnet_debug);
     st.InitRelay(st.NU());

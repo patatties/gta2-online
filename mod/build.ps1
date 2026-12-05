@@ -45,7 +45,7 @@ if ($Fresh -or -not (Test-Path (Join-Path $GameDir 'gta2.exe'))) {
 # ---- 2. dplayx.dll
 $cc = $null
 foreach ($d in (Join-Path $mod 'tools\llvm-mingw'), $env:LLVM_MINGW, 'F:\GAMES\FIFA 98\mod\tools\llvm-mingw') {
-    if ($d -and (Test-Path (Join-Path $d 'bin\i686-w64-mingw32-clang.exe'))) { $cc = Join-Path $d 'bin\i686-w64-mingw32-clang.exe'; break }
+    if ($d -and (Test-Path -LiteralPath "$d\bin\i686-w64-mingw32-clang.exe")) { $cc = Join-Path $d 'bin\i686-w64-mingw32-clang.exe'; break }
 }
 if (-not $cc) { throw 'llvm-mingw not found: unpack an llvm-mingw ucrt-x86_64 release to mod\tools\llvm-mingw' }
 $skipSrc = @($env:GTA2_BUILD_EXCLUDE -split ',' | Where-Object { $_ })   # work in progress left out, e.g. 'fps.c'

@@ -15,7 +15,8 @@
 
 #define MAGIC 0x31443247u   /* "G2D1" */
 enum { M_QUERY = 1, M_INFO, M_JOIN, M_JOIN_OK, M_JOIN_FAIL, M_ADD, M_DEL, M_DATA, M_NAME, M_SESS, M_GADD, M_GDEL,
-       M_APP, M_CHAT, M_BYE, M_HANDOVER, M_SLOT };   /* M_SLOT: dynamic player slots, see "dynamic slots" */
+       M_APP, M_CHAT, M_BYE, M_HANDOVER, M_SLOT,     /* M_SLOT: dynamic player slots, see "dynamic slots" */
+       M_RECS, M_PROGRESS };                         /* drop-in: batched recording feed; the joiner's catch-up frame */
 
 /* ---------------------------------------------------------------- state */
 
@@ -320,7 +321,10 @@ static DWORD g_join_frame, g_join_tick;      /* drop-in joiner: the host's frame
 static DWORD g_handover;                      /* client: frame from which its own messages go out */
 static void rec_add(DPID from, DPID to, const void *d, DWORD n);
 static void rec_clear(void);
+static DWORD g_host_heard;                    /* client: when the host last sent us anything */
+static BOOL g_feed_seen, g_replay_gave_up;    /* drop-in joiner: the recording feed began; replay input given up */
 static void dropin_pump(void);
+static void dropin_joiner_tick(void);
 static int dropin_free_slot(void);
 static void dropin_take(int k, int peer);
 
@@ -344,6 +348,9 @@ static struct {
     DWORD last; BOOL has_last;                /* dynamic slots: last frame the bot ticked for this place */
     BOOL explicit_;                           /* dynamic slots: next bot frame is an explicit 01 with buttons 0 */
     BOOL joined;                              /* dynamic slots: the occupy event for the joiner went out */
+    DWORD feed_start, feed_done, feed_bytes;  /* drop-in: feed began / first reached the live end; bytes sent */
+    DWORD jframe, jtime; BOOL jseen;          /* drop-in: the joiner's last reported catch-up frame, when */
+    DWORD feed_log; int refused;              /* drop-in: last progress line; batches the transport refused */
 } g_bot[MAX_BOTS];
 static void bots_add(DPID group);
 static void bots_on_send(DPID from, DPID to, const BYTE *d, DWORD n);
@@ -454,6 +461,24 @@ static void apply(BYTE type, RBuf *r, int from_peer)
         DWORD tick = r_u32(r);
         int idx = r_u8(r), occ = r_u8(r);
         if (!r->bad) slots_event(tick, idx, occ);
+        break;
+    }
+    case M_RECS: {                            /* drop-in joiner: a batch of the recording (see dropin_pump) */
+        DWORD n = r_u32(r);
+        for (DWORD i = 0; i < n && !r->bad; i++) {
+            if (r_u8(r) == 1) {               /* slot event */
+                DWORD tick = r_u32(r);
+                int idx = r_u8(r), occ = r_u8(r);
+                if (!r->bad) slots_event(tick, idx, occ);
+                continue;
+            }
+            DPID from = r_u32(r), to = r_u32(r);
+            DWORD size = r_u32(r);
+            const BYTE *d = r_raw(r, size);
+            if (!r->bad && !dyn_own_input(from, to, d, size)) { rec_add(from, to, d, size); deliver_app(from, to, d, size); }
+        }
+        if (r->bad) gl_log("dropin: damaged recording batch");
+        g_feed_seen = TRUE;
         break;
     }
     case M_CHAT: {
@@ -908,6 +933,13 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
                 LeaveCriticalSection(&S.lock);
                 return;
             }
+            if (type == M_PROGRESS) {                       /* drop-in joiner: how far its catch-up is */
+                DWORD f = r_u32(&r);
+                for (int k = 0; k < g_nbots; k++)
+                    if (g_bot[k].peer == peer && !r.bad) { g_bot[k].jframe = f; g_bot[k].jtime = GetTickCount(); g_bot[k].jseen = TRUE; }
+                LeaveCriticalSection(&S.lock);
+                return;
+            }
             /* a drop-in joiner's player is the slot's placeholder already: its entity messages change nothing */
             if (g_dropin_peer[peer] && type == M_GADD && g_catchup[peer] == 2) {
                 g_catchup[peer] = 1; g_feed_at[peer] = GetTickCount();
@@ -935,6 +967,7 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
             send_out(&b, peer);
         }
     } else if (peer == S.host_peer) {
+        g_host_heard = GetTickCount();
         if (type == M_JOIN_OK) {
             S.machine = (WORD)r_u32(&r);
             r_desc(&r, &S.desc, S.name, NULL);
@@ -945,7 +978,7 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
             }
             g_dropin = !r.bad && r.at + 4 <= r.n && r_u32(&r) == 1;          /* joined a running game */
             g_join_frame = g_dropin && r.at + 4 <= r.n ? r_u32(&r) : 0; g_join_tick = GetTickCount();
-            g_frame = 0; g_handover = 0;
+            g_frame = 0; g_handover = 0; g_feed_seen = FALSE; g_replay_gave_up = FALSE;
             if (g_dropin) { gl_log("dropin: joined a running game as machine %u at host frame %lu, catching up", S.machine, g_join_frame); catchup_begin(); }
             S.join_result = r.bad ? DPERR_GENERIC : DP_OK;
             SetEvent(S.join_event);
@@ -996,6 +1029,7 @@ void net_on_tick(void)
 {
     EnterCriticalSection(&S.lock);
     if (S.host && S.open && g_started) { dropin_pump(); dyn_watchdog(); }
+    if (!S.host && S.open && g_dropin) dropin_joiner_tick();
     if (S.async && GetTickCount() - S.last_query > 1000) {
         S.last_query = GetTickCount();
         WBuf b = w_begin(M_QUERY); w_guid(&b, &S.query_app);
@@ -1451,32 +1485,117 @@ static void rec_clear(void)
     free(g_rec); g_rec = NULL; g_nrec = g_caprec = 0;
 }
 
-/* host, transport thread: feed joiners the recording; hand the slot over once they have it all */
+/* host: give up a drop-in joiner that does not catch up (lock held); its slot is open again */
+static void dropin_abort(int k, const char *why)
+{
+    int p = g_bot[k].peer;
+    gl_log("dropin: giving up the joiner of slot %d (%s): at frame %lu of %lu, %d of %d messages fed, %lu KB",
+           k, why, g_bot[k].jframe, g_frame, g_bot[k].cursor, g_nrec, g_bot[k].feed_bytes >> 10);
+    g_bot[k].peer = -1; g_bot[k].cursor = 0; g_bot[k].handover = 0;
+    if (p >= 0) { S.peer_machine[p] = 0; g_catchup[p] = 0; g_dropin_peer[p] = 0; net_close_peer(p); }
+}
+
+/* host, transport thread (lock held): feed joiners the recording, paced to what the connection takes, and hand
+ * the place over once the joiner has caught up.
+ *
+ * 2026-12-06 (Steam, a 3-minute game, 29658 recorded messages): the old feed sent up to 20000 messages per call,
+ * one reliable Steam message each, without looking at the result. ISteamNetworkingMessages keeps at most 512 KB
+ * per connection ("Connection already has 524287 bytes pending, cannot queue any more messages"): the rest of the
+ * recording and the handover were dropped, the joiner replayed up to the gap and hung, the host waited for it at
+ * the handover frame (1 s after feeding, not after catching up) and dropped it 4 s later. Now:
+ *  - the recording goes in batches (M_RECS, up to FEED_BATCH bytes, ~12 bytes per frame message instead of a
+ *    whole transport message each), and only while the connection has less than FEED_WINDOW bytes waiting
+ *    (net_pending); a batch the transport refuses is sent again later (the cursor only moves on success);
+ *  - the joiner reports its catch-up frame (M_PROGRESS, 4x a second); the handover frame is chosen once the whole
+ *    recording is out and the joiner is within a second of the host, so the host never waits for a joiner
+ *    that is still recomputing;
+ *  - a joiner that stops reporting for 20 s or has not caught up after 3 minutes is given up (slot open again). */
+#define FEED_BATCH (8 * 1024)
+#define FEED_WINDOW (64 * 1024)
 static void dropin_pump(void)
 {
+    static int unpaced = -1;          /* GTA2_TEST_FEED_UNPACED=1 (test only): the old feed, to show what it loses */
+    if (unpaced < 0) { char v[4]; unpaced = test_env("GTA2_TEST_FEED_UNPACED", v, sizeof v) && v[0] == '1'; }
+    DWORD now = GetTickCount();
     for (int k = 0; k < g_nbots; k++) {
         int p = g_bot[k].peer;
         if (p < 0 || g_catchup[p] != 1) continue;        /* 2 = its player is not in the game group yet */
-        if (GetTickCount() - g_feed_at[p] < 3000) continue;   /* let its lobby settle, as in a normal join */
-        for (int sent = 0; g_bot[k].cursor < g_nrec && sent < 20000; g_bot[k].cursor++) {
-            Rec *r = &g_rec[g_bot[k].cursor];
-            if (r->from == REC_SLOT) {                               /* dynamic slots: a slot event, same position */
-                WBuf b = w_begin(M_SLOT); w_u32(&b, *(DWORD *)r->data); w_u8(&b, r->data[4]); w_u8(&b, r->data[5]);
-                net_send(p, b.p, b.n); free(b.p); sent++;
-                continue;
-            }
-            /* the place's own messages: with dynamic slots they are the joiner's recorded input (someone may have
-             * played the place before); without, the joiner's own game makes these */
-            if (r->from == g_bot[k].id && !dyn_on()) continue;
-            WBuf b = w_begin(M_APP); w_u32(&b, r->from); w_u32(&b, r->to); w_blob(&b, r->data, r->size);
-            net_send(p, b.p, b.n); free(b.p); sent++;
+        if (now - g_feed_at[p] < 3000) continue;         /* let its lobby settle, as in a normal join */
+        if (!g_bot[k].feed_start) {
+            g_bot[k].feed_start = now;
+            gl_log("dropin: feeding slot %d: %d messages recorded (frame %lu)%s", k, g_nrec, g_frame, unpaced ? " UNPACED (test)" : "");
         }
-        if (g_bot[k].cursor < g_nrec) continue;
-        g_bot[k].handover = g_frame + 25;                            /* about a second ahead */
-        WBuf b = w_begin(M_HANDOVER); w_u32(&b, g_bot[k].handover);
-        net_send(p, b.p, b.n); free(b.p);
+        while (g_bot[k].cursor < g_nrec && (unpaced || net_pending(p) < FEED_WINDOW)) {
+            int at = g_bot[k].cursor, n = 0;
+            WBuf b = w_begin(M_RECS); w_u32(&b, 0);
+            for (; g_bot[k].cursor < g_nrec && b.n < FEED_BATCH; g_bot[k].cursor++) {
+                Rec *r = &g_rec[g_bot[k].cursor];
+                if (r->from == REC_SLOT) {                           /* dynamic slots: a slot event, same position */
+                    w_u8(&b, 1); w_u32(&b, *(DWORD *)r->data); w_u8(&b, r->data[4]); w_u8(&b, r->data[5]); n++;
+                    continue;
+                }
+                /* the place's own messages: with dynamic slots they are the joiner's recorded input (someone may
+                 * have played the place before); without, the joiner's own game makes these */
+                if (r->from == g_bot[k].id && !dyn_on()) continue;
+                w_u8(&b, 0); w_u32(&b, r->from); w_u32(&b, r->to); w_blob(&b, r->data, r->size); n++;
+            }
+            *(DWORD *)(b.p + 5) = (DWORD)n;
+            BOOL ok = !n || net_send(p, b.p, b.n);
+            if (ok) g_bot[k].feed_bytes += n ? b.n : 0;
+            free(b.p);
+            if (!ok) {
+                if (g_bot[k].refused++ < 5) gl_log("dropin: slot %d: the connection refused a batch of %lu bytes (pending %lu), sending it again later",
+                                                   k, b.n, net_pending(p));
+                if (!unpaced) { g_bot[k].cursor = at; break; }  /* the old feed just went on */
+            }
+        }
+        BOOL all = g_bot[k].cursor >= g_nrec;
+        if (all && !g_bot[k].feed_done) {
+            g_bot[k].feed_done = now;
+            gl_log("dropin: slot %d: recording fed (%d messages, %lu KB in %lu ms)", k, g_nrec, g_bot[k].feed_bytes >> 10, now - g_bot[k].feed_start);
+        }
+        if (now - g_bot[k].feed_log >= 2000) {
+            g_bot[k].feed_log = now;
+            gl_log("dropin: slot %d: joiner at frame %lu of %lu, fed %d of %d messages (%lu KB), %lu bytes waiting in the connection",
+                   k, g_bot[k].jseen ? g_bot[k].jframe : 0, g_frame, g_bot[k].cursor, g_nrec, g_bot[k].feed_bytes >> 10, net_pending(p));
+        }
+        DWORD heard = g_bot[k].jseen ? g_bot[k].jtime : g_bot[k].feed_start;
+        if (now - heard > 20000) { dropin_abort(k, "no catch-up report for 20 s"); continue; }
+        if (now - g_bot[k].feed_start > 180000) { dropin_abort(k, "not caught up after 3 minutes"); continue; }
+        /* the handover: everything fed and the joiner within a second of the host (unpaced test: at once, as before) */
+        if (!all || (!unpaced && (!g_bot[k].jseen || (LONG)(g_frame - g_bot[k].jframe) > 25))) continue;
+        DWORD h = g_frame + 25;                                      /* about a second ahead */
+        WBuf b = w_begin(M_HANDOVER); w_u32(&b, h);
+        BOOL ok = net_send(p, b.p, b.n); free(b.p);
+        if (!ok && !unpaced) continue;                               /* the connection is full: next tick */
+        g_bot[k].handover = h;
         g_catchup[p] = 0;                                            /* from now on the normal relay */
-        gl_log("dropin: slot %d fed %d messages, handover at frame %lu (now %lu)", k, g_nrec, g_bot[k].handover, g_frame);
+        gl_log("dropin: slot %d fed %d messages, joiner at frame %lu, handover at frame %lu (now %lu), %lu ms after the feed began",
+               k, g_nrec, g_bot[k].jframe, h, g_frame, now - g_bot[k].feed_start);
+    }
+}
+
+/* drop-in joiner, transport thread (lock held): report the catch-up frame to the host; leave when the host has
+ * gone quiet (a lost feed used to leave the joiner's game waiting for ever) */
+static void dropin_joiner_tick(void)
+{
+    static DWORD last, logged;
+    DWORD now = GetTickCount();
+    if (!g_handover && now - last >= 250 && S.host_peer >= 0) {
+        last = now;
+        WBuf b = w_begin(M_PROGRESS); w_u32(&b, g_frame);
+        net_send(S.host_peer, b.p, b.n); free(b.p);
+        if (now - logged >= 2000) { logged = now; gl_log("dropin: catching up, at frame %lu", g_frame); }
+    }
+    /* armed once the feed began, until the handover (after it the normal session timeouts apply) */
+    if (S.host_peer >= 0 && g_feed_seen && !g_handover && now - g_host_heard > 15000) {
+        gl_log("dropin: nothing from the host for 15 s (at frame %lu, handover %lu): leaving the game", g_frame, g_handover);
+        int hp = S.host_peer;
+        S.host_peer = -1;
+        net_close_peer(hp);
+        queue(sysmsg(DPSYS_SESSIONLOST));
+        S.join_result = DPERR_CONNECTIONLOST;
+        SetEvent(S.join_event);
     }
 }
 
@@ -1524,6 +1643,8 @@ static void dropin_take(int k, int peer)
                                                  machine BOT_MACHINE + k, or the machine of a player who left) */
     S.peer_machine[peer] = m; g_catchup[peer] = 2;   /* 2: wait until its player is in the game group */ g_dropin_peer[peer] = 1;
     g_bot[k].peer = peer; g_bot[k].cursor = 0; g_bot[k].handover = 0; g_bot[k].joined = FALSE;
+    g_bot[k].feed_start = g_bot[k].feed_done = g_bot[k].feed_bytes = g_bot[k].feed_log = 0;
+    g_bot[k].jframe = g_bot[k].jtime = 0; g_bot[k].jseen = FALSE; g_bot[k].refused = 0;
     WBuf b = w_begin(M_JOIN_OK);
     w_u32(&b, m);
     DPSESSIONDESC2 d = S.desc;
@@ -1876,9 +1997,12 @@ BOOL ses_replay_input(DWORD frame, DWORD *input)
          * question, chat, radio), and Esc + Enter of a player who quit would make this machine quit too */
         if (frame < g_nhist) { *input = g_hist[frame] & ~0x3FF000u; LeaveCriticalSection(&S.lock); return TRUE; }
         DWORD have = g_nhist;
+        BOOL gone = !S.open || S.host_peer < 0;
         LeaveCriticalSection(&S.lock);
-        if (GetTickCount() - start > 15000) {
-            gl_log("slots: no recorded input for frame %lu (have %lu), buttons 0", frame, have);
+        /* the host gone, or the recording stopped: no waiting at every later frame (that froze the game) */
+        if (gone || g_replay_gave_up || GetTickCount() - start > 15000) {
+            if (!g_replay_gave_up) gl_log("slots: no recorded input for frame %lu (have %lu%s), buttons 0 from now on", frame, have, gone ? ", host gone" : "");
+            g_replay_gave_up = TRUE;
             *input = 0;
             return TRUE;
         }

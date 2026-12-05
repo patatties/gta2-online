@@ -83,6 +83,13 @@ FRAGS, TIME LIMIT, COPS, GAME SPEED; JOINER LOBBY), USING IDIRECTPLAY3 (UNICODE)
       saves written, two instances at once, cleanup after exit. Existing saves/settings copied once by hand
 - [x] Icon: taken from gta2.exe at build time (not stored in the repo)
 - [ ] Network game from the single exe (same dplayx.dll; not run yet)
+- [x] "Cannot write ...\GTA2-run\d3dimm.dll (error 32)" at every start (user, 2026-12-06): GTA2 Manager had hung
+      and was closed by Windows ("stopped interacting"); the error-report copy of it (a 0-thread "gta2 manager.exe"
+      child) kept the Manager's DLLs in GTA2-run mapped, while the lock file was free. The launcher now uses its
+      own GTA2-run-<pid> when a program still runs from GTA2-run or a file there cannot be written, and the game
+      job ends with the launcher (ending "GTA2.exe" in Task Manager no longer leaves the game running without it). Tested: D3DImm.dll in GTA2-test-run held open -> the game ran from GTA2-test-run-<pid>
+- [ ] Why GTA2 Manager hung and why four gta2.exe starts after the failed join did nothing (log: only the start
+      lines, no intro movie) is not known yet
 - [ ] dgVoodooCpl is not in GTA2.exe (its changes would be lost with the temporary folder)
 - [x] Single exe: OPTIONS in the main menu started GTA2 Manager with "No language files could be found". Cause:
       with an 8.3 %TEMP% (C:\Users\LONGNA~1\...) gta2.exe runs from C:\Users\LONGNA~1\...\GTA2-run and starts the
@@ -111,8 +118,24 @@ No world state on the wire: pure input lockstep, so a late joiner can recompute 
       only the members before its place, the rest follow its own ADDPLAYERTOGROUP (else GTA2 numbered it twice: NULL
       ped crash at 0x433BA0). Proven with the desync detector: in sync for 15 checkpoints incl. the joiner moving
 - [x] Drop-in: the joiner's name replaces "Open slot" on the other machines (netnames.c writes it into GTA2's three name copies: NetPlay player table, Player +0x83C, GameSession end-screen names; host end screen shows it, still in sync)
-- [x] Drop-in on by default (GTA2_DROPIN=0 turns it off) after 3-player test: in sync for 18 checkpoints`r`n- [ ] Drop-in over Steam: user test with two accounts
 - [ ] Drop-in catch-up screen (2026-12-05, catchup.c): a Steam joiner saw the whole match so far fast-forwarded (that is the recompute from the recording, with sound). While catching up the joiner now sees a black "Joining the game" screen with progress (painted on the DirectDraw back buffer just before Blt/Flip, testmode.c hooks, also outside test mode), the game draws at most 5 times per second (faster recompute) and this program's audio sessions are muted until the handover. JOIN_OK carries the host's frame for the progress. Compiles; still to test: dropin.ps1 -Sync (in sync, screen shown, sound back) and Steam with two accounts
+- [x] Drop-in on by default (GTA2_DROPIN=0 turns it off) after 3-player test: in sync for 18 checkpoints
+- [x] Drop-in over Steam into a long game failed (user, 2026-12-06, ~3.5 min game, 29658 recorded messages): the
+      host sent the whole recording in two bursts, one reliable Steam message per game message, without checking
+      the result. ISteamNetworkingMessages keeps at most 512 KB per connection ("Connection already has 524287 bytes
+      pending, cannot queue any more messages"): the rest of the recording and the handover were lost, the joiner
+      replayed up to the gap and hung; the host waited for it at the handover frame (set 1 s after feeding, not
+      after catching up) and dropped it 4 s later. Fixed (session.c dropin_pump, net.c/steam.c net_pending): the
+      recording goes in batches (M_RECS, 8 KB, ~13 bytes per game message), only while the connection has under
+      64 KB waiting (Steam: GetSessionConnectionInfo pending + unacked reliable bytes), a refused batch is sent
+      again; the joiner reports its catch-up frame (M_PROGRESS, 4x/s) and the handover is chosen only when it is
+      within 1 s of the host; a joiner without reports for 20 s or not caught up after 3 min is given up (slot open
+      again). Joiner: leaves the game (session lost) when the host is silent for 15 s after the feed began, and
+      stops waiting 15 s per frame for missing recorded input (that froze the game). Test: GTA2_TEST_SENDCAP=<bytes/s>
+      makes LAN connections behave like a Steam connection on a slow link (512 KB buffer, refused = lost);
+      GTA2_TEST_FEED_UNPACED=1 runs the old feed for comparison
+- [x] Drop-in feed pacing tested (2026-12-06, laptop): `dropin.ps1 -Sync -Wait 150` with GTA2_TEST_SENDCAP=50000 (Steam-like 512 KB buffer, 50 KB/s): 10999 messages / 161 KB fed in 1.9 s in 8 KB batches, the host waited for the joiner's catch-up reports, handover at frame 1854, in sync for 18 checkpoints. The joiner's 15 s "host silent" exit only applies before the handover
+- [ ] Drop-in over Steam: user test with two accounts (let the host play a few minutes before the join)
 - [x] A player who leaves becomes an open slot again (2026-12-06, dynamic player slots below)
 - [x] No sound in the user's game (2026-12-05): test runs of the single exe ran from the same %TEMP%\GTA2-run\gta2.exe and set its session volume to 0%; Windows keeps that per exe path. Test runs now use %TEMP%\GTA2-test-run, and a normal start sets the game's own session back to 100% when it is below 5% or muted
 - [x] 60 fps drawing in network games too (2026-12-05, mod/dplay/fps.c): the network part of RunGameFrame runs the same calls in the same order, with blended extra draws between ticks and while the blocking receive waits for the other players (hooks at 0x46278F, 0x462794, 0x40C255); ticks stay at the game's rate (25/s at Normal), no extra draws during drop-in catch-up. LAN 2 instances with keys: 25.0 ticks/s, ~60 draws/s on both, in sync; drop-in: in sync for 14 checkpoints (host waiting 90% of each tick for the joiner, still 60 draws/s)
@@ -219,10 +242,8 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
 
 ## Open from 2026-12-06 (development paused by the user)
 
-- [ ] Steam drop-in hangs: the joiner catches up and then hangs, never gets into the game (user test with a second account). Suspected: the host feeds the whole recording at once and the Steam send buffer overflows. Unfinished, untested fix on local branch `steamfix` (worktree ..\GTA2-steamfix): feed pacing, launcher fallback, lobby text
-- [ ] Launcher: 'Cannot write ...\GTA2-run\d3dimm.dll (error 32)' when a previous session still holds the run folder; must fall back to its own GTA2-run-<pid> folder
-- [ ] Lobby still says 'Players Required: 6' although games start with 1-6 players
 - [ ] Public release 0.4.0 (dynamic players, lobby browser, passwords, version check, 60 fps in MP, menu version, auto-update) after the Steam drop-in fix; release notes: 0.3.0 users update by hand once
+- [x] Tests on a second PC (laptop, 2026-12-06): build.ps1 finds llvm-mingw through LLVM_MINGW without failing on a      missing drive; the test helper waits up to 10 s for a dialog window (slow first start); in test mode GTA2      Manager's ShellExecute of gta2.exe was refused on the invisible desktop (SE_ERR_ACCESSDENIED), testmode.c now      logs it and starts the game with CreateProcess instead
 
 ## To do – other
 

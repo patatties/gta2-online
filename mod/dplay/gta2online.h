@@ -109,6 +109,7 @@ void net_close_peers(void);
 void net_close_peer(int peer);
 int net_connect(DWORD ip, WORD port);
 BOOL net_send(int peer, const void *data, DWORD len);
+DWORD net_pending(int peer);           /* bytes waiting to go to a connection (drop-in feed pacing) */
 void net_broadcast(const void *data, DWORD len);
 void net_send_udp(const struct sockaddr_in *to, const void *data, DWORD len);
 WORD net_tcp_port(void);
@@ -118,6 +119,7 @@ BOOL steam_present(void);
 BOOL steam_start(void);
 int steam_connect(unsigned long long sid);
 BOOL steam_send_peer(int peer, const void *data, DWORD len);
+DWORD steam_pending(int peer);
 void steam_send_to(unsigned long long sid, const void *data, DWORD len);
 void steam_close_peer(int peer);
 void steam_close_peers(void);
