@@ -104,6 +104,17 @@ static BOOL loopback_only(void)
     return GetEnvironmentVariableA("GTA2_TEST", t, sizeof t) && t[0] == '1';
 }
 
+/* Test runs can use their own discovery ports (GTA2_TEST_LANPORT=<base>, test mode only), so parallel test runs
+   from other folders on this PC never see each other's games. */
+static int lan_port(void)
+{
+    static int base;
+    char v[16];
+    if (!base) base = loopback_only() && GetEnvironmentVariableA("GTA2_TEST_LANPORT", v, sizeof v) && atoi(v) > 1024 && atoi(v) < 65000
+        ? atoi(v) : GTA2_LAN_PORT;
+    return base;
+}
+
 BOOL net_lan_start(void)
 {
     if (g_run) return TRUE;
@@ -121,11 +132,11 @@ BOOL net_lan_start(void)
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = bind_ip;
     int port;
-    for (port = GTA2_LAN_PORT; port < GTA2_LAN_PORT + GTA2_LAN_PORTS; port++) {
+    for (port = lan_port(); port < lan_port() + GTA2_LAN_PORTS; port++) {
         a.sin_port = htons((u_short)port);
         if (!bind(g_udp, (struct sockaddr *)&a, sizeof a)) break;
     }
-    if (port == GTA2_LAN_PORT + GTA2_LAN_PORTS) gl_log("net: no free discovery port (%d)", WSAGetLastError());
+    if (port == lan_port() + GTA2_LAN_PORTS) gl_log("net: no free discovery port (%d)", WSAGetLastError());
 
     g_listen = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     a.sin_port = 0;
@@ -169,7 +180,7 @@ void net_broadcast(const void *data, DWORD len)
 {
     struct sockaddr_in a = { 0 };
     a.sin_family = AF_INET;
-    for (int port = GTA2_LAN_PORT; port < GTA2_LAN_PORT + GTA2_LAN_PORTS; port++) {
+    for (int port = lan_port(); port < lan_port() + GTA2_LAN_PORTS; port++) {
         a.sin_port = htons((u_short)port);
         if (!loopback_only()) {
             a.sin_addr.s_addr = INADDR_BROADCAST;

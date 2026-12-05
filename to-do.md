@@ -69,6 +69,7 @@ FRAGS, TIME LIMIT, COPS, GAME SPEED; JOINER LOBBY), USING IDIRECTPLAY3 (UNICODE)
 - [ ] Steam invite from inside the game (overlay invite dialog), e.g. on a lobby button
 - [ ] Test: two PCs on a real LAN (Windows will ask once to allow gta2.exe through the firewall), then Steam with two accounts
 - [ ] Full network game (frag/tag/score) without desync
+- [x] Desync detector for tests (2026-12-05, mod/dplay/syncprobe.c + mod/test/synccheck.ps1): GTA2_SYNCPROBE=1 logs every 100 game ticks the tick counter, rand() state, player ped positions, car/ped counts and a hash over all car/ped positions; `lan2.ps1 -Sync` / `dropin.ps1 -Sync` compare the processes by tick. LAN 2 instances with keys: in sync (9 checkpoints); `-Nudge 250` (joiner rand changed once): DESYNC reported at tick 300; drop-in: the joiner recomputes ticks 100..900 identical to the host, in sync for 15 checkpoints. `-LanPort` (GTA2_TEST_LANPORT, test mode only) keeps parallel test runs from joining each other's games
 
 ## Single exe (2026-12-04)
 
