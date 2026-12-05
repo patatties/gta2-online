@@ -2,6 +2,7 @@
  * them. Every patch checks the original bytes first and is skipped (and logged) when they differ. */
 #include "gta2online.h"
 #include <string.h>
+#include <mmsystem.h>   /* timeBeginPeriod */
 
 typedef struct {
     const char *exe;             /* process the patch belongs to */
@@ -32,6 +33,9 @@ void patches_apply(void)
     char exe[MAX_PATH];
     GetModuleFileNameA(NULL, exe, sizeof exe);
     const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
+    /* GTA2 never sets the Windows timer to 1 ms: with the default 15.6 ms steps its 33 ms frames took up to
+     * 47 ms (about 21 fps; a network game measured ~24 ticks/s). 1 ms timer while the game runs. */
+    if (!_stricmp(base, "gta2.exe")) timeBeginPeriod(1);
     for (size_t i = 0; i < sizeof g_patches / sizeof *g_patches; i++) {
         const Patch *p = &g_patches[i];
         if (_stricmp(base, p->exe)) continue;
