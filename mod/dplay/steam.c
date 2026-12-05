@@ -63,6 +63,8 @@ static struct {
     uint64_t (SAPI *FriendByIndex)(void *, int, int);
     bool (SAPI *FriendGamePlayed)(void *, uint64_t, FriendGameInfo *);
     const char *(SAPI *FriendName)(void *, uint64_t);
+    const char *(SAPI *FriendRP)(void *, uint64_t, const char *);
+    void (SAPI *RequestFriendRP)(void *, uint64_t);
     bool (SAPI *SetRichPresence)(void *, const char *, const char *);
     void (SAPI *ClearRichPresence)(void *);
     void *(SAPI *MM)(void);
@@ -80,7 +82,14 @@ static struct {
     uint32_t (SAPI *GetAppID)(void *);
     void *(SAPI *NU)(void);
     void (SAPI *InitRelay)(void *);
+    void (SAPI *SetDebugOutput)(void *, int, void (__cdecl *)(int, const char *));
 } st;
+
+static void __cdecl steamnet_debug(int level, const char *msg)
+{
+    static int count;                    /* enough to see a failing connection, not a flood */
+    if (count++ < 400) gl_log("steamnet[%d]: %s", level, msg);
+}
 
 static NetIdentity identity(uint64_t sid)
 {
@@ -123,8 +132,12 @@ static void scan_friends(void)
     for (int i = 0; i < n; i++) {
         uint64_t f = st.FriendByIndex(st.friends, i, 4);
         FriendGameInfo gi;
-        if (st.FriendGamePlayed(st.friends, f, &gi) && (uint32_t)(gi.game & 0xFFFFFF) == st.appid && gi.lobby)
-            add_target(f, "friend in a lobby:");
+        if (!st.FriendGamePlayed(st.friends, f, &gi) || (uint32_t)(gi.game & 0xFFFFFF) != st.appid) continue;
+        if (gi.lobby) { add_target(f, "friend in a lobby:"); continue; }
+        /* Steam does not always show a friend's lobby: a host also says so in its rich presence */
+        const char *rp = st.FriendRP(st.friends, f, "gta2");
+        if (rp && !strcmp(rp, "host")) add_target(f, "friend hosting (rich presence):");
+        else st.RequestFriendRP(st.friends, f);
     }
 }
 
@@ -184,6 +197,11 @@ void steam_query(const void *data, DWORD len)
 {
     if (!st.ready) return;
     EnterCriticalSection(&st.lock);
+    static DWORD logged;                 /* once per 10 s: the game asks every second */
+    if (GetTickCount() - logged > 10000) {
+        logged = GetTickCount();
+        gl_log("steam: find games -> %d friend(s)%s", st.ntargets, st.ntargets ? "" : " (no friend of yours is hosting a GTA2 game, or Steam does not show it yet)");
+    }
     for (int i = 0; i < st.ntargets; i++) steam_send_to(st.targets[i], data, len);
     LeaveCriticalSection(&st.lock);
 }
@@ -199,6 +217,7 @@ void steam_host(BOOL on, const WCHAR *game_name)
         WideCharToMultiByte(CP_UTF8, 0, game_name ? game_name : L"", -1, st.lobby_name, sizeof st.lobby_name, NULL, NULL);
         st.lobby_call = st.CreateLobby(st.mm, 1 /* friends only */, 6);
         st.SetRichPresence(st.friends, "status", "Hosting a GTA2 network game");
+        st.SetRichPresence(st.friends, "gta2", "host");      /* found by friends even when Steam hides the lobby */
         gl_log("steam: hosting, creating a friends-only lobby");
     } else if (!on && st.hosting) {
         st.hosting = FALSE;
@@ -247,12 +266,20 @@ static void callbacks(void)
                 } else gl_log("steam: creating the lobby failed");
             }
         } else if (cb.id == CB_MSG_SESSION_REQUEST) {
-            st.AcceptSession(st.nm, (NetIdentity *)cb.param);
+            NetIdentity *id = (NetIdentity *)cb.param;
+            bool ok = st.AcceptSession(st.nm, id);
+            gl_log("steam: connection request from %s: %s", id->type == ID_STEAMID ? st.FriendName(st.friends, id->u.steamid) : "?",
+                   ok ? "accepted" : "ACCEPT FAILED");
         } else if (cb.id == CB_MSG_SESSION_FAILED) {
-            /* SteamNetworkingMessagesSessionFailed_t starts with SteamNetConnectionInfo_t, which starts with the identity */
+            /* SteamNetworkingMessagesSessionFailed_t = SteamNetConnectionInfo_t: identity (136), user data, listen
+             * socket, remote address (18, packed), pad, POP ids, state at 176, end reason at 180, debug text at 184 */
             NetIdentity *id = (NetIdentity *)cb.param;
             int p = id->type == ID_STEAMID ? peer_of(id->u.steamid, FALSE) : -1;
-            gl_log("steam: connection to %s failed", id->type == ID_STEAMID ? st.FriendName(st.friends, id->u.steamid) : "?");
+            int32_t state, reason;
+            memcpy(&state, cb.param + 176, 4); memcpy(&reason, cb.param + 180, 4);
+            char dbg[129]; memcpy(dbg, cb.param + 184, 128); dbg[128] = 0;
+            gl_log("steam: connection to %s failed (state %d, reason %d: %s)", id->type == ID_STEAMID ? st.FriendName(st.friends, id->u.steamid) : "?",
+                   state, reason, dbg);
             if (p >= 0) { st.peers[p - STEAM_PEER_BASE].used = FALSE; if (g_nlost < MAX_SPEERS) g_lost[g_nlost++] = p; }
         } else if (cb.id == CB_LOBBY_JOIN) {           /* accepted an invite in the Steam overlay */
             uint64_t f;
@@ -327,6 +354,7 @@ BOOL steam_start(void)
     SF(Friends, "SteamAPI_SteamFriends_v017") SF(PersonaName, "SteamAPI_ISteamFriends_GetPersonaName")
     SF(FriendCount, "SteamAPI_ISteamFriends_GetFriendCount") SF(FriendByIndex, "SteamAPI_ISteamFriends_GetFriendByIndex")
     SF(FriendGamePlayed, "SteamAPI_ISteamFriends_GetFriendGamePlayed") SF(FriendName, "SteamAPI_ISteamFriends_GetFriendPersonaName")
+    SF(FriendRP, "SteamAPI_ISteamFriends_GetFriendRichPresence") SF(RequestFriendRP, "SteamAPI_ISteamFriends_RequestFriendRichPresence")
     SF(SetRichPresence, "SteamAPI_ISteamFriends_SetRichPresence") SF(ClearRichPresence, "SteamAPI_ISteamFriends_ClearRichPresence")
     SF(MM, "SteamAPI_SteamMatchmaking_v009") SF(CreateLobby, "SteamAPI_ISteamMatchmaking_CreateLobby")
     SF(LeaveLobby, "SteamAPI_ISteamMatchmaking_LeaveLobby") SF(SetLobbyData, "SteamAPI_ISteamMatchmaking_SetLobbyData")
@@ -352,6 +380,9 @@ BOOL steam_start(void)
     st.user = st.User(); st.friends = st.Friends(); st.mm = st.MM(); st.nm = st.NM(); st.utils = st.Utils();
     st.me = st.GetSteamID(st.user);
     st.appid = st.GetAppID(st.utils);
+    /* Steam's networking reports why a connection fails (relay, NAT, timeouts) in our log */
+    st.SetDebugOutput = (void *)GetProcAddress(st.dll, "SteamAPI_ISteamNetworkingUtils_SetDebugOutputFunction");
+    if (st.SetDebugOutput) st.SetDebugOutput(st.NU(), 5 /* k_ESteamNetworkingSocketsDebugOutputType_Msg */, steamnet_debug);
     st.InitRelay(st.NU());
     st.ready = TRUE;
     scan_friends();

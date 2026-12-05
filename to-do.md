@@ -61,6 +61,9 @@ FRAGS, TIME LIMIT, COPS, GAME SPEED; JOINER LOBBY), USING IDIRECTPLAY3 (UNICODE)
       does not own it (SteamAPI_Init: "ConnectToGlobalUser failed"); friends could not buy it either.
       steam_appid.txt in the folder can override it (then every player needs the same)
 - [x] Lower latency (v0.2.0, 2026-12-04): GTA2 waits each frame until every player's packets are in, so delay per message counts. Steam: sends without Nagle delay (k_nSteamNetworkingSend_NoNagle), receive thread checks every 1 ms with a 1 ms Windows timer while a Steam player is connected (was Sleep(1)/Sleep(10) at 15.6 ms resolution). LAN was already event-driven with TCP_NODELAY. LAN 2-instance test passed, Steam host/lobby OK; effect on a real Steam game still to measure
+- [ ] **Steam join between two accounts fails (2026-12-05):** the joiner finds the host (`friend in a lobby`) and sends "find games"; the host gets the session but ~11 s later logs `connection to <friend> failed` (Steam's 10 s connect timeout), so no answer reaches the joiner and the list stays empty. v0.2.1 logs the session request/accept, the failure reason + debug text, and Steam's own networking messages (`steamnet[..]`); next: run host + join again and read both logs
+- [x] Discovery fallback: a host also sets rich presence `gta2=host`; a friend playing the app with that value is a target even when Steam hides the lobby (v0.2.1)
+- [x] Default player name: a legendary criminal (mod/dplay/names.c), the same for the whole session (GTA2_SESSION_NAME shared by Manager and game), until the player types a name (v0.2.1)
 - [ ] Steam join test: needs a second Steam account / a friend (Steam cannot deliver messages to yourself;
       tested on one PC: Steam start, lobby creation, rich presence, Steam name)
 - [ ] Steam invite from inside the game (overlay invite dialog), e.g. on a lobby button

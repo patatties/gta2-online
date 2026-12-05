@@ -401,6 +401,86 @@ void portreg_override_dword(const char *key, const char *name, DWORD value)
     if (g_nover < 8) { lstrcpynA(g_over[g_nover].key, key, 64); lstrcpynA(g_over[g_nover].name, name, 64); g_over[g_nover++].value = value; }
 }
 
+/* Default player name: a random well-known criminal (names.c), one per session. GTA2 Manager and
+   every gta2.exe it starts share it through GTA2_SESSION_NAME, which child processes inherit; a
+   fresh start (launcher or Manager) picks a new one. The last generated name is kept in our own key
+   of the settings file (never the real registry), so a name the player typed is told apart from it
+   and kept forever. */
+#define OWN_KEY "HKEY_LOCAL_MACHINE\\SOFTWARE\\DMA Design Ltd\\gta2-online"
+static char g_session_name[16];   /* at most 15 characters: fits GTA2's name fields */
+static BOOL g_name_logged;
+
+/* REG_SZ value as a C string; "" when missing */
+static void value_str(const RegValue *v, char *out, size_t cap)
+{
+    out[0] = 0;
+    if (!v || v->type != REG_SZ || !v->size) return;
+    size_t n = v->size < cap ? v->size : cap - 1;
+    memcpy(out, v->data, n);
+    out[n] = 0;
+}
+
+static void generated_name(char *out, size_t cap)
+{
+    RegKey *k = find_key(OWN_KEY);
+    value_str(k ? find_value(k, "GeneratedPlayerName") : NULL, out, cap);
+}
+
+/* once per process, at load: the name of the session, or a new one */
+static void pick_session_name(void)
+{
+    char e[64];
+    DWORD n = GetEnvironmentVariableA("GTA2_SESSION_NAME", e, sizeof e);
+    if (n && n < sizeof e) {
+        int j = 0;
+        for (int i = 0; e[i] && j < (int)sizeof g_session_name - 1; i++)
+            if (e[i] >= 0x20 && e[i] < 0x7f) g_session_name[j++] = e[i];
+        while (j && g_session_name[j - 1] == ' ') j--;
+        g_session_name[j] = 0;
+        if (j) return;
+    }
+    char prev[64];
+    generated_name(prev, sizeof prev);
+    lstrcpynA(g_session_name, criminal_name_random(prev), sizeof g_session_name);
+    SetEnvironmentVariableA("GTA2_SESSION_NAME", g_session_name);
+}
+
+/* TRUE when the player never typed a name of their own (lock held): missing, empty, the computer
+   name (GTA2 Manager's default), the Steam name earlier versions put there, or our last generated name */
+static BOOL name_is_default(const RegValue *v)
+{
+    char cur[256], s[64];
+    value_str(v, cur, sizeof cur);
+    if (!cur[0]) return TRUE;
+    DWORD sn = sizeof s;
+    if (GetComputerNameA(s, &sn) && !_stricmp(cur, s)) return TRUE;
+    generated_name(s, sizeof s);
+    if (s[0] && !_stricmp(cur, s)) return TRUE;
+    const char *steam = steam_name();      /* only to recognise the old default, never used as the name */
+    if (steam) {
+        WCHAR w[64];
+        if (!MultiByteToWideChar(CP_UTF8, 0, steam, -1, w, 64)) w[0] = 0;
+        w[63] = 0;
+        if (!WideCharToMultiByte(CP_ACP, 0, w, -1, s, sizeof s, NULL, NULL)) s[0] = 0;
+        s[19] = 0;                         /* earlier versions cut it to 19 characters */
+        if (s[0] && !_stricmp(cur, s)) return TRUE;
+    }
+    return FALSE;
+}
+
+/* stores this session's name as PlayerName and GeneratedPlayerName (lock held), so the file stays
+   consistent even when GTA2 Manager does not write the name back */
+static void set_session_name(const char *network_key)
+{
+    DWORD len = (DWORD)strlen(g_session_name) + 1;
+    char s[64];
+    RegKey *k = find_key(network_key);
+    value_str(k ? find_value(k, "PlayerName") : NULL, s, sizeof s);
+    if (strcmp(s, g_session_name)) { set_value(get_key(network_key), "PlayerName", REG_SZ, (BYTE *)g_session_name, len); g_dirty = TRUE; }
+    generated_name(s, sizeof s);
+    if (strcmp(s, g_session_name)) { set_value(get_key(OWN_KEY), "GeneratedPlayerName", REG_SZ, (BYTE *)g_session_name, len); g_dirty = TRUE; }
+}
+
 static LONG WINAPI h_RegQueryValueExA(HKEY h, LPCSTR name, LPDWORD res, LPDWORD type, LPBYTE data, LPDWORD size)
 {
     (void)res;
@@ -418,13 +498,10 @@ static LONG WINAPI h_RegQueryValueExA(HKEY h, LPCSTR name, LPDWORD res, LPDWORD 
     RegKey *k = find_key(path);
     RegValue *v = k ? find_value(k, name) : NULL;
     LONG r = ERROR_FILE_NOT_FOUND;
-    /* Steam games: the player name is the Steam name, as long as the name is still the default
-       (GTA2 Manager fills in the computer name) */
-    const char *sn = NULL;
     if (name && !_stricmp(name, "PlayerName") && strlen(path) > 8 && !_stricmp(path + strlen(path) - 8, "\\Network")) {
         /* the game reads the name before it picks the connection: start Steam now when it is the
            protocol chosen in GTA2 Manager (UseProtocold = the Steam service provider) */
-        RegValue *proto = find_value(k, "UseProtocold");
+        RegValue *proto = k ? find_value(k, "UseProtocold") : NULL;
         if (proto && proto->size == sizeof(GUID) && IsEqualGUID((GUID *)proto->data, &GTA2_SP_STEAM)) {
             LeaveCriticalSection(&g_lock);
             steam_start();
@@ -432,21 +509,12 @@ static LONG WINAPI h_RegQueryValueExA(HKEY h, LPCSTR name, LPDWORD res, LPDWORD 
             k = find_key(path);
             v = k ? find_value(k, name) : NULL;
         }
-        sn = steam_name();
-    }
-    if (sn) {
-        char pc[64] = "";
-        DWORD pcn = sizeof pc;
-        GetComputerNameA(pc, &pcn);
-        if (!v || v->type != REG_SZ || !v->size || !_stricmp((char *)v->data, pc)) {
-            WCHAR w[64];
-            char a[64];
-            MultiByteToWideChar(CP_UTF8, 0, sn, -1, w, 64);
-            WideCharToMultiByte(CP_ACP, 0, w, -1, a, sizeof a, NULL, NULL);
-            a[19] = 0;                                   /* the name box takes about 20 characters */
-            gl_log("registry: player name = Steam name '%s'", a);
+        /* the player never typed a name of their own: this session's random criminal name */
+        if (g_session_name[0] && name_is_default(v)) {
+            set_session_name(path);
+            if (!g_name_logged) { g_name_logged = TRUE; gl_log("registry: player name = random criminal '%s'", g_session_name); }
             LeaveCriticalSection(&g_lock);
-            return copy_out(REG_SZ, (BYTE *)a, (DWORD)strlen(a) + 1, type, data, size);
+            return copy_out(REG_SZ, (BYTE *)g_session_name, (DWORD)strlen(g_session_name) + 1, type, data, size);
         }
     }
     if (v) r = copy_out(v->type, v->data, v->size, type, data, size);
@@ -579,6 +647,7 @@ void portreg_init(const char *game_dir)
     real_RegCloseKey = (void *)GetProcAddress(adv, "RegCloseKey");
     real_RegEnumKeyA = (void *)GetProcAddress(adv, "RegEnumKeyA");
     load_file();
+    pick_session_name();
 
     static const HookDef hooks[] = {
         { "advapi32.dll", "RegOpenKeyExA", (void *)h_RegOpenKeyExA },
