@@ -37,6 +37,27 @@ BOOL patches_widescreen(void)
     return !_stricmp(base, "gta2 manager.exe") && !memcmp((void *)0x409150, "\x90\x90", 2) && !memcmp((void *)0x4091CA, "\x90\x90", 2);
 }
 
+/* Main menu (frontend start page): GTA2 draws L"GTA2 V%d.%d" at the bottom (sub_457920, 9.6f:
+ * swprintf(buf, 0x57361C, major, minor) then the menu text function). Its push of the format string
+ * gets our own format with the mod's version appended, so it shows in the game's own font, for
+ * troubleshooting. Frontend only: that function draws menu pages, nothing in a level or a network game. */
+static const WCHAR g_menu_version_fmt[] = L"GTA2 V%d.%d   GTA2 ONLINE " GTA2_VERSION;   /* the menu font has no lower case or "-" */
+
+static void patch_menu_version(void)
+{
+    BYTE *at = (BYTE *)0x457961;                 /* push 0x57361C */
+    static const BYTE orig[] = { 0x68, 0x1C, 0x36, 0x57, 0x00 };
+    if (memcmp(at, orig, sizeof orig) || wcscmp((const WCHAR *)0x57361C, L"GTA2 V%d.%d")) {
+        gl_log("patch skipped (bytes differ): main menu mod version");
+        return;
+    }
+    DWORD fmt = (DWORD)(ULONG_PTR)g_menu_version_fmt, old;
+    VirtualProtect(at + 1, 4, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(at + 1, &fmt, 4);
+    VirtualProtect(at + 1, 4, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, 5);
+}
+
 void patches_apply(void)
 {
     char exe[MAX_PATH];
@@ -44,7 +65,7 @@ void patches_apply(void)
     const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
     /* GTA2 never sets the Windows timer to 1 ms: with the default 15.6 ms steps its 33 ms frames took up to
      * 47 ms (about 21 fps; a network game measured ~24 ticks/s). 1 ms timer while the game runs. */
-    if (!_stricmp(base, "gta2.exe")) timeBeginPeriod(1);
+    if (!_stricmp(base, "gta2.exe")) { timeBeginPeriod(1); patch_menu_version(); }
     for (size_t i = 0; i < sizeof g_patches / sizeof *g_patches; i++) {
         const Patch *p = &g_patches[i];
         if (_stricmp(base, p->exe)) continue;

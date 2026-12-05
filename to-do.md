@@ -84,6 +84,8 @@ FRAGS, TIME LIMIT, COPS, GAME SPEED; JOINER LOBBY), USING IDIRECTPLAY3 (UNICODE)
 - [x] Icon: taken from gta2.exe at build time (not stored in the repo)
 - [ ] Network game from the single exe (same dplayx.dll; not run yet)
 - [ ] dgVoodooCpl is not in GTA2.exe (its changes would be lost with the temporary folder)
+- [ ] Single exe: OPTIONS in the main menu starts GTA2 Manager, which says "No language files could be found"
+      (the folder build opens it normally; seen 2026-12-05 in a -Hidden test)
 
 ## Drop-in / drop-out (dev branch, 2026-12-05)
 
@@ -116,7 +118,9 @@ No world state on the wire: pure input lockstep, so a late joiner can recompute 
 
 ## From the user's programming rules (2026-12-05, see CLAUDE.md)
 
-- [ ] Mod version small in the game's main menu (GTA2 Manager has it already)
+- [x] Mod version small in the game's main menu (GTA2 Manager has it already): "GTA2 V9.6   GTA2 ONLINE 0.3.0"
+      at the bottom of the start page, the game's own format string swapped in memory (patches.c; upper case:
+      the menu font has no lower case or "-"). Tested folder build + single exe (-Hidden)
 - [ ] Public mod auto-updates at start: the installed dplayx.dll checks the latest gta2-online release and updates itself (opt-out)
 - [ ] Lobby browser: public Steam games (Spacewar lobby list) besides friends-only, so people can find running games
 - [x] Test helper: background (invisible desktop, volume 0) by default in gta2.ps1/lan2/dropin/bots; `-Visible` only on request
