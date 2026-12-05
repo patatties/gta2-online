@@ -12,6 +12,9 @@
 #define GTA2_VERSION_RAW 0.0.0
 #endif
 #define GTA2_VERSION STR(GTA2_VERSION_RAW)
+#define WSTR2(x) L## #x
+#define WSTR(x) WSTR2(x)
+#define GTA2_VERSION_W WSTR(GTA2_VERSION_RAW)
 
 /* main.c */
 extern char g_game_dir[MAX_PATH];
@@ -59,6 +62,12 @@ void unlock_levels(const char *dir);
 
 /* managerui.c */
 void managerui_init(void);
+void managerui_update_notice(void);   /* an update was installed: the version label says so */
+
+/* update.c: the public mod updates itself from the latest GitHub release (background thread, next start) */
+void update_init(void);
+void update_status(char *out, size_t cap);
+const char *update_ready(void);       /* version installed for the next start, or NULL */
 
 /* improvements.c: GTA2 Manager's "Improvements" tab (what this mod adds, and what is on now) */
 void improvements_add(HWND sheet);

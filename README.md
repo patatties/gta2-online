@@ -48,6 +48,13 @@ connection for the first install (dgVoodoo2 is downloaded from its official rele
 4. Start **`gta2 manager.exe`**: Video for the resolution, Network for LAN/Steam games, then GTA2 or
    *Start Network Game*.
 
+**Updates:** at start, GTA2 Manager (or `gta2.exe` when started on its own) checks the latest release here
+in the background and installs a newer version for the next start. It downloads only this mod's zip from
+its GitHub release, checks GitHub's SHA-256 digest and that the zip's `dplayx.dll` is that version, and
+replaces only the mod's own files (the old ones stay as `*.gta2online-old` until the next start). Offline,
+the game simply starts. To turn it off, create an empty file named **`no-update`** in the GTA2 folder (or
+set `GTA2_NOUPDATE=1`).
+
 To remove the mod, double-click **`uninstall.cmd`**: it puts back what was replaced. Your saves (`player\`)
 and `gta2-settings.ini` stay.
 
@@ -90,7 +97,7 @@ The installer is unpacked without running it. The build makes:
 
 | Path | What |
 |------|------|
-| `mod/dplay` | the mod: our `dplayx.dll` (DirectPlay replacement with LAN/Steam, open slots and drop-in, portable settings, renderer and Manager fixes, zoom, 60 fps, test mode) |
+| `mod/dplay` | the mod: our `dplayx.dll` (DirectPlay replacement with LAN/Steam, open slots and drop-in, portable settings, renderer and Manager fixes, zoom, 60 fps, self-update, test mode) |
 | `mod/package` | install and uninstall scripts and the readme of the release zip |
 | `mod/launcher` | launcher of the one-file `GTA2.exe` (`mod/dplay/vfs.c` serves the game data from the exe) |
 | `mod/tools` | installer and InstallShield cabinet extractors, `pack.ps1` (builds `GTA2.exe`) |
