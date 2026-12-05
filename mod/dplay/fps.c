@@ -90,7 +90,8 @@ static BYTE *g_cam_ptr;                /* view camera recorded at the last tick 
 static LONG g_cam_prev[4], g_cam_cur[4];      /* x, y, z, zoom (zoom as left by zoom.c) */
 static int g_cam_valid;                /* 2: prev and cur are both from this camera */
 
-static struct { DWORD ticks, draws, extra, sleeps, sprites, snaps, misses; } g_st;
+static long long g_draw_cost = 2000;    /* us a draw takes (recent peak, decays): an extra draw must end before the tick */
+static struct { DWORD ticks, draws, extra, sleeps, sprites, snaps, misses, late; long long draw_max; } g_st;
 static long long g_st_start;
 
 static long long now_us(void)
@@ -235,7 +236,11 @@ static void draw_blended(int extra)
         cam_blend = 1;
     }
 
+    long long t0 = now_us();
     ((Void_t)A_DRAW)();
+    long long cost = now_us() - t0;
+    g_draw_cost = cost > g_draw_cost * 7 / 8 ? cost : g_draw_cost * 7 / 8;
+    if (cost > g_st.draw_max) g_st.draw_max = cost;
 
     if (cam_blend) memcpy(cam, save, CAM_SIZE);
     g_alpha = -1;
@@ -251,9 +256,10 @@ static void stats(void)
     if (t - g_st_start < 10000000) return;
     long long ms = (t - g_st_start) / 1000;   /* rates in 1/10 per second, integer only */
 #define PER_S10(n) (unsigned long)((long long)(n) * 10000 / ms)
-    gl_log("fps: %lu ms: ticks/s %lu.%lu, draws/s %lu.%lu (extra %lu.%lu), sleeps/s %lu, blended sprites %lu, snaps %lu, table misses %lu",
+    gl_log("fps: %lu ms: ticks/s %lu.%lu, draws/s %lu.%lu (extra %lu.%lu), sleeps/s %lu, late ticks %lu, longest draw %lu us, blended sprites %lu, snaps %lu, table misses %lu",
            (unsigned long)ms, PER_S10(g_st.ticks) / 10, PER_S10(g_st.ticks) % 10, PER_S10(g_st.draws) / 10, PER_S10(g_st.draws) % 10,
-           PER_S10(g_st.extra) / 10, PER_S10(g_st.extra) % 10, PER_S10(g_st.sleeps) / 10, g_st.sprites, g_st.snaps, g_st.misses);
+           PER_S10(g_st.extra) / 10, PER_S10(g_st.extra) % 10, PER_S10(g_st.sleeps) / 10, g_st.late, (unsigned long)g_st.draw_max,
+           g_st.sprites, g_st.snaps, g_st.misses);
 #undef PER_S10
     memset(&g_st, 0, sizeof g_st);
     g_st_start = t;
@@ -275,6 +281,7 @@ static BOOL __cdecl fps_run_frame(void)
     if (G_FORCE_UPDATE || G_SKIP_DRAW) updated = TRUE;
 
     if (updated) {
+        if (G_MAX_FRAMERATE && (long)(time - G_NEXT_TICK) > 2) g_st.late++;   /* tick started more than 2 ms late */
         if (!G_MIN_FRAMERATE) G_NEXT_TICK = time;
         if (G_INPUTS_PEND) {
             ((Void_t)A_INPUTS)();
@@ -301,7 +308,8 @@ static BOOL __cdecl fps_run_frame(void)
         /* waiting for the next tick: extra frame, or rest */
         long long t = now_us();
         long to_tick = (long)(G_NEXT_TICK - timeGetTime());
-        if (t - g_last_draw >= g_draw_us - 500 && to_tick > 3) {
+        /* only when the draw (which may wait for vsync) ends before the next tick: ticks must not slip */
+        if (t - g_last_draw >= g_draw_us - 500 && (long long)to_tick * 1000 > g_draw_cost + 1500) {
             draw_blended(1);
             drew = TRUE;
         } else if (to_tick >= 2 && g_last_draw + g_draw_us - t >= 2000) {
