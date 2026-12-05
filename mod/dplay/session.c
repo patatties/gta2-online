@@ -11,6 +11,7 @@
 #include <string.h>
 #include <objbase.h>
 #include <dplay.h>
+#include <bcrypt.h>
 
 #define MAGIC 0x31443247u   /* "G2D1" */
 enum { M_QUERY = 1, M_INFO, M_JOIN, M_JOIN_OK, M_JOIN_FAIL, M_ADD, M_DEL, M_DATA, M_NAME, M_SESS, M_GADD, M_GDEL,
@@ -477,6 +478,77 @@ static void apply(BYTE type, RBuf *r, int from_peer)
     (void)from_peer;
 }
 
+/* ---------------------------------------------------------------- game password
+ *
+ * A host may protect its game with a password (GTA2 passes none: the "Password" field passui.c adds to the
+ * "Network GTA2" dialog sets it). Password games are still listed, marked "(password)"; joining one asks for
+ * the password (passui.c). The password never goes on the wire, into Steam lobby data or the log: a join
+ * carries SHA-256("gta2-online password" | session instance GUID | password in UTF-16), and the host compares
+ * it with its own. The check comes before any slot is taken, so a drop-in into a running game needs it too. */
+
+static WCHAR g_host_pass[64];                  /* the password field when Create was pressed */
+static HRESULT pass_join(const Found *f, const WCHAR *app_pw);
+
+/* host dialog (passui.c): the password for the next game created here, "" = none */
+void ses_set_host_password(const WCHAR *pw)
+{
+    ensure_init();
+    EnterCriticalSection(&S.lock);
+    lstrcpynW(g_host_pass, pw ? pw : L"", 64);
+    LeaveCriticalSection(&S.lock);
+}
+
+static BOOL pass_hash(const GUID *inst, const WCHAR *pw, BYTE out[32])
+{
+    static const char tag[] = "gta2-online password";
+    BCRYPT_ALG_HANDLE alg;
+    BCRYPT_HASH_HANDLE h;
+    BOOL ok = FALSE;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0) != 0) return FALSE;
+    if (BCryptCreateHash(alg, &h, NULL, 0, NULL, 0, 0) == 0) {
+        ok = BCryptHashData(h, (PUCHAR)tag, sizeof tag - 1, 0) == 0 && BCryptHashData(h, (PUCHAR)inst, sizeof *inst, 0) == 0 &&
+             BCryptHashData(h, (PUCHAR)pw, (ULONG)(wcslen(pw) * 2), 0) == 0 && BCryptFinishHash(h, out, 32, 0) == 0;
+        BCryptDestroyHash(h);
+    }
+    BCryptCloseAlgorithmProvider(alg, 0);
+    return ok;
+}
+
+/* host (lock held), a JOIN after its plain password field: the hash that follows it (older versions sent the
+ * plain text only, a DirectPlay application could too). TRUE when the game has no password or it matches. */
+static BOOL pass_join_ok(RBuf *r, const WCHAR *plain)
+{
+    if (!S.pass[0]) return TRUE;
+    BOOL ok = plain && plain[0] && !wcscmp(plain, S.pass);
+    if (!ok && !r->bad && r->at < r->n) {
+        DWORD n = 0;
+        BYTE *got = r_blob(r, &n), want[32];
+        ok = got && n == 32 && pass_hash(&S.desc.guidInstance, S.pass, want) && !memcmp(got, want, 32);
+        free(got);
+    }
+    if (!ok) gl_log("session: join refused: wrong password");
+    return ok;
+}
+
+/* game list: a password game's name gets "(password)" (fits the 32 characters a Steam entry shows of it) */
+static void pass_mark(Found *f)
+{
+    if (!f->haspass) return;
+    WCHAR n[64];
+    _snwprintf(n, 64, L"%.21ls (password)", f->name);
+    n[63] = 0;
+    lstrcpynW(f->name, n, 64);
+}
+
+/* joiner: JOIN for game `inst` with password `pw` (only its hash goes out) */
+static void pass_join_msg(WBuf *b, const GUID *inst, const WCHAR *pw)
+{
+    BYTE hash[32];
+    w_guid(b, inst);
+    w_wstr(b, L"");                            /* plain field: always empty */
+    if (pw && pw[0] && pass_hash(inst, pw, hash)) w_blob(b, hash, 32);
+}
+
 /* ---------------------------------------------------------------- transport callbacks (net thread) */
 
 static BOOL g_steam;          /* transport of this process: Steam (TRUE) or LAN, set by InitializeConnection */
@@ -689,9 +761,9 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
             WCHAR *pass = r_wstr(&r);
             HRESULT fail = DP_OK;
             if (!S.open || !IsEqualGUID(&inst, &S.desc.guidInstance)) fail = DPERR_NOSESSIONS;
+            else if (!pass_join_ok(&r, pass)) fail = DPERR_INVALIDPASSWORD;   /* checked before any slot: drop-in too */
             else if (S.desc.dwFlags & (DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED)) fail = DPERR_NONEWPLAYERS;
             else if (S.desc.dwMaxPlayers && player_count() >= S.desc.dwMaxPlayers) fail = DPERR_NONEWPLAYERS;
-            else if (S.pass[0] && (!pass || wcscmp(pass, S.pass))) fail = DPERR_INVALIDPASSWORD;
             int slot = -1;
             if (fail == DPERR_NONEWPLAYERS && (slot = dropin_free_slot()) >= 0) fail = DP_OK;   /* running game, open slot */
             free(pass);
@@ -859,8 +931,8 @@ HRESULT ses_EnumSessions(BOOL w, DPSESSIONDESC2 *sd, DWORD timeout, LPDPENUMSESS
                 if (f->desc.dwFlags & (DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED)) continue;
                 if (f->desc.dwMaxPlayers && f->desc.dwCurrentPlayers >= f->desc.dwMaxPlayers) continue;
             }
-            if (f->haspass && !(flags & DPENUMSESSIONS_PASSWORDREQUIRED)) continue;
-            list[n++] = *f;
+            /* password games are listed too (GTA2 never asks for them): marked, the password is asked on Join */
+            list[n] = *f; pass_mark(&list[n++]);
         }
         LeaveCriticalSection(&S.lock);
         for (int i = 0; i < n; i++) {
@@ -896,13 +968,13 @@ HRESULT ses_Open(BOOL w, DPSESSIONDESC2 *sd, DWORD flags)
         CoCreateGuid(&S.desc.guidInstance);
         WCHAR *n = app_str(w ? (void *)sd->lpszSessionName : (void *)sd->lpszSessionNameA, w);
         WCHAR *pw = app_str(w ? (void *)sd->lpszPassword : (void *)sd->lpszPasswordA, w);
-        lstrcpynW(S.name, n ? n : L"", 64); lstrcpynW(S.pass, pw ? pw : L"", 64);
+        lstrcpynW(S.name, n ? n : L"", 64); lstrcpynW(S.pass, pw && pw[0] ? pw : g_host_pass, 64);   /* GTA2 passes none: the dialog field */
         free(n); free(pw);
         S.desc.lpszSessionName = NULL; S.desc.lpszPassword = NULL;
         S.host = TRUE; S.open = TRUE; S.machine = 1; S.next_machine = 2; S.counter = 0;
         if (g_steam) steam_host(TRUE, S.name);
         memset(S.peer_machine, 0, sizeof S.peer_machine);
-        gl_log("session: hosting '%ls', max %lu players, flags %lX, user %lX %lX %lX %lX", S.name, S.desc.dwMaxPlayers,
+        gl_log("session: hosting '%ls'%s, max %lu players, flags %lX, user %lX %lX %lX %lX", S.name, S.pass[0] ? " with a password" : "", S.desc.dwMaxPlayers,
                S.desc.dwFlags, S.desc.dwUser1, S.desc.dwUser2, S.desc.dwUser3, S.desc.dwUser4);
         LeaveCriticalSection(&S.lock);
         return DP_OK;
@@ -914,16 +986,22 @@ HRESULT ses_Open(BOOL w, DPSESSIONDESC2 *sd, DWORD flags)
     if (i == S.nfound) { LeaveCriticalSection(&S.lock); gl_log("session: join: unknown session"); return DPERR_NOSESSIONS; }
     f = S.found[i];
     LeaveCriticalSection(&S.lock);
+    WCHAR *pw = app_str(w ? (void *)sd->lpszPassword : (void *)sd->lpszPasswordA, w);
+    HRESULT r = pass_join(&f, pw);
+    free(pw);
+    return r;
+}
 
-    int peer = f.sid ? steam_connect(f.sid) : net_connect(f.ip, f.port);
+/* joiner: one JOIN to the host of f, with password pw (NULL/"" = none) */
+static HRESULT join_once(const Found *f, const WCHAR *pw)
+{
+    int peer = f->sid ? steam_connect(f->sid) : net_connect(f->ip, f->port);
     if (peer < 0) return DPERR_NOCONNECTION;
     EnterCriticalSection(&S.lock);
     S.host = FALSE; S.host_peer = peer; S.open = TRUE;
     ResetEvent(S.join_event);
     S.join_result = DPERR_TIMEOUT;
-    WCHAR *pw = app_str(w ? (void *)sd->lpszPassword : (void *)sd->lpszPasswordA, w);
-    WBuf b = w_begin(M_JOIN); w_guid(&b, &f.desc.guidInstance); w_wstr(&b, pw);
-    free(pw);
+    WBuf b = w_begin(M_JOIN); pass_join_msg(&b, &f->desc.guidInstance, pw);
     net_send(peer, b.p, b.n); free(b.p);
     LeaveCriticalSection(&S.lock);
     WaitForSingleObject(S.join_event, 8000);
@@ -933,6 +1011,26 @@ HRESULT ses_Open(BOOL w, DPSESSIONDESC2 *sd, DWORD flags)
     else gl_log("session: joined '%ls' as machine %u, %d players/groups", S.name, S.machine, S.nent);
     LeaveCriticalSection(&S.lock);
     return r;
+}
+
+/* joiner: join f; a password game asks for its password (passui.c) until it is right or the player cancels */
+static HRESULT pass_join(const Found *f, const WCHAR *app_pw)
+{
+    WCHAR pw[64];
+    lstrcpynW(pw, app_pw ? app_pw : L"", 64);
+    BOOL need = f->haspass, wrong = FALSE;     /* need: the host wants a password (the list may not have known) */
+    for (;;) {
+        if (need && (!pw[0] || wrong) && !passui_ask(f->name, wrong, pw, 64)) {
+            gl_log("session: join: password asked, cancelled");
+            SecureZeroMemory(pw, sizeof pw);
+            return DPERR_USERCANCEL;
+        }
+        HRESULT r = join_once(f, pw);
+        if (r != DPERR_INVALIDPASSWORD) { SecureZeroMemory(pw, sizeof pw); return r; }
+        gl_log("session: join: wrong password");
+        wrong = need && pw[0];
+        need = TRUE;
+    }
 }
 
 HRESULT ses_Close(void)
@@ -946,7 +1044,7 @@ HRESULT ses_Close(void)
         if (g_steam) steam_host(FALSE, NULL);
     }
     S.open = FALSE; S.host = FALSE; S.host_peer = -1; S.async = FALSE; g_nbots = 0; g_bot_group = 0;
-    S.map[0] = 0; S.mode[0] = 0;
+    S.map[0] = 0; S.mode[0] = 0; SecureZeroMemory(S.pass, sizeof S.pass);
     g_started = FALSE; g_frame = 0; g_dropin = FALSE; g_handover = 0; rec_clear(); dyn_reset();
     inputgate_block(FALSE);
     memset(g_catchup, 0, sizeof g_catchup); memset(g_dropin_peer, 0, sizeof g_dropin_peer);

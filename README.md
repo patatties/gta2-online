@@ -27,6 +27,7 @@ This project contains none of Rockstar's files.
 - **Steam with a game browser:** the game list shows the public games of everyone running the same mod version, plus your Steam friends' games, with players, map and whether the game is already running. Everything goes through Steam's relay (no port forwarding). It uses Steam's test app ID 480, so friends see you "playing Spacewar".
 - **Start with fewer players:** every map is made for an exact number of players (2 to 6). Press Start with fewer people and the free places become *Open slot* players that just stand still.
 - **Join a running game:** while a game has an open slot it stays in the game list. A late joiner's game catches up with the match in a few seconds (keys do nothing until then) and takes over the slot, with its own name.
+- **Game password:** a *Password* field in *Network GTA2* keeps a game (also a public Steam game) to the friends who know it.
 - Random legendary criminal as your player name until you type your own.
 
 **Tidy and portable**
@@ -70,6 +71,11 @@ and `gta2-settings.ini` stay.
   mod version sees it in their list. With *Steam (friends only)* only your Steam friends see it. The list
   entry follows your lobby (players, map) and disappears when the game is full or has started without free
   open slots. Everyone needs the same version of the mod.
+- **Password:** type a password in the *Password* field under *Name* before you click *Create* (empty = no
+  password). The game is still listed for everyone, marked `(password)`. Clicking *Join* on such a game asks for
+  the password (or uses the one already typed in the *Password* field); a wrong one is refused with a message and
+  you can try again or cancel. This also applies to joining a game that is already running. The password is
+  not stored, not written to the log and not put in the Steam lobby data; only a hash of it is sent when joining.
 - **Fewer players than the map:** pick e.g. a 4-player map with two of you and press Start; the two free
   places become open slots. Someone can join later and take one over.
 - GTA2 multiplayer is lockstep: every PC computes the whole game and waits each frame for everybody's
