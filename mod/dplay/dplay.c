@@ -15,6 +15,14 @@
 /* our service providers */
 const GUID GTA2_SP_LAN   = { 0x6A2B1C10, 0x4E7F, 0x4C1A, { 0x9D, 0x8E, 0x2B, 0x3A, 0x4C, 0x5D, 0x6E, 0x01 } };
 const GUID GTA2_SP_STEAM = { 0x6A2B1C10, 0x4E7F, 0x4C1A, { 0x9D, 0x8E, 0x2B, 0x3A, 0x4C, 0x5D, 0x6E, 0x02 } };
+const GUID GTA2_SP_STEAM_FRIENDS = { 0x6A2B1C10, 0x4E7F, 0x4C1A, { 0x9D, 0x8E, 0x2B, 0x3A, 0x4C, 0x5D, 0x6E, 0x03 } };
+
+/* both Steam protocols find every game (public games and friends' games); they differ only in who can find
+ * a game hosted with them */
+BOOL dp_is_steam_sp(const GUID *sp)
+{
+    return IsEqualGUID(sp, &GTA2_SP_STEAM) || IsEqualGUID(sp, &GTA2_SP_STEAM_FRIENDS);
+}
 
 static const GUID IID_IUnknown_        = { 0x00000000, 0x0000, 0x0000, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
 static const GUID IID_IDirectPlay_     = { 0x5454E9A0, 0xDB65, 0x11CE, { 0x92, 0x1C, 0x00, 0xAA, 0x00, 0x6C, 0x49, 0x72 } };
@@ -353,9 +361,12 @@ static HRESULT WINAPI DP_EnumConnections(void *self, LPCGUID app, LPDPENUMCONNEC
     gl_log("DP::EnumConnections flags %lX%s", flags, is_w(self) ? "" : " [A]");
     if (!cb) return DPERR_INVALIDPARAMS;
     if (flags && !(flags & DPCONNECTION_DIRECTPLAY)) return DP_OK;     /* lobby providers: none */
-    static const struct { const GUID *sp; const char *name; } sps[] = { { &GTA2_SP_LAN, "LAN" }, { &GTA2_SP_STEAM, "Steam" } };
+    /* GTA2 Manager's "Protocols Available": a game hosted with "Steam (everyone)" is in the public game list
+     * of everyone with this mod version, one hosted with "Steam (friends only)" only Steam friends find */
+    static const struct { const GUID *sp; const char *name; } sps[] = {
+        { &GTA2_SP_LAN, "LAN" }, { &GTA2_SP_STEAM, "Steam (everyone)" }, { &GTA2_SP_STEAM_FRIENDS, "Steam (friends only)" } };
     for (size_t i = 0; i < sizeof sps / sizeof *sps; i++) {
-        if (sps[i].sp == &GTA2_SP_STEAM && !steam_available()) continue;
+        if (dp_is_steam_sp(sps[i].sp) && !steam_available()) continue;
         BYTE addr[64];
         DWORD n = make_sp_address(sps[i].sp, addr);
         WCHAR wname[32];
@@ -387,19 +398,20 @@ static HRESULT WINAPI DP_InitializeConnection(void *self, LPVOID conn, DWORD fla
     }
     if (!address_sp(conn, size, &sp)) { gl_log("DP::InitializeConnection: no service provider in address"); return DPERR_INVALIDPARAMS; }
     guid_to_str(&sp, s);
-    if (!IsEqualGUID(&sp, &GTA2_SP_LAN) && !IsEqualGUID(&sp, &GTA2_SP_STEAM)) {
+    if (!IsEqualGUID(&sp, &GTA2_SP_LAN) && !dp_is_steam_sp(&sp)) {
         gl_log("DP::InitializeConnection %s: not LAN/Steam -> unavailable", s);
         return DPERR_UNAVAILABLE;
     }
     dp->sp = sp;
     dp->initialized = TRUE;
-    ses_set_steam(IsEqualGUID(&sp, &GTA2_SP_STEAM));
-    if (IsEqualGUID(&sp, &GTA2_SP_STEAM) && !steam_start()) {      /* early: the player name comes from Steam */
+    ses_set_steam(dp_is_steam_sp(&sp));
+    steam_set_public(IsEqualGUID(&sp, &GTA2_SP_STEAM));
+    if (dp_is_steam_sp(&sp) && !steam_start()) {      /* early: the player name comes from Steam */
         dp->initialized = FALSE;
         gl_log("DP::InitializeConnection Steam: Steam is not available");
         return DPERR_UNAVAILABLE;
     }
-    gl_log("DP::InitializeConnection %s (%s) flags %lX", IsEqualGUID(&sp, &GTA2_SP_LAN) ? "LAN" : "Steam", s, flags);
+    gl_log("DP::InitializeConnection %s (%s) flags %lX", IsEqualGUID(&sp, &GTA2_SP_LAN) ? "LAN" : IsEqualGUID(&sp, &GTA2_SP_STEAM) ? "Steam (everyone)" : "Steam (friends only)", s, flags);
     return DP_OK;
 }
 

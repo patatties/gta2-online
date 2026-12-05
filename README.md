@@ -23,8 +23,8 @@ This project contains none of Rockstar's files.
 - All levels and bonus stages are open from the start.
 
 **Multiplayer**
-- *Protocols Available* in GTA2 Manager lists **LAN** and **Steam** (IPX, modem and serial are gone; no Windows DirectPlay feature needed).
-- **Steam:** host a game and your Steam friends see it in their game list, through Steam's relay (no port forwarding). It uses Steam's test app ID 480, so friends see you "playing Spacewar".
+- *Protocols Available* in GTA2 Manager lists **LAN**, **Steam (everyone)** and **Steam (friends only)** (IPX, modem and serial are gone; no Windows DirectPlay feature needed).
+- **Steam with a game browser:** the game list shows the public games of everyone running the same mod version, plus your Steam friends' games, with players, map and whether the game is already running. Everything goes through Steam's relay (no port forwarding). It uses Steam's test app ID 480, so friends see you "playing Spacewar".
 - **Start with fewer players:** every map is made for an exact number of players (2 to 6). Press Start with fewer people and the free places become *Open slot* players that just stand still.
 - **Join a running game:** while a game has an open slot it stays in the game list. A late joiner's game catches up with the match in a few seconds (keys do nothing until then) and takes over the slot, with its own name.
 - Random legendary criminal as your player name until you type your own.
@@ -62,8 +62,14 @@ and `gta2-settings.ini` stay.
 
 - **LAN:** Network tab → *LAN* → *Start Network Game*. One player clicks *Create*, the others see the game
   in the list and click *Join*. Windows asks once to let `gta2.exe` through the firewall.
-- **Steam:** Steam must be running. Network tab → *Steam* → *Start Network Game*. Your friends find your
-  game in their list (friends only). Everyone needs the same version of the mod.
+- **Steam:** Steam must be running. Network tab → *Steam (everyone)* or *Steam (friends only)* →
+  *Start Network Game*. The list shows every public game of the same mod version, from anyone, and your
+  friends' games, e.g. `Bob's Game  2/6, Downtown 4Player` (`running` = already playing, with a free open
+  slot you can take over). Click a game and *Join*.
+- **Hosting over Steam:** click *Create*. With *Steam (everyone)* your game is public: everyone with the same
+  mod version sees it in their list. With *Steam (friends only)* only your Steam friends see it. The list
+  entry follows your lobby (players, map) and disappears when the game is full or has started without free
+  open slots. Everyone needs the same version of the mod.
 - **Fewer players than the map:** pick e.g. a 4-player map with two of you and press Start; the two free
   places become open slots. Someone can join later and take one over.
 - GTA2 multiplayer is lockstep: every PC computes the whole game and waits each frame for everybody's

@@ -51,6 +51,10 @@ typedef struct {
     DWORD ip; WORD port;              /* host address (LAN) */
     unsigned long long sid;           /* host Steam ID (Steam), 0 on LAN */
     DWORD seen;                       /* GetTickCount of the last answer */
+    BOOL public_;                     /* Steam: found in the public lobby list (lobby browser) */
+    BOOL started;                     /* the game runs (joinable through an open slot) */
+    DWORD people; int open_slots;     /* players without free open slots; free open slots of a running game */
+    WCHAR map[64];                    /* map in the host's lobby */
 } Found;
 
 static struct {
@@ -68,6 +72,7 @@ static struct {
     Found found[32]; int nfound;
     BOOL async; DWORD last_query; GUID query_app;
     HANDLE join_event; HRESULT join_result;
+    WCHAR map[64], mode[32];          /* host: map and game type in GTA2's host dialog (lobby browser) */
 } S;
 
 static BOOL g_init;
@@ -462,6 +467,109 @@ static void disc_send(const void *data, DWORD len)
     if (g_steam) steam_query(data, len); else net_broadcast(data, len);
 }
 
+/* host (lock held): the session as others see it, in "find games" answers and in the Steam lobby data */
+static void advert_desc(DPSESSIONDESC2 *d)
+{
+    S.desc.dwCurrentPlayers = player_count();
+    *d = S.desc;
+    if (dropin_free_slot() >= 0) {            /* running game with an open slot: shown as joinable */
+        d->dwFlags &= ~(DWORD)(DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED);
+        if (d->dwMaxPlayers && d->dwCurrentPlayers >= d->dwMaxPlayers) d->dwCurrentPlayers = d->dwMaxPlayers - 1;
+    }
+}
+
+static BOOL desc_joinable(const DPSESSIONDESC2 *d)
+{
+    return !(d->dwFlags & (DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED)) && !(d->dwMaxPlayers && d->dwCurrentPlayers >= d->dwMaxPlayers);
+}
+
+/* host (lock held): the hosted game for "find games" answers and the lobby data (lobby browser) */
+static void fill_advert(SesAdvert *a, DPSESSIONDESC2 *d)
+{
+    memset(a, 0, sizeof *a);
+    advert_desc(d);
+    a->inst = d->guidInstance; a->app = d->guidApplication;
+    a->flags = d->dwFlags; a->max = d->dwMaxPlayers; a->cur = d->dwCurrentPlayers;
+    a->user[0] = d->dwUser1; a->user[1] = d->dwUser2; a->user[2] = d->dwUser3; a->user[3] = d->dwUser4;
+    lstrcpynW(a->name, S.name, 64);
+    a->haspass = S.pass[0] != 0;
+    a->started = g_started;
+    a->joinable = desc_joinable(d);
+    int free_slots = 0;                       /* open slots nobody has taken over */
+    for (int k = 0; k < g_nbots; k++) if (g_bot[k].peer < 0 && !g_bot[k].handover) free_slots++;
+    a->people = player_count() - (DWORD)free_slots;
+    a->open_slots = g_started && ses_dropin_on() ? free_slots : 0;
+    lstrcpynW(a->map, S.map, 64); lstrcpynW(a->mode, S.mode, 32);
+}
+
+/* host, Steam thread: the hosted game for the lobby data (lobby browser), FALSE when nothing is hosted */
+BOOL ses_advert(SesAdvert *a)
+{
+    ensure_init();
+    memset(a, 0, sizeof *a);
+    EnterCriticalSection(&S.lock);
+    BOOL on = S.open && S.host;
+    DPSESSIONDESC2 d;
+    if (on) fill_advert(a, &d);
+    LeaveCriticalSection(&S.lock);
+    return on;
+}
+
+/* game list text of a Steam game: name, players, running, map (LAN games keep their plain name) */
+static void list_text(const Found *f, WCHAR *out, int count)
+{
+    DWORD max = f->started ? f->people + f->open_slots : f->desc.dwMaxPlayers;
+    WCHAR extra[96];
+    _snwprintf(extra, 96, L"  %lu/%lu%ls%ls%ls", (unsigned long)f->people, (unsigned long)max, f->started ? L" running" : L"",
+               f->map[0] ? L", " : L"", f->map);
+    extra[95] = 0;
+    _snwprintf(out, count, L"%.32ls%ls", f->name, extra);
+    out[count - 1] = 0;
+}
+
+/* host lobby dialog: the chosen map and game type (shown in other players' game lists) */
+void ses_set_details(const WCHAR *map, const WCHAR *mode)
+{
+    ensure_init();
+    EnterCriticalSection(&S.lock);
+    lstrcpynW(S.map, map ? map : L"", 64); lstrcpynW(S.mode, mode ? mode : L"", 32);
+    LeaveCriticalSection(&S.lock);
+}
+
+/* joiner, Steam thread: a public game from the Steam lobby list. Listed straight from its lobby data; the
+ * host's answer to our "find games" (it is a target now) refreshes it, and a join goes to host_sid as for a
+ * friend's game. */
+void ses_found_lobby(const SesAdvert *a, unsigned long long host_sid)
+{
+    ensure_init();
+    EnterCriticalSection(&S.lock);
+    static const GUID null_guid;
+    BOOL ours = S.open && S.host && IsEqualGUID(&a->inst, &S.desc.guidInstance);
+    BOOL app_ok = IsEqualGUID(&S.query_app, &null_guid) || IsEqualGUID(&a->app, &S.query_app);
+    if (!ours && app_ok && host_sid) {
+        int i;
+        for (i = 0; i < S.nfound; i++) if (IsEqualGUID(&S.found[i].desc.guidInstance, &a->inst)) break;
+        if (i == S.nfound && S.nfound < 32) { S.nfound++; memset(&S.found[i], 0, sizeof S.found[i]); }
+        if (i < 32) {
+            Found *f = &S.found[i];
+            DPSESSIONDESC2 *d = &f->desc;
+            memset(d, 0, sizeof *d);
+            d->dwSize = sizeof *d;
+            d->guidInstance = a->inst; d->guidApplication = a->app;
+            d->dwFlags = a->flags; d->dwMaxPlayers = a->max; d->dwCurrentPlayers = a->cur;
+            d->dwUser1 = a->user[0]; d->dwUser2 = a->user[1]; d->dwUser3 = a->user[2]; d->dwUser4 = a->user[3];
+            lstrcpynW(f->name, a->name, 64);
+            f->haspass = a->haspass;
+            f->ip = 0; f->port = 0; f->sid = host_sid;
+            f->public_ = TRUE; f->started = a->started;
+            f->people = a->people; f->open_slots = a->open_slots;
+            lstrcpynW(f->map, a->map, 64);
+            f->seen = GetTickCount();
+        }
+    }
+    LeaveCriticalSection(&S.lock);
+}
+
 /* game discovery, LAN (from = UDP sender) or Steam (sid) */
 static void discovery(const struct sockaddr_in *from, unsigned long long sid, BYTE type, RBuf *r)
 {
@@ -479,13 +587,12 @@ static void discovery(const struct sockaddr_in *from, unsigned long long sid, BY
         }
         WBuf b = w_begin(M_INFO);
         w_u32(&b, from ? net_tcp_port() : 0);
-        S.desc.dwCurrentPlayers = player_count();
-        DPSESSIONDESC2 d = S.desc;
-        if (dropin_free_slot() >= 0) {        /* running game with an open slot: shown as joinable */
-            d.dwFlags &= ~(DWORD)(DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED);
-            if (d.dwMaxPlayers && d.dwCurrentPlayers >= d.dwMaxPlayers) d.dwCurrentPlayers = d.dwMaxPlayers - 1;
-        }
+        DPSESSIONDESC2 d;
+        SesAdvert a;
+        fill_advert(&a, &d);
         w_desc(&b, &d, S.name, S.pass[0] != 0);
+        /* game list details (older versions stop reading before them) */
+        w_u32(&b, a.people); w_u32(&b, (DWORD)a.open_slots); w_u8(&b, (BYTE)a.started); w_wstr(&b, a.map);
         if (from) net_send_udp(from, b.p, b.n); else steam_send_to(sid, b.p, b.n);
         if (log_q) { logged_q = GetTickCount(); gl_log("steam: find-games question answered (%lu bytes)", (unsigned long)b.n); }
         free(b.p);
@@ -493,6 +600,13 @@ static void discovery(const struct sockaddr_in *from, unsigned long long sid, BY
         DWORD port = r_u32(r);
         Found f = { 0 };
         r_desc(r, &f.desc, f.name, &f.haspass);
+        f.people = f.desc.dwCurrentPlayers;
+        if (!r->bad && r->at < r->n) {            /* game list details */
+            f.people = r_u32(r); f.open_slots = (int)r_u32(r); f.started = r_u8(r);
+            WCHAR *map = r_wstr(r);
+            lstrcpynW(f.map, map ? map : L"", 64);
+            free(map);
+        }
         if (log_i) {
             logged_i = GetTickCount();
             gl_log("steam: game info received%s: flags %lX, players %lu/%lu%s", r->bad ? " (DAMAGED)" : "", (unsigned long)f.desc.dwFlags,
@@ -504,6 +618,7 @@ static void discovery(const struct sockaddr_in *from, unsigned long long sid, BY
             int i;
             for (i = 0; i < S.nfound; i++) if (IsEqualGUID(&S.found[i].desc.guidInstance, &f.desc.guidInstance)) break;
             if (i == S.nfound && S.nfound < 32) S.nfound++;
+            else if (i < S.nfound) f.public_ = S.found[i].public_;   /* still in the public list */
             if (i < 32) S.found[i] = f;
         }
     }
@@ -712,7 +827,7 @@ HRESULT ses_EnumSessions(BOOL w, DPSESSIONDESC2 *sd, DWORD timeout, LPDPENUMSESS
         DWORD now = GetTickCount();
         for (int i = 0; i < S.nfound; i++) {
             Found *f = &S.found[i];
-            if (now - f->seen > 4000) continue;                         /* gone */
+            if (now - f->seen > (f->public_ ? 9000u : 4000u)) continue;   /* gone (the lobby list comes every 3 s) */
             if ((flags & DPENUMSESSIONS_AVAILABLE) || !(flags & DPENUMSESSIONS_ALL)) {
                 if (f->desc.dwFlags & (DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED)) continue;
                 if (f->desc.dwMaxPlayers && f->desc.dwCurrentPlayers >= f->desc.dwMaxPlayers) continue;
@@ -722,9 +837,14 @@ HRESULT ses_EnumSessions(BOOL w, DPSESSIONDESC2 *sd, DWORD timeout, LPDPENUMSESS
         }
         LeaveCriticalSection(&S.lock);
         for (int i = 0; i < n; i++) {
-            BYTE strs[256], *p = strs;
+            BYTE strs[512], *p = strs;
             DPSESSIONDESC2 out;
-            fill_desc_out(&list[i].desc, list[i].name, w, &out, &p);
+            /* Steam games: players and map in the list, so a public game list says what each game is (LAN as
+             * it always was). The session is found again by its instance GUID when joining, not by this text. */
+            WCHAR shown[128];
+            const Found *f = &list[i];
+            if (f->sid) list_text(f, shown, 128); else lstrcpynW(shown, f->name, 128);
+            fill_desc_out(&f->desc, shown, w, &out, &p);
             DWORD t = 0;
             if (!cb(&out, &t, 0, ctx)) return DP_OK;
         }
@@ -798,6 +918,7 @@ HRESULT ses_Close(void)
         if (g_steam) steam_host(FALSE, NULL);
     }
     S.open = FALSE; S.host = FALSE; S.host_peer = -1; S.async = FALSE; g_nbots = 0; g_bot_group = 0;
+    S.map[0] = 0; S.mode[0] = 0;
     g_started = FALSE; g_frame = 0; g_dropin = FALSE; g_handover = 0; rec_clear();
     inputgate_block(FALSE);
     memset(g_catchup, 0, sizeof g_catchup); memset(g_dropin_peer, 0, sizeof g_dropin_peer);
@@ -977,7 +1098,6 @@ HRESULT ses_SetSessionDesc(BOOL w, const DPSESSIONDESC2 *sd)
     gl_log("session: desc set, flags %lX max %lu user %lX %lX %lX %lX", S.desc.dwFlags, S.desc.dwMaxPlayers,
            S.desc.dwUser1, S.desc.dwUser2, S.desc.dwUser3, S.desc.dwUser4);
     WBuf b = w_begin(M_SESS); w_desc(&b, &S.desc, S.name, S.pass[0] != 0); send_out(&b, -1); free(b.p);
-    if (g_steam) steam_joinable(!(S.desc.dwFlags & (DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED)));
     LeaveCriticalSection(&S.lock);
     return DP_OK;
 }

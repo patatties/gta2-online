@@ -68,7 +68,7 @@ static const Row g_rows[] = {
 
     { NULL, "Multiplayer" },
     { "LAN games in the game's own screens", "Games on the local network are found automatically. IPX, modem and serial connections are gone.", NULL },
-    { "Steam games with friends", "Host or join friends over Steam: their games are found, invites work, no port forwarding. Needs the Steam client running.", st_steam },
+    { "Steam games and game browser", "Host or join over Steam, no port forwarding. The game list shows public games of everyone with this mod version and your friends' games. Host with \"Steam (everyone)\" (public) or \"Steam (friends only)\". Needs the Steam client running.", st_steam },
     { "Lower network delay", "Network messages are sent at once and checked every millisecond.", NULL },
     { "Start with fewer players", "Start works with fewer players than the map is made for; the free places become open slots.", NULL },
     { "Join a running game (drop-in)", "A new player takes over an open slot in a running game; the game catches up and goes on. GTA2_DROPIN=0 turns it off.", st_dropin },

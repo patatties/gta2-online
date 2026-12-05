@@ -3,18 +3,20 @@
  * Every multiplayer map exists for 2..6 players and GTA2 enables Start only when exactly "Players Required"
  * players are in the lobby. Here Start stays enabled with fewer; pressing it first fills the free places with
  * open slots (players our session layer plays, see "open slots" in session.c) and then starts the game.
+ * The chosen map and game type go to the session layer for other players' game lists (Steam lobby data).
  * The dialog is subclassed when it opens (WH_CALLWNDPROCRET hook on the game's UI thread). */
 #include "gta2online.h"
 #include <commctrl.h>
 #include <string.h>
 #include <stdlib.h>
 
-enum { ID_START = 1021, ID_PLAYERS = 1024, ID_REQUIRED = 1033, TIMER_ID = 0x6A21 };
+enum { ID_START = 1021, ID_PLAYERS = 1024, ID_REQUIRED = 1033, ID_MAP = 1026, ID_MODE = 1036, TIMER_ID = 0x6A21 };
 
 static HHOOK g_hook;
 static HWND g_dlg;
 static WNDPROC g_old;
 static BOOL g_pending;                        /* slots added, Start follows when the list shows them */
+static WCHAR shown_map[64], shown_mode[32];   /* last map / game type passed to the session layer */
 
 static int players_required(HWND d)
 {
@@ -40,6 +42,13 @@ static LRESULT CALLBACK lobby_proc(HWND d, UINT msg, WPARAM w, LPARAM l)
 {
     if (msg == WM_TIMER && w == TIMER_ID) {
         if (host_page(d)) {
+            /* map and game type for the game list of other players (Steam lobby data, session.c) */
+            WCHAR map[64] = L"", mode[32] = L"";
+            GetDlgItemTextW(d, ID_MAP, map, 64); GetDlgItemTextW(d, ID_MODE, mode, 32);
+            if (wcscmp(map, shown_map) || wcscmp(mode, shown_mode)) {
+                lstrcpynW(shown_map, map, 64); lstrcpynW(shown_mode, mode, 32);
+                ses_set_details(map, mode);
+            }
             HWND start = GetDlgItem(d, ID_START);
             int req = players_required(d), n = players_now(d);
             if (g_pending && n >= req) {
@@ -72,6 +81,7 @@ static LRESULT CALLBACK ret_hook(int code, WPARAM w, LPARAM l)
         if (m->message == WM_INITDIALOG && m->hwnd != g_dlg && GetDlgItem(m->hwnd, ID_START) && GetDlgItem(m->hwnd, ID_REQUIRED)) {
             g_dlg = m->hwnd;
             g_pending = FALSE;
+            shown_map[0] = shown_mode[0] = 0;
             g_old = (WNDPROC)SetWindowLongPtrA(m->hwnd, GWLP_WNDPROC, (LONG_PTR)lobby_proc);
             SetTimer(m->hwnd, TIMER_ID, 250, NULL);
         }
