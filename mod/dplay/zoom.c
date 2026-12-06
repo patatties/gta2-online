@@ -261,6 +261,31 @@ __attribute__((naked)) static void vr_max_dummies(void)
         "ret\n\t");
 }
 
+/* Ped pool guard. PedManager::SpawnDummies (0x440CC0) checks the dummy limit once and then makes up to its
+   attempts count of peds in a row through 0x4404F0 (stdcall, 4 arguments, result unused), which pops the ped
+   pool (0x5E5BBC: free list head at +0, next at +0x160) without checking it. The original limit (50) never came
+   near the pool (200); with the larger range and persist.c's kept peds the pool ran empty there and the pop
+   read through NULL (the user's crash, 0x403896, after driving zoomed out and stopping). Now a dummy is only
+   made while DUMMY_SPARE places stay free for police, drivers and missions. Game state only: lockstep-safe. */
+#define VA_SPAWN_DUMMY_CALL 0x441144
+#define VA_SPAWN_DUMMY      0x4404F0
+#define VA_PEDPOOL          0x5E5BBC
+#define DUMMY_SPARE         16
+typedef void *(__stdcall *SpawnDummy_t)(int, int, int, int);
+static DWORD g_dummies_skipped;
+
+static void *__stdcall spawn_dummy_guard(int a, int b, int c, int d)
+{
+    BYTE *pool = *(BYTE **)(ULONG_PTR)VA_PEDPOOL, *p = pool ? *(BYTE **)pool : NULL;
+    int n = 0;
+    while (p && n < DUMMY_SPARE) { p = *(BYTE **)(p + 0x160); n++; }
+    if (n < DUMMY_SPARE) {
+        if (g_dummies_skipped++ % 300 == 0) gl_log("zoom: ped pool nearly full, new pedestrians wait (%lu)", g_dummies_skipped);
+        return NULL;
+    }
+    return ((SpawnDummy_t)VA_SPAWN_DUMMY)(a, b, c, d);
+}
+
 /* persist.c keeps far-away peds only while they are added to the limit here (g_persist_extra_dummies) */
 BOOL zoom_dummy_limit_patched(void) { return g_vr_state > 0; }
 
@@ -283,7 +308,12 @@ static void vr_install(void)
     static const DWORD at[4] = { VA_BND_HALF_PUSH, VA_BND_VERT_PUSH, VA_VIEW_TWO_PUSH, VA_VIEW_VERT_PUSH };
     for (int i = 0; i < 4; i++) if (memcmp((void *)(ULONG_PTR)at[i], pushes[i], 5)) goto unknown;
     if (memcmp((void *)VA_PED_CAP, cap_orig, sizeof cap_orig) || memcmp((void *)VA_MAX_DUMMIES, max_orig, sizeof max_orig)) goto unknown;
+    BYTE spawn_orig[5] = { 0xE8 };
+    DWORD spawn_rel = VA_SPAWN_DUMMY - (VA_SPAWN_DUMMY_CALL + 5);
+    memcpy(spawn_orig + 1, &spawn_rel, 4);
+    if (memcmp((void *)VA_SPAWN_DUMMY_CALL, spawn_orig, 5)) goto unknown;   /* never a larger limit without the guard */
     if (!tick_add(vr_before_tick, NULL)) goto unknown;   /* never without the per-tick network values */
+    patch_rel32(VA_SPAWN_DUMMY_CALL, spawn_orig, 0xE8, (void *)spawn_dummy_guard, "ped pool guard");
 
     BYTE cap_new[sizeof cap_orig], max_new[sizeof max_orig];
     memset(cap_new, 0x90, sizeof cap_new);

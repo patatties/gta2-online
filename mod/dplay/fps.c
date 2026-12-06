@@ -122,7 +122,21 @@ static LONG g_cam_prev[4], g_cam_cur[4];      /* x, y, z, zoom (zoom as left by 
 static int g_cam_valid;                /* 2: prev and cur are both from this camera */
 
 static long long g_draw_cost = 2000;    /* us a draw takes (recent peak, decays): an extra draw must end before the tick */
-static struct { DWORD ticks, draws, extra, sleeps, sprites, snaps, misses, late, recv_draws, skipped; long long draw_max, recv_us; } g_st;
+/* Vertical sync (dgVoodoo's ForceVerticalSync, fullscreen): the flip in Draw waits for the screen's next refresh,
+   so a draw "took" up to a whole refresh even when the picture itself was quick. Counted as cost, that left no
+   room for an extra draw between two ticks (the user's 3440x1440 screen: 20+ ms a draw, 30 draws/s). The time
+   inside the flip is measured on its own (the call at A_CALL_FLIP), and the decision uses the drawing time
+   without it: the wait only moves the next tick a few ms, which the tick schedule (next tick += frame time)
+   makes up. Should ticks fall a whole tick behind anyway (a slow screen, not vsync), the full cost is used again
+   for VSYNC_BACKOFF_US. */
+#define A_CALL_FLIP     0x461971       /* call dword ptr [0x595044] (Vid_FlipBuffers, stdcall 1 argument) in Draw */
+#define A_FLIP_PTR      0x595044
+#define VSYNC_BACKOFF_US 10000000LL
+static long long g_render_cost = 2000;  /* the same without the time inside the flip */
+static long long g_flip_us;            /* time inside the flip during the current draw */
+static long long g_vsync_backoff_until;
+static int g_flip_hooked;
+static struct { DWORD ticks, draws, extra, sleeps, sprites, snaps, misses, late, recv_draws, skipped, backoffs; long long draw_max, recv_us, flip_us; } g_st;
 static long long g_st_start;
 
 static long long now_us(void)
@@ -270,9 +284,12 @@ static void draw_blended(int extra)
 
     long long t0 = now_us();
     g_draw_start = t0;
+    g_flip_us = 0;
     ((Void_t)A_DRAW)();
-    long long cost = now_us() - t0;
+    long long cost = now_us() - t0, render = cost - g_flip_us;
     g_draw_cost = cost > g_draw_cost * 7 / 8 ? cost : g_draw_cost * 7 / 8;
+    g_render_cost = render > g_render_cost * 7 / 8 ? render : g_render_cost * 7 / 8;
+    g_st.flip_us += g_flip_us;
     if (cost > g_st.draw_max) g_st.draw_max = cost;
 
     if (cam_blend) memcpy(cam, save, CAM_SIZE);
@@ -289,10 +306,12 @@ static void stats(void)
     if (t - g_st_start < 10000000) return;
     long long ms = (t - g_st_start) / 1000;   /* rates in 1/10 per second, integer only */
 #define PER_S10(n) (unsigned long)((long long)(n) * 10000 / ms)
-    gl_log("fps: %lu ms: ticks/s %lu.%lu, draws/s %lu.%lu (extra %lu.%lu), sleeps/s %lu, late ticks %lu, longest draw %lu us, blended sprites %lu, snaps %lu, table misses %lu",
+    gl_log("fps: %lu ms: ticks/s %lu.%lu, draws/s %lu.%lu (extra %lu.%lu), sleeps/s %lu, late ticks %lu, longest draw %lu us, "
+           "flip wait %lu us/draw, draw cost %lu us (without flip %lu), vsync backoffs %lu, blended sprites %lu, snaps %lu, table misses %lu",
            (unsigned long)ms, PER_S10(g_st.ticks) / 10, PER_S10(g_st.ticks) % 10, PER_S10(g_st.draws) / 10, PER_S10(g_st.draws) % 10,
            PER_S10(g_st.extra) / 10, PER_S10(g_st.extra) % 10, PER_S10(g_st.sleeps) / 10, g_st.late, (unsigned long)g_st.draw_max,
-           g_st.sprites, g_st.snaps, g_st.misses);
+           (unsigned long)(g_st.draws ? g_st.flip_us / g_st.draws : 0), (unsigned long)g_draw_cost, (unsigned long)g_render_cost,
+           g_st.backoffs, g_st.sprites, g_st.snaps, g_st.misses);
     if (G_NETGAME && G_GAME)
         gl_log("fps: network: frame %d ms, tick interval %lu us, waiting for players %lu ms/s, draws while waiting %lu, per-tick draws skipped %lu",
                ((FrameMs_t)A_FRAMEMS)(G_GAME), (unsigned long)g_net_period, (unsigned long)(g_st.recv_us / ms),
@@ -322,6 +341,10 @@ static BOOL __cdecl fps_run_frame(void)
 
     if (updated) {
         if (G_MAX_FRAMERATE && (long)(time - G_NEXT_TICK) > 2) g_st.late++;   /* tick started more than 2 ms late */
+        if (G_MAX_FRAMERATE && g_flip_hooked && (long)(time - G_NEXT_TICK) > 25) {   /* a whole tick behind: draws too slow */
+            if (now_us() >= g_vsync_backoff_until) g_st.backoffs++;
+            g_vsync_backoff_until = now_us() + VSYNC_BACKOFF_US;
+        }
         if (!G_MIN_FRAMERATE) G_NEXT_TICK = time;
         if (G_INPUTS_PEND) {
             ((Void_t)A_INPUTS)();
@@ -351,11 +374,13 @@ static BOOL __cdecl fps_run_frame(void)
         /* waiting for the next tick: extra frame, or rest */
         long long t = now_us();
         long to_tick = (long)(G_NEXT_TICK - timeGetTime());
-        /* only when the draw (which may wait for vsync) ends before the next tick: ticks must not slip */
-        if (t - g_last_draw >= g_draw_us - 500 && (long long)to_tick * 1000 > g_draw_cost + 1500) {
+        /* draws start every g_draw_us (with vsync the flip ends each one at a refresh, so pacing by the start); an
+           extra draw only when its drawing (without a vsync wait) ends before the next tick: ticks must not slip */
+        long long cost = g_flip_hooked && t >= g_vsync_backoff_until ? g_render_cost : g_draw_cost;
+        if (t - g_draw_start >= g_draw_us - 500 && (long long)to_tick * 1000 > cost + 1500) {
             draw_blended(1);
             drew = TRUE;
-        } else if (to_tick >= 2 && g_last_draw + g_draw_us - t >= 2000) {
+        } else if (to_tick >= 2 && g_draw_start + g_draw_us - t >= 2000) {
             Sleep(1);
             g_st.sleeps++;
         }
@@ -474,6 +499,35 @@ static BOOL __cdecl net_run_frame(void)
 }
 
 /* ---- patching ---- */
+typedef void (__stdcall *Flip_t)(void *);
+static long long g_test_vsync_us;      /* test mode: GTA2_TEST_VSYNC=<Hz> makes every flip wait for a pretend refresh */
+static void __stdcall flip_hook(void *arg)
+{
+    long long t = now_us();
+    (*(Flip_t *)(ULONG_PTR)A_FLIP_PTR)(arg);
+    if (g_test_vsync_us) {   /* test mode: wait for the next refresh of a pretend screen, as vsync does */
+        long long next = (now_us() / g_test_vsync_us + 1) * g_test_vsync_us;
+        while (now_us() < next) { if (next - now_us() > 1500) Sleep(1); }
+    }
+    g_flip_us += now_us() - t;
+}
+
+/* "call dword ptr [A_FLIP_PTR]" (6 bytes) -> "call flip_hook; nop" */
+static void hook_flip(void)
+{
+    static const BYTE orig[6] = { 0xFF, 0x15, 0x44, 0x50, 0x59, 0x00 };
+    BYTE *p = (BYTE *)(ULONG_PTR)A_CALL_FLIP, repl[6] = { 0xE8, 0, 0, 0, 0, 0x90 };
+    if (memcmp(p, orig, 6)) { gl_log("fps: patch skipped (bytes differ): flip call"); return; }
+    LONG rel = (LONG)((DWORD)(ULONG_PTR)flip_hook - (A_CALL_FLIP + 5));
+    memcpy(repl + 1, &rel, 4);
+    DWORD old;
+    VirtualProtect(p, 6, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(p, repl, 6);
+    VirtualProtect(p, 6, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, 6);
+    g_flip_hooked = 1;
+}
+
 static BOOL patch_call(DWORD at, DWORD old_target, void *new_target, const char *what)
 {
     BYTE *p = (BYTE *)(ULONG_PTR)at;
@@ -527,6 +581,9 @@ void fps_init(void)
         return;
     }
     patch_call(A_CALL_SPRDRAW, A_SPRDRAW, (void *)spr_draw, "Sprite::Draw call");
+    hook_flip();
+    if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_VSYNC", v, sizeof v) && atoi(v) > 0)
+        g_test_vsync_us = 1000000 / atoi(v);
     /* network games: all three network calls or none (then network games keep the original loop) */
     BYTE *n1 = (BYTE *)A_CALL_NETDRAW, *n2 = (BYTE *)A_CALL_NETRECV, *n3 = (BYTE *)A_CALL_DPRECV;
     if (n1[0] == 0xE8 && A_CALL_NETDRAW + 5 + *(LONG *)(n1 + 1) == A_DRAW &&

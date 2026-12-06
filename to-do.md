@@ -365,6 +365,18 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
 - [ ] Cops that shoot sooner: left as is. Police on foot only shoot with 2+ cops close (Ped::ChooseAttackWeapon
       0x434E60), one at a time; a lone cop arrests you. That arrest is part of the game, and police behaviour belongs
       to the police work (police.c)
+- [x] Crash after a while driving / when stopping (0.4.17, the user's logs: 4x FAULT at 0x403896 in the ped pool pop,
+      from PedManager::SpawnDummies 0x441144 -> 0x4404F0): with the wider simulation range (3440x1440, zoom 2.0) and
+      persist.c's kept peds the dummy spawns emptied the 200-ped pool. zoom.c now skips a dummy spawn while fewer than
+      16 pool places are free (game state only, lockstep-safe)
+- [x] 60 fps with vsync (0.4.17): the user's PC drew 30/s with no extra draws ever: dgVoodoo's ForceVerticalSync makes
+      the flip wait for the refresh, and that wait counted as draw cost (20+ ms). fps.c measures the flip apart (call
+      0x461971), decides on the drawing time without it and paces draws by their start; back to the full cost for
+      10 s when ticks fall a whole tick behind. GTA2_TEST_VSYNC=<Hz> (test mode) fakes the wait: 60 and 144 Hz now
+      60 draws/s at 30 ticks/s (was 31 draws/s). The fps stats line logs flip wait and both costs
+- [ ] FPS / tick counter top right (the user: small black box, white "FPS: 60" / "Tick: 30"), switch in GTA2 Manager
+- [ ] Mission markers above the own car lag behind (old car position) when driving fast or stopping: HUD arrows
+      are placed per tick with the game camera, the world is drawn with the zoomed / blended view camera
 - [ ] Test points for the user (2027 edition, 0.4.16): (1) driving: do cars slide/drift nicely, or too much?
       (2) stopping a car (the camera zooms back in): no crash any more? If it does, send
       Documents\My Games\GTA2\gta2-online.log (3) 60 fps again, fullscreen at your resolution? (4) pistol/shotgun:
