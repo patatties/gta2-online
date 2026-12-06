@@ -188,6 +188,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         fpscounter_init();
         chat_init();
         arrows_init();
+        widehud_init();
         pools_init();
         explo_init();
         persist_init();                 /* after zoom_init: kept peds need its pedestrian limit patch */

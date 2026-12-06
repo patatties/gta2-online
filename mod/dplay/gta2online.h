@@ -49,7 +49,9 @@ void bink_init(void);
 
 /* zoom.c: view-only camera zoom-out (mouse wheel, PageUp/PageDown) and Hor+ widescreen (gta2.exe only) */
 void zoom_init(void);
-LONG zoom_world_scale(void);   /* Fix16 screen pixels per original 640-wide pixel of the drawn world (ui scale x zoom-out x Hor+) */
+LONG zoom_world_scale(void);
+void widehud_init(void);
+void __stdcall widehud_text(DWORD str, LONG x, LONG y, DWORD font, DWORD a5, DWORD a6, DWORD a7, DWORD a8);   /* HUD text (as 0x4C7280) placed for wide screens */       /* widehud.c: the HUD at the screen height's scale, anchored to the edges, on wide screens */   /* Fix16 screen pixels per original 640-wide pixel of the drawn world (ui scale x zoom-out x Hor+) */
 
 /* police.c: cop cars, pursuit crews and roadblocks appear far outside the picture (gta2.exe 9.6f) */
 void police_init(void);

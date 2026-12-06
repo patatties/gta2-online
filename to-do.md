@@ -380,6 +380,19 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       0x461971), decides on the drawing time without it and paces draws by their start; back to the full cost for
       10 s when ticks fall a whole tick behind. GTA2_TEST_VSYNC=<Hz> (test mode) fakes the wait: 60 and 144 Hz now
       60 draws/s at 30 ticks/s (was 31 draws/s). The fps stats line logs flip wait and both costs
+- [x] No mission briefing (text and face) at a mission phone on 3440x1440 (0.4.25, the user at "Deconstruction
+      Yard"). The HUD is laid out on 640x480 and drawn at screen width / 640, so on wide screens everything low
+      on the layout fell below the picture (y 443 = pixel 2380 at 3440 wide). widehud.c: on screens wider than
+      4:3 the HUD's sprite, text and digit draws use height / 480 for size and y, and x is anchored to the left
+      edge, the centre or the right edge (texts by their own centre). Checked in a 1720x720 window with
+      GTA2_TEST_BRIEF=nespray (face and text at the bottom left, as on 4:3); GTA2_WIDEHUD=0 for A/B;
+      GTA2_TEST_WINDOW=<w>x<h> sets the test window size
+- [x] Mission markers jittered while moving, and the purple "you are under a roof" arrow was still too big
+      (0.4.25). The targets' and the player's positions are now blended like the sprites in 60 fps frames
+      (arrows.c), and the roof arrow is placed every frame with the drawn camera at the world's scale
+- [ ] Headlights of a stolen car stay off (the user). In GTA2 they go on when the engine starts (Car
+      0x441520 in 10.5 terms); the glowing pass is only drawn with Dusk lighting (gLighting), with Noon only
+      the lamp graphic. Asked the user which lighting he plays with; possible: a faint glow in Noon too
 - [x] Mission markers far too big at a high resolution (0.4.21, the user on 3440x1440: "the proportion with the
       original is lost"). The arrow sprite was drawn at screen width / 640, while the world shrinks with the
       zoom-out and Hor+. arrows.c gives the arrow draw (and its placement offsets) the drawn world's scale
@@ -410,9 +423,6 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
 - [x] FPS / tick counter (0.4.18, fpscounter.c): black box top right under the score and hearts, white 3x5 pixel
       font "FPS: 60" / "TICK: 30" (frames through Hud::DrawGui, ticks through tick.c, per second). Video tab
       "FPS counter" (setting FpsCounter, default off), GTA2_FPSCOUNTER=1/0
-- [x] FPS / tick counter smaller and in the bottom right corner (0.4.25, fpscounter.c; the user: it was very large
-      on a high-res ultrawide): one line "FPS: 60  TICK: 30", font pixel = screen height / 480 (min 1, was / 240),
-      light grey text in a half-transparent black box, bottom right
 - [x] Mission markers off their target (0.4.18, arrows.c): HUD arrows got their screen position per tick from the
       game camera; the world is drawn with the zoomed, blended view camera. Every drawn frame, right before the
       arrows draw (call 0x4CA4D8), the game's own 0x4C7FC0 places each shown arrow again with the view camera

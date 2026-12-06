@@ -276,7 +276,7 @@ static void draw_line(const WCHAR *s, LONG y, WORD font, WORD pal)
     LONG w = ((TextWidth_t)VA_TEXTWIDTH)(s, font);
     LONG x = w > 630 ? 635 - w : 5;   /* a long line: its end stays in view */
     LONG type = 8;                    /* font remap palettes */
-    ((DrawText_t)VA_DRAWTEXT)(s, x << 14, y << 14, font, &type, pal, 0, 0);
+    widehud_text((DWORD)(ULONG_PTR)s, x << 14, y << 14, font, (DWORD)(ULONG_PTR)&type, pal, 0, 0);   /* placed like the HUD on wide screens */
 }
 
 static void __fastcall draw_hook(void *chat, void *edx)

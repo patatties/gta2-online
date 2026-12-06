@@ -11,14 +11,24 @@
  * direction (+0, +4, +8) are kept; everything else the function touches in the arrow (its own easing state) is
  * put back, so arrows animate as before. Local drawing only: nothing of the simulation changes.
  *
+ * Smooth: the camera of a 60 fps frame is blended between two ticks (fps.c), but the target's position (the
+ * arrow's trace, +0x78: x, y, z at +0x14) and the player's ped (+0x1AC..+0x1B4) were still those of the last
+ * tick, so markers jittered against the moving picture (the user). Both are recorded after every tick and, while
+ * the placement runs in a blended frame, set to the same blend as the sprites (fps_draw_alpha), then put back.
+ *
  * Size: the arrow sprite is drawn (0x4C82C0) at the camera's ui scale (+0xA8, screen width / 640), so on a wide,
  * high resolution screen with the zoom-out it was far bigger than the world around it (the user: "gigantic at a
  * higher resolution"). Its two camera calls (0x4C8327, 0x4C838F, which only read +0xA8) now get a camera whose
  * scale is the drawn world's (zoom.c: ui scale x zoom-out x Hor+), so markers keep their original size relative
  * to cars and peds. The placement's screen offsets (64 x the scale) get the world's scale too while it runs.
+ *
+ * The arrow that shows the player under a roof (Hud + 0x2844: x, y, direction, shown +0xA; placed per tick by
+ * 0x4C73A0, drawn by 0x4C74A0 from DrawGui at 0x4CA466) gets the same: placed again every frame with the view
+ * camera (its camera call 0x4C7476) and the blended ped, and drawn at the world's scale (camera call 0x4C74C9).
  */
 #include "gta2online.h"
 #include <string.h>
+#include <stdlib.h>
 
 #define VA_ARROWS_DRAW_CALL 0x4CA4D8   /* Hud::DrawGui: call ArrowManager draw (ecx = Hud + 0x1F18) */
 #define VA_ARROWS_DRAW      0x4C84C0
@@ -29,17 +39,70 @@
 #define VA_VIEW_CAMERA      0x5E3CC4   /* camera the world is drawn with (this frame) */
 #define VA_SIZE_CAM_CALL1   0x4C8327   /* arrow sprite draw 0x4C82C0: call Player camera, then reads only +0xA8 */
 #define VA_SIZE_CAM_CALL2   0x4C838F
+#define VA_ROOF_DRAW_CALL   0x4CA466   /* Hud::DrawGui: call roof arrow draw (ecx = Hud + 0x2844) */
+#define VA_ROOF_DRAW        0x4C74A0
+#define VA_ROOF_POS         0x4C73A0   /* thiscall(roof arrow): per tick placement */
+#define VA_ROOF_POS_CAM     0x4C7476   /* in it: call Player camera before world to screen */
+#define VA_ROOF_SIZE_CAM    0x4C74C9   /* in the draw: call Player camera, then reads only +0xA8 */
+#define VA_PLAYER_PED       0x4A5130   /* thiscall(Player) -> Ped * */
+#define G_GAME              (*(BYTE *volatile *)0x5EB4FC)
+#define GAME_PLAYER         0x38
+#define PED_POS             0x1AC      /* Fix16 x, y, z */
+#define TRACE_POS           0x14
 #define CAM_UI_SCALE        0xA8
 #define ARROWS              17
 #define ARROW_SIZE          0x7C
 #define ARROW_SHOWN         0x2D       /* set by the tick update: on screen / in range */
+#define ARROW_TRACE         0x78
 #define ARROW_KEEP          0x0C       /* x, y, direction */
+#define ROOF_SHOWN          0x0A
+#define SNAP                (2 << 14)  /* more than 2 blocks in one tick: a jump, as fps.c */
 
 typedef void (__fastcall *ThisNoArgs)(void *, void *);
 typedef BYTE (__fastcall *ThisBool)(void *, void *);
 typedef void *(__fastcall *ThisPtr)(void *, void *);
 
 static BOOL g_in_draw;
+static BYTE *g_mgr;                    /* arrow manager, from the first draw */
+
+/* positions after the last two ticks, of the arrows' targets and of the player's ped */
+typedef struct { BYTE *p; LONG prev[3], cur[3]; int n; } Track;
+static Track g_trace[ARROWS], g_ped;
+
+static void track(Track *t, BYTE *p, int ofs)
+{
+    if (!p) { t->p = NULL; t->n = 0; return; }
+    if (p != t->p) { t->p = p; t->n = 0; }
+    memcpy(t->prev, t->cur, sizeof t->prev);
+    memcpy(t->cur, p + ofs, sizeof t->cur);
+    if (t->n < 2) t->n++;
+}
+
+static BYTE *player_ped(void)
+{
+    BYTE *game = G_GAME, *pl = game ? *(BYTE **)(game + GAME_PLAYER) : NULL;
+    return pl ? ((ThisPtr)VA_PLAYER_PED)(pl, NULL) : NULL;
+}
+
+static void after_tick(void)
+{
+    track(&g_ped, player_ped(), PED_POS);
+    for (int i = 0; i < ARROWS; i++) {
+        BYTE *a = g_mgr ? g_mgr + i * ARROW_SIZE : NULL;
+        track(&g_trace[i], a ? *(BYTE **)(a + ARROW_TRACE) : NULL, TRACE_POS);
+    }
+}
+
+/* sets the blended position (if the tracked thing is still where the last tick left it); returns TRUE if set */
+static BOOL blend_in(Track *t, BYTE *p, int ofs, int alpha, LONG save[3])
+{
+    LONG *pos = (LONG *)(p + ofs);
+    if (alpha < 0 || !p || p != t->p || t->n < 2 || memcmp(pos, t->cur, sizeof t->cur)) return FALSE;
+    for (int i = 0; i < 3; i++) if (labs(t->cur[i] - t->prev[i]) > SNAP) return FALSE;
+    memcpy(save, pos, 3 * sizeof(LONG));
+    for (int i = 0; i < 3; i++) pos[i] = t->prev[i] + (LONG)(((long long)(t->cur[i] - t->prev[i]) * alpha) >> 8);
+    return TRUE;
+}
 
 static void *__fastcall pos_camera(void *player, void *edx)
 {
@@ -64,19 +127,45 @@ static void *__fastcall size_camera(void *player, void *edx)
     return fake;
 }
 
+/* runs fn with the view camera, the world's scale and the blended ped (and trace) in place; puts them back */
+typedef struct { BYTE *view; LONG ui; BYTE *ped; LONG ped_save[3]; BOOL ped_set; int alpha; } Frame;
+
+static BOOL frame_begin(Frame *f)
+{
+    f->view = *(BYTE **)VA_VIEW_CAMERA;
+    if (!f->view) return FALSE;
+    f->alpha = fps_draw_alpha();
+    LONG s = zoom_world_scale();
+    f->ui = *(LONG *)(f->view + CAM_UI_SCALE);   /* the placement's offsets: world scale too */
+    if (s > 0) *(LONG *)(f->view + CAM_UI_SCALE) = s;
+    f->ped = player_ped();
+    f->ped_set = blend_in(&g_ped, f->ped, PED_POS, f->alpha, f->ped_save);
+    g_in_draw = TRUE;
+    return TRUE;
+}
+
+static void frame_end(Frame *f)
+{
+    g_in_draw = FALSE;
+    if (f->ped_set) memcpy(f->ped + PED_POS, f->ped_save, sizeof f->ped_save);
+    *(LONG *)(f->view + CAM_UI_SCALE) = f->ui;
+}
+
 static void __fastcall arrows_draw(BYTE *mgr, void *edx)
 {
-    BYTE *view = *(BYTE **)VA_VIEW_CAMERA;
-    if (view) {
-        LONG s = zoom_world_scale(), ui = *(LONG *)(view + CAM_UI_SCALE);   /* the placement's offsets: world scale too */
-        if (s > 0) *(LONG *)(view + CAM_UI_SCALE) = s;
-        g_in_draw = TRUE;
+    Frame f;
+    g_mgr = mgr;
+    if (frame_begin(&f)) {
         for (int i = 0; i < ARROWS; i++) {
             BYTE *a = mgr + i * ARROW_SIZE, save[ARROW_SIZE];
-            if (((ThisBool)VA_ARROW_HIDDEN)(a, NULL) || !a[ARROW_SHOWN] || !*(void **)(a + 0x78)) continue;
+            BYTE *trace = *(BYTE **)(a + ARROW_TRACE);
+            if (((ThisBool)VA_ARROW_HIDDEN)(a, NULL) || !a[ARROW_SHOWN] || !trace) continue;
+            LONG tsave[3];
+            BOOL tset = trace != f.ped && blend_in(&g_trace[i], trace, TRACE_POS, f.alpha, tsave);
             memcpy(save, a, ARROW_SIZE);
             ((ThisNoArgs)VA_ARROW_POS)(a, NULL);
             memcpy(a + ARROW_KEEP, save + ARROW_KEEP, ARROW_SIZE - ARROW_KEEP);
+            if (tset) memcpy(trace + TRACE_POS, tsave, sizeof tsave);
             static int logged;
             if (logged < 3 && (*(LONG *)a != *(LONG *)save || *(LONG *)(a + 4) != *(LONG *)(save + 4))) {
                 logged++;
@@ -84,10 +173,23 @@ static void __fastcall arrows_draw(BYTE *mgr, void *edx)
                        *(LONG *)save, *(LONG *)(save + 4), *(LONG *)a, *(LONG *)(a + 4));
             }
         }
-        g_in_draw = FALSE;
-        *(LONG *)(view + CAM_UI_SCALE) = ui;
+        frame_end(&f);
     }
     ((ThisNoArgs)VA_ARROWS_DRAW)(mgr, edx);
+}
+
+static void __fastcall roof_draw(BYTE *roof, void *edx)
+{
+    Frame f;
+    if (roof[ROOF_SHOWN] && frame_begin(&f)) {
+        BYTE save[0x0C];
+        memcpy(save, roof, sizeof save);
+        ((ThisNoArgs)VA_ROOF_POS)(roof, NULL);
+        if (!roof[ROOF_SHOWN]) memcpy(roof, save, sizeof save);   /* hidden at the blended spot: keep the tick's */
+        roof[ROOF_SHOWN] = save[ROOF_SHOWN];
+        frame_end(&f);
+    }
+    ((ThisNoArgs)VA_ROOF_DRAW)(roof, edx);
 }
 
 static BOOL call_is(DWORD at, DWORD target)
@@ -124,5 +226,11 @@ void arrows_init(void)
         set_call(VA_SIZE_CAM_CALL1, (void *)size_camera);
         set_call(VA_SIZE_CAM_CALL2, (void *)size_camera);
     }
-    gl_log("arrows: placed with the drawn camera every frame");
+    if (call_is(VA_ROOF_DRAW_CALL, VA_ROOF_DRAW) && call_is(VA_ROOF_POS_CAM, VA_PLAYER_CAM) && call_is(VA_ROOF_SIZE_CAM, VA_PLAYER_CAM)) {
+        set_call(VA_ROOF_POS_CAM, (void *)pos_camera);
+        set_call(VA_ROOF_SIZE_CAM, (void *)size_camera);
+        set_call(VA_ROOF_DRAW_CALL, (void *)roof_draw);
+    }
+    tick_add(NULL, after_tick);
+    gl_log("arrows: placed with the drawn camera every frame, blended between ticks");
 }

@@ -1,7 +1,5 @@
-/* FPS / tick counter (gta2.exe 9.6f): a small, subtle dark box in the bottom right corner with the frames drawn
- * and the game ticks run in the last second on one line, "FPS: 60  TICK: 30". The font pixel grows with the
- * screen height in whole steps (1 up to 959 lines, 3 at 1440, 4 at 2160), so it stays small on any resolution
- * and aspect ratio (0.4.25; it was 2x as large and top right before). Local only (drawing, counting): network games
+/* FPS / tick counter (gta2.exe 9.6f): a small black box in the top right corner with the frames drawn and the
+ * game ticks run in the last second, "FPS: 60" over "TICK: 30". Local only (drawing, counting): network games
  * too. Switch: GTA2 Manager Video tab, "FPS counter" (setting FpsCounter, default off); GTA2_FPSCOUNTER=1/0.
  *
  * - Drawing: the only call of Hud::DrawGui (0x4CA440, thiscall) at 0x45A61F goes to hud_hook, which calls it and
@@ -27,9 +25,6 @@ static BOOL g_on;
 static volatile LONG g_ticks;
 static LONG g_frames, g_show_fps = -1, g_show_ticks = -1;
 static DWORD g_window;
-
-#define BG_COLOUR 0x80000000   /* box: black, half transparent (alpha in the top byte) */
-#define FG_COLOUR 0xFFE0E0E0   /* text: light grey, opaque */
 
 /* 3x5 font: 5 rows of 3 bits (bit 2 = left) */
 static const BYTE *glyph(char c)
@@ -64,7 +59,7 @@ static void text(float x, float y, float px, const char *s)
                 if (!(g[row] & (4 >> col))) continue;
                 int run = 1;   /* runs of lit pixels in a row as one rectangle */
                 while (col + run < 3 && (g[row] & (4 >> (col + run)))) run++;
-                rect(x + col * px, y + row * px, x + (col + run) * px, y + (row + 1) * px, FG_COLOUR);
+                rect(x + col * px, y + row * px, x + (col + run) * px, y + (row + 1) * px, 0xFFFFFF);
                 col += run - 1;
             }
     }
@@ -90,17 +85,15 @@ static void draw(void)
     if (!cam) return;
     int sw = *(int *)(cam + CAM_W), sh = *(int *)(cam + CAM_H);
     if (sw < 320 || sh < 200) return;
-    float px = (float)(sh / 480 > 1 ? sh / 480 : 1);   /* font pixel: 1 up to 959 lines, 2 at 1080, 3 at 1440 */
-    char a[16], b[16], line[40];
+    float px = (float)(sh / 240 > 1 ? sh / 240 : 2);   /* font pixel: 2 at 480 lines, 6 at 1440 */
+    char a[16], b[16];
     number(a, "FPS:", g_show_fps);
     number(b, "TICK:", g_show_ticks);
-    strcpy(line, a);
-    strcat(line, "  ");
-    strcat(line, b);
-    float w = (float)strlen(line) * 4 * px + 3 * px, h = 9 * px;   /* 2 px border, 5 px text, 2 px border */
-    float x0 = sw - w - 4 * px, y0 = sh - h - 4 * px;              /* bottom right corner */
-    rect(x0, y0, x0 + w, y0 + h, BG_COLOUR);
-    text(x0 + 2 * px, y0 + 2 * px, px, line);
+    float w = (float)(strlen(b) > strlen(a) ? strlen(b) : strlen(a)) * 4 * px + 3 * px, h = 15 * px;
+    float x0 = sw - w - 4 * px, y0 = sh * 56.0f / 480.0f;   /* under the score, lives and hearts */
+    rect(x0, y0, x0 + w, y0 + h, 0x000000);
+    text(x0 + 2 * px, y0 + 2 * px, px, a);
+    text(x0 + 2 * px, y0 + 8 * px, px, b);
 }
 
 static void __fastcall hud_hook(void *hud, void *edx)
