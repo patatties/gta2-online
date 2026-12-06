@@ -338,8 +338,10 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       (menus, walking 4 directions, aiming). To test with a real pad: driving feel, rumble strength, Start/pause
 - [ ] Sound: output is already 22 kHz stereo (OpenDigitalDriver always opens 2 channels; the "mono" flag is a
       Miles preference only); pan table clamps to 10..117: full pan is a small gain, low priority
-- [ ] Camera: extra zoom-out with speed, longer look-ahead, short shake on crashes/explosions (view camera only;
-      in zoom.c, after the persistence work there is released)
+- [x] Camera look-ahead (zoom.c, view camera only): in a car the view leads in the driving direction, up to 30% of
+      the visible half size (10% in network games, fixed simulation range); single player's simulation range grows
+      to match. Tested on foot with GTA2_TEST_LOOK=1, LAN in sync. Not done: speed zoom-out (the game already does
+      it) and shake (Camera+0x30, the game shakes on explosions). User to judge in a car
 - [ ] HUD, exploding scores, arrows interpolated per draw. Low value: arrows are placed per tick relative to the
       player (Hud_Arrow::UpdateScreenPos 0x5D0850), and the player stays at the same screen spot between ticks too
 - [ ] Light glow: headlights and explosions (gbh_AddLight through LightGrid::SubmitLightsInArea 0x461400)
