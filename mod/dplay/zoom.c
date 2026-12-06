@@ -22,7 +22,8 @@
  *   capped at LOOK_FRAC of the visible half width / height (LOOK_FRAC_NET in network games, whose simulation
  *   range is fixed), and the offset eases towards it (LOOK_EASE per tick), back to the centre on foot. View camera
  *   only (local; the game camera and so the simulation are untouched); single player grows its simulation range
- *   by LOOK_FRAC so nothing pops in ahead. GTA2_LOOKAHEAD=0 turns it off.
+ *   by LOOK_FRAC so nothing pops in ahead. Crash shake: when the own car takes damage the view shakes a little,
+ *   alternating and decaying like the game's own explosion shake. GTA2_LOOKAHEAD=0 turns both off.
  * Test mode (GTA2_TEST=1): no real mouse or keys; GTA2_TEST_ZOOM=<factor> sets a fixed zoom-out.
  * The HUD target arrows and player name labels still use the game camera (local only, no desync).
  * - Shadows: Sprite::Draw (0x4BE060) draws a ped/car/object shadow as the same sprite moved
@@ -115,7 +116,13 @@ static BOOL g_look_on = TRUE;
 static double g_look_x, g_look_y;    /* current offset, world units (Fix16) */
 static int g_look_px, g_look_py;     /* game camera position last tick */
 static BYTE *g_look_player;
-static BOOL g_look_test;             /* test mode: GTA2_TEST_LOOK=1 leads on foot too */
+#define CAR_DAMAGE        0x74
+#define SHAKE_PER_DAMAGE  6.0        /* Fix16 per damage point */
+#define SHAKE_MAX         (0.35 * FIX_ONE)
+static double g_shake;               /* current shake amplitude, Fix16 */
+static int g_shake_sign = 1, g_shake_dmg = -1;
+static BYTE *g_shake_car;
+static BOOL g_look_test;            /* test mode: GTA2_TEST_LOOK=1 leads on foot too */
 #define VR_MAX_DUMMIES    100
 /* network games: x 2.5 / y 1.4 (21:9 at zoom-out 1.25 with the margin: 2.46 / 1.38) as exact Fix16 */
 #define VR_NET_HALF       0x5000     /* 0.5 * 2.5 */
@@ -124,6 +131,8 @@ static BOOL g_look_test;             /* test mode: GTA2_TEST_LOOK=1 leads on foo
 #define VR_NET_AREA       896        /* 2.5 * 1.4 in 1/256 */
 
 LONG g_vr_half = 0x2000, g_vr_vert = 0x3000, g_vr_two = 0x8000, g_vr_area = 256;   /* read by the patched code */
+LONG g_vr_peds = 256;               /* ped limits: area x crowd (2027 gameplay: CROWD), 1/256 */
+#define CROWD 1.35                  /* 2027 gameplay: busier streets */
 static LONG g_sp_half = 0x2000, g_sp_vert = 0x3000, g_sp_two = 0x8000, g_sp_area = 256;   /* single player wish */
 static int g_vr_state;               /* 0 off, 1 patched (constants not checked yet), 2 on, -1 constants differ */
 static int g_vr_was_net = -1;
@@ -210,12 +219,13 @@ static void vr_refresh(void)
         }
     }
     if (g_vr_state != 2) {           /* the original numbers */
-        g_vr_half = 0x2000; g_vr_vert = 0x3000; g_vr_two = 0x8000; g_vr_area = 256;
+        g_vr_half = 0x2000; g_vr_vert = 0x3000; g_vr_two = 0x8000; g_vr_area = 256; g_vr_peds = 256;
         return;
     }
     int net = G_NETGAME != 0;
     if (net) { g_vr_half = VR_NET_HALF; g_vr_vert = VR_NET_VERT; g_vr_two = VR_NET_TWO; g_vr_area = VR_NET_AREA; }
     else { g_vr_half = g_sp_half; g_vr_vert = g_sp_vert; g_vr_two = g_sp_two; g_vr_area = g_sp_area; }
+    g_vr_peds = gameplay_active() ? (LONG)(g_vr_area * CROWD + 0.5) : g_vr_area;   /* same on every machine: network games always on */
     static LONG logged_half;
     if (net != g_vr_was_net || (!net && labs(g_vr_half - logged_half) >= 0x800)) {   /* single player: steps of 0.25 */
         g_vr_was_net = net;
@@ -250,7 +260,7 @@ __attribute__((naked)) static void vr_ped_cap(void)
         "movl %edx, %eax\n\t"
         "shrl $31, %eax\n\t"
         "addl %eax, %edx\n\t"
-        "imull _g_vr_area, %edx\n\t"
+        "imull _g_vr_peds, %edx\n\t"
         "sarl $8, %edx\n\t"
         "xorl %ecx, %ecx\n\t"
         "ret\n\t");
@@ -265,7 +275,7 @@ __attribute__((naked)) static void vr_max_dummies(void)
         "movswl (%eax), %eax\n\t"
         "pushl %ecx\n\t"
         "movl %eax, %ecx\n\t"
-        "imull _g_vr_area, %eax\n\t"
+        "imull _g_vr_peds, %eax\n\t"
         "sarl $8, %eax\n\t"
         "cmpl $" STR(VR_MAX_DUMMIES) ", %eax\n\t"
         "jle 1f\n\t"
@@ -370,9 +380,26 @@ static void look_ahead(BYTE *player, BYTE *cam)
         static int n;
         if (++n % 30 == 0) gl_log("zoom test: look-ahead %.2f, %.2f blocks (max %.2f, %.2f)", g_look_x / FIX_ONE, g_look_y / FIX_ONE, mx / FIX_ONE, my / FIX_ONE);
     }
-    *(int *)(cam + CAM_X) += (int)g_look_x;
-    *(int *)(cam + CAM_Y) += (int)g_look_y;
-    if ((int)g_look_x || (int)g_look_y) ((ThisNoArgs)VA_UPDATE_BOUNDS)(cam, NULL);
+    /* crash shake: the own car's damage (Car+0x74, s16, 32001 = exploded) going up shakes the view, alternating
+       and decaying like the game's own explosion shake (Camera::ApplyShake 0x436140, x 0.75 per tick) */
+    BYTE *car = ped ? *(BYTE **)(ped + PED_CAR) : NULL;
+    int dmg = car ? *(SHORT *)(car + CAR_DAMAGE) : -1;
+    if (car == g_shake_car && dmg > g_shake_dmg && g_shake_dmg >= 0) {
+        double a = (dmg >= 32000 ? 3000 : dmg - g_shake_dmg) * SHAKE_PER_DAMAGE;
+        if (a > SHAKE_MAX) a = SHAKE_MAX;
+        if (a > g_shake) g_shake = a;
+        if (g_test) gl_log("zoom test: crash shake %.2f blocks (damage %d -> %d)", g_shake / FIX_ONE, g_shake_dmg, dmg);
+    }
+    g_shake_car = car; g_shake_dmg = dmg;
+    double sx = 0, sy = 0;
+    if (g_shake > 64) {
+        g_shake_sign = -g_shake_sign;
+        sx = g_shake * g_shake_sign; sy = g_shake * g_shake_sign * 0.6;
+        g_shake *= 0.75;
+    } else g_shake = 0;
+    *(int *)(cam + CAM_X) += (int)(g_look_x + sx);
+    *(int *)(cam + CAM_Y) += (int)(g_look_y + sy);
+    if ((int)(g_look_x + sx) || (int)(g_look_y + sy)) ((ThisNoArgs)VA_UPDATE_BOUNDS)(cam, NULL);
 }
 
 /* replaces the call to Player::UpdateSoundListener at the end of Player::Service */

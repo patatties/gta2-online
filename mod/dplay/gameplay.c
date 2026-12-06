@@ -7,6 +7,7 @@
  * slide out of a turn. The pushes of those constants (only the ones for sideways speed and spin in the moving-car
  * branch, at 0x49EAE7 and 0x49EB20) point to our own values instead: sideways x 0.94, spin x 0.91, so a car
  * slides and drifts a little longer and carries its momentum, still settling within about a second.
+ * Crowds: the ped limits (zoom.c's simulation range: peds per screen and dummy peds) x 1.35, busier streets.
  * Weapons: the player's fire interval (Weapon +2, ticks) is set by immediates: pistol 20 (0x4CE18D) -> 13,
  * dual pistols 10 (0x4CE3E9) -> 7, shotgun 40 (0x4CDF41) -> 28. The other weapons and every AI interval stay.
  * Aim: only the SMG asks Ped::ComputeAimAngle (0x43E3A0: the closest threat or ped in a cone in front of the
@@ -160,6 +161,8 @@ static void before_tick(void)
         if (ped) gl_log("gameplay test: tick %d, player 0 wanted points %d", g_ok, *(SHORT *)(ped + PED_WANTED));
     }
 }
+
+BOOL gameplay_active(void) { return g_applied; }
 
 BOOL gameplay_wanted(void) { return portreg_get_own("Gameplay2027", 1) != 0; }
 
