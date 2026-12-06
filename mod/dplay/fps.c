@@ -544,6 +544,10 @@ static BOOL patch_call(DWORD at, DWORD old_target, void *new_target, const char 
     return TRUE;
 }
 
+/* explo.c: how far the picture being drawn is from the previous tick to the current one (0..256), -1 outside our
+   blended draws (the original 30 fps loop, drop-in catch-up) */
+int fps_draw_alpha(void) { return g_alpha; }
+
 /* draw rate gta2.exe aims for in single player from GTA2_FPS (same rule as fps_init); 0 = original 30 fps loop */
 int fps_target(void)
 {

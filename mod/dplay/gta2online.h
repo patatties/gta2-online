@@ -99,6 +99,10 @@ BOOL update_on(void);                 /* the mod updates itself at a next start 
 void improvements_add(HWND sheet);
 BOOL patches_widescreen(void);     /* patches.c: GTA2 Manager's widescreen resolution patches are in place */
 int fps_target(void);              /* fps.c: single-player draw rate from GTA2_FPS, 0 = original 30 fps loop */
+int fps_draw_alpha(void);          /* fps.c: 0..256 between the previous and the current tick during a blended draw, else -1 */
+/* explo.c: smoother explosions (local drawing only) */
+void explo_init(void);
+int explo_uploading(void);         /* 0: no; 1: an explosion frame drawn additive; 2: one drawn with transparent pixels */
 BOOL ses_dropin_on(void);          /* session.c: joining running games allowed (GTA2_DROPIN) */
 int ses_catchup_progress(void);    /* session.c: drop-in joiner catching up: 0..99, else -1 */
 void catchup_begin(void);          /* catchup.c: catch-up screen and mute on (drop-in joiner) */

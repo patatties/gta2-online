@@ -34,6 +34,7 @@ typedef struct {
     BYTE scale, bpp;                 /* bytes per pixel, known after the first Lock */
     BYTE *shadow;                    /* the buffer d3ddll writes while locked */
     BYTE *real; LONG pitch;          /* the real surface while locked */
+    DWORD mask[4];                   /* r, g, b, a bit masks of the pixel format (from the Lock) */
 } Tex;
 
 #define MAP_SIZE 8192                /* open addressing, power of two */
@@ -113,13 +114,109 @@ static void scale2x(const BYTE *src, LONG sp, BYTE *dst, LONG dp, int w, int h, 
     }
 }
 
+/* ---------------------------------------------------------------- smooth scaler for explosion frames
+ * Fire and smoke are soft pictures: EPX keeps their pixels as hard squares, which the explosion's 1.5x / 2x drawn
+ * size makes very visible. Explosion frames (explo.c says when one is uploaded) are scaled with Catmull-Rom
+ * bicubic filtering instead: the same picture and the same colours on average (brightness unchanged), without
+ * the blocks. Frames drawn with transparent pixels (the first two, drawn solid) keep their outline: a pixel whose
+ * nearest original pixel is transparent stays transparent. */
+static int chan_shift(DWORD m) { int s = 0; if (!m) return 0; while (!(m & 1)) { m >>= 1; s++; } return s; }
+static int chan_bits(DWORD m) { int b = 0; while (m) { b += m & 1; m >>= 1; } return b; }
+
+static void cr_weights(float t, float *w)        /* Catmull-Rom weights for taps -1, 0, 1, 2 */
+{
+    float t2 = t * t, t3 = t2 * t;
+    w[0] = 0.5f * (-t3 + 2 * t2 - t);
+    w[1] = 0.5f * (3 * t3 - 5 * t2 + 2);
+    w[2] = 0.5f * (-3 * t3 + 4 * t2 + t);
+    w[3] = 0.5f * (t3 - t2);
+}
+
+static void smooth_scale(Tex *t, int keyed)
+{
+    int w = t->w, h = t->h, bpp = t->bpp, s = t->scale;
+    int sh[4], bits[4], max[4];
+    for (int c = 0; c < 4; c++) { sh[c] = chan_shift(t->mask[c]); bits[c] = chan_bits(t->mask[c]); max[c] = bits[c] ? (1 << bits[c]) - 1 : 0; }
+    BOOL alpha = bits[3] != 0;
+    static float *px; static size_t cap;          /* decoded picture, premultiplied r, g, b, a in 0..1 */
+    size_t need = (size_t)w * h * 4;
+    if (need > cap) { free(px); px = malloc(need * sizeof *px); cap = px ? need : 0; }
+    if (!px) return;
+    for (int i = 0; i < w * h; i++) {
+        DWORD v = bpp == 2 ? ((const WORD *)t->shadow)[i] : ((const DWORD *)t->shadow)[i];
+        float a = alpha ? (float)((v & t->mask[3]) >> sh[3]) / max[3] : 1.0f;
+        for (int c = 0; c < 3; c++) px[i * 4 + c] = max[c] ? (float)((v & t->mask[c]) >> sh[c]) / max[c] * a : 0;
+        px[i * 4 + 3] = a;
+    }
+    float wt[4][4];                               /* per output sub-pixel phase (s at most 4) */
+    int off[4];                                   /* first of the 4 source pixels, relative to the nearest one */
+    for (int p = 0; p < s; p++) {
+        float f = (p + 0.5f) / s - 0.5f;          /* position of the output pixel inside its source pixel */
+        cr_weights(f < 0 ? f + 1 : f, wt[p]);
+        off[p] = (f < 0 ? -1 : 0) - 1;
+    }
+    /* separable: rows first (w*s x h), then columns */
+    static float *rows; static size_t rcap;
+    size_t rneed = (size_t)w * s * h * 4;
+    if (rneed > rcap) { free(rows); rows = malloc(rneed * sizeof *rows); rcap = rows ? rneed : 0; }
+    if (!rows) return;
+    for (int y = 0; y < h; y++)
+        for (int ox = 0; ox < w * s; ox++) {
+            int p = ox % s, x0 = ox / s + off[p];
+            float acc[4] = { 0, 0, 0, 0 };
+            for (int i = 0; i < 4; i++) {
+                int xx = x0 + i; if (xx < 0) xx = 0; if (xx >= w) xx = w - 1;
+                const float *q = &px[((size_t)y * w + xx) * 4];
+                float k = wt[p][i];
+                acc[0] += q[0] * k; acc[1] += q[1] * k; acc[2] += q[2] * k; acc[3] += q[3] * k;
+            }
+            memcpy(&rows[((size_t)y * w * s + ox) * 4], acc, sizeof acc);
+        }
+    for (int oy = 0; oy < h * s; oy++) {
+        int py = oy % s, sy = oy / s, y0 = sy + off[py];
+        BYTE *orow = t->real + (size_t)oy * t->pitch;
+        for (int ox = 0; ox < w * s; ox++) {
+            DWORD out = 0;
+            const float *nearest = &px[((size_t)sy * w + ox / s) * 4];
+            if (!(keyed && (alpha ? nearest[3] < 0.5f : (nearest[0] + nearest[1] + nearest[2]) == 0))) {
+                float acc[4] = { 0, 0, 0, 0 };
+                for (int j = 0; j < 4; j++) {
+                    int yy = y0 + j; if (yy < 0) yy = 0; if (yy >= h) yy = h - 1;
+                    const float *q = &rows[((size_t)yy * w * s + ox) * 4];
+                    float k = wt[py][j];
+                    acc[0] += q[0] * k; acc[1] += q[1] * k; acc[2] += q[2] * k; acc[3] += q[3] * k;
+                }
+                float a = acc[3] < 0 ? 0 : acc[3] > 1 ? 1 : acc[3];
+                if (!alpha) a = 1;
+                if (a > 0.0f) {
+                    for (int c = 0; c < 3; c++) {
+                        float v = acc[c] / a;
+                        if (v < 0) v = 0;
+                        if (v > 1) v = 1;
+                        out |= (DWORD)(int)(v * max[c] + 0.5f) << sh[c];
+                    }
+                    if (alpha) out |= (DWORD)(int)(a * max[3] + 0.5f) << sh[3];
+                }
+                if (keyed && !alpha && !out) out = 1u << sh[2];   /* a dark pixel inside the outline is not "transparent" */
+            }
+            if (bpp == 2) ((WORD *)orow)[ox] = (WORD)out; else ((DWORD *)orow)[ox] = out;
+        }
+    }
+}
 /* shadow (w x h) -> real surface (scale*w x scale*h) */
 static void upload(Tex *t)
 {
     LARGE_INTEGER f, a, b;
     QueryPerformanceCounter(&a);
     int w = t->w, h = t->h, bpp = t->bpp;
-    if (t->scale == 2) scale2x(t->shadow, w * bpp, t->real, t->pitch, w, h, bpp);
+    int ex = explo_uploading();
+    if (ex) {
+        static int logged;
+        if (logged++ < 4) gl_log("textures: explosion frame %dx%d scaled %dx smooth (%s), masks %lx %lx %lx %lx", w, h, t->scale,
+                                 ex == 2 ? "outline kept" : "additive", t->mask[0], t->mask[1], t->mask[2], t->mask[3]);
+        smooth_scale(t, ex == 2);
+    }
+    else if (t->scale == 2) scale2x(t->shadow, w * bpp, t->real, t->pitch, w, h, bpp);
     else {                                          /* 4x: twice, through a temporary 2x picture */
         static BYTE *tmp; static size_t tcap;
         size_t need = (size_t)w * 2 * h * 2 * bpp;
@@ -188,6 +285,8 @@ static HRESULT WINAPI h_Lock(void *self, RECT *rect, void *desc, DWORD flags, HA
         if (t->shadow) {
             t->real = (BYTE *)(ULONG_PTR)d[0x24 / 4];
             t->pitch = (LONG)d[0x10 / 4];
+            for (int c = 0; c < 4; c++) t->mask[c] = d[0x58 / 4 + c];
+            if (!(d[0x4C / 4] & 1)) t->mask[3] = 0;     /* DDPF_ALPHAPIXELS not set: no alpha channel */
             /* what is there now, at the original size (d3ddll may change only some pixels) */
             for (int y = 0; y < t->h; y++) {
                 const BYTE *s = t->real + (size_t)y * t->scale * t->pitch;

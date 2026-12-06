@@ -380,6 +380,14 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       range and a chain of explosions. pools.c makes both 4x larger where they are built (0x4471B0, constructors
       0x4468C0 / 0x4468F0) and logs the fewest free per minute (test drive at zoom 2: 13.4k of 16k nodes free).
       Also confirmed by the same log: 60 draws/s at 30 ticks/s on the user's PC since 0.4.17
+- [x] Smooth explosions (0.4.20, explo.c + texup.c; the user: explosions looked very low-res, keep their brightness
+      and size): explosion particles are 16-frame sprites (type 8, object def 112 base +20..35 / +56..71, 32x32 and
+      128x128, drawn 1.5-2x), flipping at 15-30 frames/s. The gbh_DrawQuad call in Sprite::Draw (0x4BE458, ebx = sprite)
+      goes to explo.c: the next frame (TextureCache::GetSpriteTexture 0x4C2AC0) fades in while the current one fades
+      out, weights adding up to one (additive frames: diffuse grey, solid frames: alpha), using fps.c's draw alpha;
+      texup.c scales explosion frames with separable Catmull-Rom instead of EPX (solid frames keep their outline).
+      Drawing only, lockstep untouched. Follows "Smoother textures"; GTA2_EXPLO=0/1 for A/B, GTA2_TEST_EXPLODE=<type>
+      (test mode) sets one off next to player 0 every 200 ticks. Upload cost about 0.4 ms per 128x128 frame
 - [x] FPS / tick counter (0.4.18, fpscounter.c): black box top right under the score and hearts, white 3x5 pixel
       font "FPS: 60" / "TICK: 30" (frames through Hud::DrawGui, ticks through tick.c, per second). Video tab
       "FPS counter" (setting FpsCounter, default off), GTA2_FPSCOUNTER=1/0
