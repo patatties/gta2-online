@@ -370,7 +370,7 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       (2) camera in a car: looks ahead in the driving direction, too much or too little? (3) crash: short shake,
       not annoying? (4) pistol/shotgun: do shots pull a little to the nearest target? (5) busier streets: more
       people, no slowdown? (6) stars fade one per 20 s out of sight (from 2 stars up)? (7) controls feel more
-      direct? (8) Xbox pad: walking, driving, rumble, menus, Start = pause. (9) minimap: readable, in the way, red dots where the arrows point? (10) GTA2 Manager Video tab
+      direct? (8) Xbox pad: walking, driving, rumble, menus, Start = pause. (9) minimap: readable, in the way, red dots where the arrows point? (10) radio: d-pad right / left changes the station in a car. (11) GTA2 Manager Video tab
       "2027 gameplay" off = the original game
 - [ ] Left as is, with reasons: traffic lights all switch together (one global phase that every car reads;
       staggering would confuse traffic); traffic braking with the handbrake and freezing after a bump (AI changes
@@ -380,4 +380,8 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       bottom right corner after Hud::DrawGui (call 0x45A61F), gbh_DrawFlatRect; colours from the highest block of each
       column (road, pavement, field; above the player's level = building); the player with a heading mark; the HUD
       target arrows (Hud+0x1F18) as red dots, on the edge when further away
-- [ ] Phase 3: minimap, quicksave / mission checkpoint, radio station picker, debris and sparks
+- [x] Radio on the controller: d-pad right / left = F1 / F2 (next / previous station, the Player key handler), sent
+      as one key press like Start = Escape (pad.c)
+- [ ] Left as is: quicksave / mission checkpoints (GTA2 saves only at churches, between missions; the save format
+      has no mid-mission state), debris and sparks (more objects in the simulation take slots missions need), light
+      glow (explosions and headlights already light the map)
