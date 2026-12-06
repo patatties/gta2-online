@@ -28,7 +28,7 @@ static volatile LONG g_ticks;
 static LONG g_frames, g_show_fps = -1, g_show_ticks = -1;
 static DWORD g_window;
 
-#define BG_COLOUR 0x80000000   /* box: black, half transparent (alpha in the top byte) */
+#define BG_COLOUR 0x80000000   /* box: black; d3ddll ignores the alpha byte, so it is drawn opaque (checked 0.4.26) */
 #define FG_COLOUR 0xFFE0E0E0   /* text: light grey, opaque */
 
 /* 3x5 font: 5 rows of 3 bits (bit 2 = left) */
