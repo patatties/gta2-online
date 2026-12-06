@@ -223,8 +223,19 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
       fake 0.2.9 listed "(version 0.3.0)" and refused with the message; fake 0.3.1 and "old" with the list check
       skipped refused by the host
 - [ ] Version check over Steam: user test with two accounts (friend's game of another version marked/refused)
-- [ ] A joiner always spawns at its place's start point (could use a restart zone like a respawn); the "(left the
-      game)" chat line is not verified
+- [x] A joiner spawned at its place's start point (0.4.47): now like a respawn, Player::RespawnPlayer 0x4A6050
+      (network game: the map's next restart zone, round robin 0x464DA0, map state; Ped::RespawnPed 0x43E140 with
+      50 ticks of invulnerability), in make_occupied, the same tick on every machine. GTA2_JOINSPAWN=0: start point.
+      Verified: dropin.ps1 -Sync -Third -Leave quit -Rejoin, the same restart zone logged on every machine, all
+      joiners in sync (36/36/24 checkpoints). Test hook GTA2_TEST_JOINNEAR=1: joiners spawn next to player 0
+- [x] No line when a player joins or leaves a running game (0.4.47): GTA2 never says it (a leaver's player stays in
+      the session, played by a bot). slots.c shows "<name> joined the game" / "<name> left the game" as a chat
+      notice on every other machine (not while catching up, once per place and tick: rollback-safe). Seen on
+      screenshots: host and early joiner "Third joined the game", host and Third "Late left the game"
+- [x] Name labels of drop-in players checked on screenshots (0.4.47, GTA2_TEST_JOINNEAR=1): host shows "Late",
+      Late shows "Host" and "Third", Third shows "Host" and "Late"; end screens of host and both joiners list
+      HOST / LATE / THIRD (0.4.39). An unplayed place between played ones on the end screen does not happen in
+      practice: a joiner always takes the lowest free place
 - [x] No HUD arrow to players who drop in (the user, 0.4.39): GTA2 makes the arrows to the other players once, at
       the start (Hud::Init 0x4CAC30 -> CreatePlayerArrows 0x4CAAD0: AllocArrow 0x4CA8E0, SetTargetPlayer 0x4820A0,
       colour 0x4C83D0; skipped in tag games). An arrow targets the Player (follows respawns); once the player is not

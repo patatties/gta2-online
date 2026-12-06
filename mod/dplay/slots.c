@@ -114,6 +114,9 @@
 #define A_CAM_COMMIT      0x41E410
 #define A_CAM_RESET       0x41E010
 #define A_HUD_COLOUR      0x4A66F0
+#define A_RESPAWN         0x4A6050       /* Player::RespawnPlayer: network game: next restart zone, round robin */
+#define PED_POS           0x1AC          /* Fix16 x, y, z */
+#define A_RESPAWN_PED     0x43E140       /* Ped::RespawnPed(zone) */
 #define A_MAX_PLAYERS     0x45E730
 #define A_CALL_MAX_ROWS   0x458B9E
 #define A_CALL_MAX_DRAW   0x455CAE
@@ -137,6 +140,7 @@ static BOOL g_redirect;                /* local view shows another player */
 static DWORD g_in_last = 0xFFFFFFFF;   /* last frame whose input was read (joiner replay) */
 static BYTE g_played[6];               /* place had a player (ped) at some tick of this game: end screen rows */
 static DWORD g_played_tick;
+static DWORD g_noticed[6];             /* tick + 1 of the last join/leave line shown per place (a tick run again shows none) */
 
 static BOOL code_is(DWORD at, const char *bytes, int n)
 {
@@ -246,6 +250,29 @@ static void make_empty(BYTE *game, BYTE *pl, int idx)
     *(DWORD *)(pl + PL_INPUT) = 0;
 }
 
+static BOOL test_join_near(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        char v[4];
+        on = GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_JOINNEAR", v, sizeof v) && v[0] == '1';
+        if (on) gl_log("slots: test: joiners spawn next to player 0");
+    }
+    return on == 1;
+}
+
+static BOOL respawn_ok(void)
+{
+    static int ok = -1;
+    if (ok < 0) {
+        char v[4];
+        BOOL off = GetEnvironmentVariableA("GTA2_JOINSPAWN", v, sizeof v) && v[0] == '0';
+        ok = !off && code_is(A_RESPAWN, "\x83\xEC\x08\x57\x8B\xF9\xB9\x04\x57\x66\x00", 11)
+            && code_is(0x4A609A, "\x6A\x10\xE8", 3) && call_to(0x4A609C, 0x464DA0) && call_to(0x4A60A8, 0x43E140);
+        gl_log("slots: joiners spawn %s", ok ? "at the next restart zone, like a respawn" : off ? "at their start point (GTA2_JOINSPAWN=0)" : "at their start point (unknown respawn code)");
+    }
+    return ok == 1;
+}
 static BOOL make_occupied(BYTE *game, BYTE *pl, int idx)
 {
     if (pl[PL_IN_USE] && *(BYTE **)(pl + PL_PED)) return TRUE;   /* already has a ped */
@@ -264,6 +291,28 @@ static BOOL make_occupied(BYTE *game, BYTE *pl, int idx)
     ((Fn1)A_PLAYER_PED)(NULL, cmd);
     BYTE *ped = *(BYTE **)(pl + PL_PED);
     if (!ped) { gl_log("slots: no ped for player %d", idx); ((FnB)A_SET_IN_USE)(pl, 0); return FALSE; }
+    /* Spawn like a respawn: the place's own start point is where the map puts that player at the START, often
+     * a spot others have long left or are fighting at. Player::RespawnPlayer 0x4A6050 in a network game takes
+     * the map's next restart zone (GetNextZoneOfTypeRoundRobin 0x464DA0, type 16: the round robin counter is
+     * map state) and respawns the ped there with 50 ticks of invulnerability (Ped::RespawnPed 0x43E140), as a
+     * player who died. Pure game state, at the same tick on every machine (and a joiner catching up), so lockstep
+     * holds; it needs the lives counter above 0 (network games: as at the start), else the start point stays.
+     * GTA2_JOINSPAWN=0: the start point, as before. */
+    if (respawn_ok()) {
+        BYTE *p0 = player(game, 0), *ped0 = p0 && p0 != pl && p0[PL_IN_USE] ? *(BYTE **)(p0 + PL_PED) : NULL;
+        if (test_join_near() && ped0) {
+            /* test only (GTA2_TEST=1, GTA2_TEST_JOINNEAR=1, the same on every machine): a one-block zone (type,
+             * x, y, w, h) a few blocks east of player 0, so the players see each other (name labels on shots) */
+            static BYTE zone[8];
+            zone[0] = 16; zone[1] = (BYTE)((*(LONG *)(ped0 + PED_POS) >> 14) + 2 * idx); zone[2] = (BYTE)(*(LONG *)(ped0 + PED_POS + 4) >> 14);
+            zone[3] = 1; zone[4] = 1;
+            ((Fn1)A_RESPAWN_PED)(ped, zone);
+        } else ((Fn0)A_RESPAWN)(pl);
+        ped = *(BYTE **)(pl + PL_PED);
+        if (!ped) { gl_log("slots: no ped for player %d after the respawn", idx); ((FnB)A_SET_IN_USE)(pl, 0); return FALSE; }
+        gl_log("slots: player %d moved to a restart zone: %ld,%ld,%ld", idx, *(LONG *)(ped + PED_POS), *(LONG *)(ped + PED_POS + 4),
+               *(LONG *)(ped + PED_POS + 8));
+    }
     /* InitializePlayerState 0x4A81E0 without lives, multipliers and the sound object */
     *(DWORD *)(pl + 0x60) = 0; pl[PL_AUX_DYING] = 0; pl[PL_WASTED] = 0; pl[0x640] = 0;
     *(WORD *)(pl + 0x680) = 0; *(WORD *)(pl + 0x682) = 1000;
@@ -416,6 +465,21 @@ void slots_event(DWORD tick, int idx, BOOL occupied)
     LeaveCriticalSection(&g_lock);
 }
 
+/* "<name> joined the game" / "<name> left the game" as a chat notice, on this machine only (display: the chat
+ * lines are not game state). Not while a drop-in joiner catches up (old history), not for this machine's own
+ * place, and once per place and tick: a tick simulated again shows nothing twice. GTA2 itself never says it:
+ * a leaver's player stays in the session (its place is played by a bot), so no "has left" message comes. */
+static void notice(int idx, BOOL joined, DWORD tick)
+{
+    if (ses_catchup_progress() >= 0 || (DWORD)idx == *(DWORD *)(NETPLAY + NP_OWN_IDX)) return;
+    if (g_noticed[idx] >= tick + 1) return;
+    g_noticed[idx] = tick + 1;
+    WCHAR name[16], s[64];
+    if (!netnames_get(idx, name, 16)) wcscpy(name, L"A player");
+    _snwprintf(s, 63, joined ? L"%ls joined the game" : L"%ls left the game", name);
+    s[63] = 0;
+    chat_notice(s);
+}
 /* tick.c: right before every tick */
 static void before_tick(void)
 {
@@ -424,6 +488,7 @@ static void before_tick(void)
     BYTE *game = G_GAME;
     if (!game || IsBadReadPtr(game, 0x40)) return;
     DWORD now = slots_now();
+    if (now < g_played_tick) { memset(g_played, 0, sizeof g_played); memset(g_noticed, 0, sizeof g_noticed); }   /* a new game */
     for (;;) {
         EnterCriticalSection(&g_lock);
         if (g_head == g_tail || g_ev[g_head].tick > now) { LeaveCriticalSection(&g_lock); break; }
@@ -432,14 +497,14 @@ static void before_tick(void)
         LeaveCriticalSection(&g_lock);
         BYTE *pl = player(game, e.idx);
         if (!pl) { gl_log("slots: tick %lu: no player %d", now, e.idx); continue; }
-        BOOL ok = TRUE;
+        BOOL ok = TRUE, had = pl[PL_IN_USE] && *(BYTE **)(pl + PL_PED);
         if (e.occupied) ok = make_occupied(game, pl, e.idx); else make_empty(game, pl, e.idx);
+        if (e.occupied ? ok && !had : had) notice(e.idx, e.occupied, now);
         gl_log("slots: tick %lu: player %d %s%s", now, e.idx, e.occupied ? (ok ? "joins (ped spawned)" : "join FAILED") : "is empty (no ped)",
                e.tick != now ? " (LATE: event was for an earlier tick)" : "");
     }
     local_view(game);
     sync_player_arrows(game);
-    if (now < g_played_tick) memset(g_played, 0, sizeof g_played);   /* a new game */
     g_played_tick = now;
     for (int i = 0; i < game[GAME_NPLAYERS] && i < 6; i++) {
         BYTE *p = player(game, i);

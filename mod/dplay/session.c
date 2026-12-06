@@ -512,7 +512,7 @@ static void apply(BYTE type, RBuf *r, int from_peer)
     }
     case M_GCHAT: {                           /* in-game chat (chat.c): sender name, text */
         WCHAR *name = r_wstr(r), *text = r_wstr(r);
-        if (!r->bad) chat_show(name, text);
+        if (!r->bad) chat_show(name ? name : L"?", text);   /* NULL would be a notice */
         free(name); free(text);
         break;
     }

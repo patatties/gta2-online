@@ -98,6 +98,8 @@ void syncprobe_init(void);
 /* netnames.c: a player's new name (drop-in) written into GTA2's own name storage, cosmetic only (gta2.exe 9.6f) */
 void netnames_set(DWORD id, const WCHAR *name);
 BOOL netnames_refresh(int idx);                /* player number idx's NetPlay name into its label and end screen row */
+BOOL netnames_get(int idx, WCHAR *out, int cap);   /* netnames.c: GTA2's name of player number idx */
+void chat_notice(const WCHAR *text);              /* chat.c: a line without a sender, this machine only */
 
 /* vfs.c: single-exe build (GTA2.exe): game data read from the exe, writes go to the saves folder */
 void vfs_init(void);

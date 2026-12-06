@@ -72,7 +72,9 @@ if ($Third) {
     $d = Join-Game 'Third' ''
     "joiner D = $d"
     $pids += $d
-    Start-Sleep $After
+    Start-Sleep 9   # D's join line (10 s) on the others
+    foreach ($p in $a, $b) { try { T shot -Id $p -Out (Join-Path $Out "joined-$p.png") | Out-Null } catch { "no frame from $p : $_" } }
+    Start-Sleep ([Math]::Max(1, $After - 9))
     foreach ($p in $a, $b, $d) { try { T shot -Id $p -Out (Join-Path $Out "three-$p.png") | Out-Null } catch { "no frame from $p : $_" } }
 }
 if ($Leave) {
@@ -82,8 +84,8 @@ if ($Leave) {
         Add-Type -Name Nt -Namespace G2 -MemberDefinition '[DllImport("ntdll")] public static extern int NtSuspendProcess(IntPtr h);'
         [G2.Nt]::NtSuspendProcess((Get-Process -Id $b).Handle) | Out-Null; "joiner B frozen (suspended)"
     } else { Stop-Process -Id $b -Force; "joiner B killed" }
-    Start-Sleep 8
-    try { T shot -Id $a -Out (Join-Path $Out "after-leave-$a.png") | Out-Null } catch { "no frame from $a : $_" }
+    Start-Sleep $(if ($Leave -eq 'quit') { 3 } else { 8 })
+    foreach ($p in @($pids | Where-Object { $_ -ne $b })) { try { T shot -Id $p -Out (Join-Path $Out "after-leave-$p.png") | Out-Null } catch { "no frame from $p : $_" } }
     if ($Leave -in 'quit', 'freeze') { Start-Sleep 2; Stop-Process -Id $b -Force -ErrorAction SilentlyContinue }
     if ($Rejoin) {
         # C takes the freed place: it recomputes the game incl. B's inputs and B's leave, then plays

@@ -127,3 +127,18 @@ BOOL netnames_refresh(int idx)
     }
     return FALSE;
 }
+
+/* GTA2's name of player number idx (the NetPlay table), FALSE if none */
+BOOL netnames_get(int idx, WCHAR *out, int cap)
+{
+    if (cap < 1 || idx < 0 || idx >= 6 || !known_exe()) return FALSE;
+    out[0] = 0;
+    if ((DWORD)idx >= *(DWORD *)(NETPLAY + NP_COUNT)) return FALSE;
+    BYTE *np = NETPLAY + NP_PLAYERS + idx * NPL_SIZE;
+    const WCHAR *name = *(DWORD *)(np + NPL_IN_USE) ? *(WCHAR **)(np + NPL_NAME) : NULL;
+    if (!name || !name[0]) return FALSE;
+    int i = 0;
+    for (; i < cap - 1 && i < NAME_CHARS - 1 && name[i]; i++) out[i] = name[i];
+    out[i] = 0;
+    return TRUE;
+}

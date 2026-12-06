@@ -98,13 +98,19 @@ void chat_show(const WCHAR *name, const WCHAR *text)
     if (!g_on || !text || !text[0]) return;
     EnterCriticalSection(&g_lock);
     if (g_nline == NLINES) { memmove(&g_line[0], &g_line[1], sizeof g_line[0] * (NLINES - 1)); g_nline--; }
-    clean(g_line[g_nline].name, name && name[0] ? name : L"?", 24);
+    clean(g_line[g_nline].name, name ? (name[0] ? name : L"?") : L"", 24);   /* NULL: a notice without a name */
     clean(g_line[g_nline].text, text, MAXLEN + 1);
     g_line[g_nline].at = GetTickCount();
     g_nline++;
     LeaveCriticalSection(&g_lock);
-    if (g_test) gl_log("chat: %ls: %ls", name ? name : L"?", text);
+    if (g_test) gl_log("chat: %ls: %ls", name ? name : L"(notice)", text);
     else gl_log("chat: a line from %ls", name ? name : L"?");
+}
+
+/* a line without a sender ("Late joined the game"), shown like a chat line on this machine only */
+void chat_notice(const WCHAR *text)
+{
+    chat_show(NULL, text);
 }
 
 /* ---------------------------------------------------------------- typing */
@@ -300,8 +306,9 @@ static void __fastcall draw_hook(void *chat, void *edx)
     EnterCriticalSection(&g_lock);
     while (g_nline && now - g_line[0].at > SHOW_MS) { memmove(&g_line[0], &g_line[1], sizeof g_line[0] * (NLINES - 1)); g_nline--; }
     for (int i = g_nline - 1; i >= 0; i--) {
-        swprintf(s, 160, L"%ls: %ls", g_line[i].name, g_line[i].text);
-        draw_line(s, y, font, 5);
+        if (g_line[i].name[0]) swprintf(s, 160, L"%ls: %ls", g_line[i].name, g_line[i].text);
+        else swprintf(s, 160, L"%ls", g_line[i].text);   /* a notice: player joined / left */
+        draw_line(s, y, font, g_line[i].name[0] ? 5 : 2);
         y -= sp;
     }
     LeaveCriticalSection(&g_lock);
