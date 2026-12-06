@@ -22,19 +22,19 @@ static BOOL g_test;            /* GTA2_TEST=1 (otherwise only the catch-up scree
 /* ---------------------------------------------------------------- vtable patching */
 
 typedef struct { void **vtbl; int slot; void *orig; } VPatch;
-static VPatch g_vp[64];
+static VPatch g_vp[96];
 static int g_nvp;
 static CRITICAL_SECTION g_lock;
 
 /* replaces vtbl[slot] with hook once per vtable */
-static void vpatch(void *obj, int slot, void *hook)
+void dd_vpatch(void *obj, int slot, void *hook)
 {
     void **vtbl = *(void ***)obj;
     EnterCriticalSection(&g_lock);
     for (int i = 0; i < g_nvp; i++)
         if (g_vp[i].vtbl == vtbl && g_vp[i].slot == slot) { LeaveCriticalSection(&g_lock); return; }
     void *orig = vtbl[slot];
-    if (orig != hook && g_nvp < 64) {
+    if (orig != hook && g_nvp < 96) {
         DWORD old;
         VirtualProtect(&vtbl[slot], sizeof(void *), PAGE_EXECUTE_READWRITE, &old);
         vtbl[slot] = hook;
@@ -44,7 +44,7 @@ static void vpatch(void *obj, int slot, void *hook)
     LeaveCriticalSection(&g_lock);
 }
 
-static void *vorig(void *obj, int slot)
+void *dd_vorig(void *obj, int slot)
 {
     void **vtbl = *(void ***)obj;
     for (int i = 0; i < g_nvp; i++)
@@ -86,7 +86,7 @@ static BOOL shot_requested(char *out, size_t cap)
 static void save_surface(void *surf, const char *path)
 {
     HDC sdc = NULL;
-    if (FAILED(((GetDC_t)vorig(surf, S_GETDC))(surf, &sdc)) || !sdc) { gl_log("test: GetDC failed"); return; }
+    if (FAILED(((GetDC_t)dd_vorig(surf, S_GETDC))(surf, &sdc)) || !sdc) { gl_log("test: GetDC failed"); return; }
     BITMAP bm = { 0 };
     HGDIOBJ cur = GetCurrentObject(sdc, OBJ_BITMAP);
     int w = 640, h = 480;
@@ -98,7 +98,7 @@ static void save_surface(void *surf, const char *path)
     HGDIOBJ old = SelectObject(mdc, dib);
     BitBlt(mdc, 0, 0, w, h, sdc, 0, 0, SRCCOPY);
     SelectObject(mdc, old);
-    ((ReleaseDC_t)vorig(surf, S_RELEASEDC))(surf, sdc);
+    ((ReleaseDC_t)dd_vorig(surf, S_RELEASEDC))(surf, sdc);
     DWORD stride = ((DWORD)w * 3 + 3) & ~3u, size = stride * (DWORD)h;
     BITMAPFILEHEADER fh = { 0x4D42, sizeof fh + sizeof(BITMAPINFOHEADER) + size, 0, 0, sizeof fh + sizeof(BITMAPINFOHEADER) };
     FILE *f = fopen(path, "wb");
@@ -117,27 +117,27 @@ static void save_surface(void *surf, const char *path)
 static BOOL is_primary(void *surf)
 {
     DWORD caps[4] = { 0 };
-    return SUCCEEDED(((GetCaps_t)vorig(surf, S_GETCAPS))(surf, caps)) && (caps[0] & DDSCAPS_PRIMARYSURFACE_);
+    return SUCCEEDED(((GetCaps_t)dd_vorig(surf, S_GETCAPS))(surf, caps)) && (caps[0] & DDSCAPS_PRIMARYSURFACE_);
 }
 
 /* drop-in catch-up: the catch-up screen over the picture that is about to be shown */
 static void overlay_surface(void *surf)
 {
     HDC sdc = NULL;
-    if (FAILED(((GetDC_t)vorig(surf, S_GETDC))(surf, &sdc)) || !sdc) return;
+    if (FAILED(((GetDC_t)dd_vorig(surf, S_GETDC))(surf, &sdc)) || !sdc) return;
     BITMAP bm = { 0 };
     HGDIOBJ cur = GetCurrentObject(sdc, OBJ_BITMAP);
     int w = 640, h = 480;
     if (cur && GetObject(cur, sizeof bm, &bm) && bm.bmWidth > 1) { w = bm.bmWidth; h = bm.bmHeight; }
     catchup_overlay_dc(sdc, w, h);
-    ((ReleaseDC_t)vorig(surf, S_RELEASEDC))(surf, sdc);
+    ((ReleaseDC_t)dd_vorig(surf, S_RELEASEDC))(surf, sdc);
 }
 
 static HRESULT WINAPI h_Blt(void *self, RECT *dr, void *src, RECT *sr, DWORD flags, void *fx)
 {
     char path[MAX_PATH];
     if (src && ses_catchup_progress() >= 0 && is_primary(self)) overlay_surface(src);   /* windowed: back buffer -> primary */
-    HRESULT r = ((Blt_t)vorig(self, S_BLT))(self, dr, src, sr, flags, fx);
+    HRESULT r = ((Blt_t)dd_vorig(self, S_BLT))(self, dr, src, sr, flags, fx);
     if (src && is_primary(self) && shot_requested(path, sizeof path)) save_surface(src, path);
     return r;
 }
@@ -150,23 +150,26 @@ static HRESULT WINAPI h_Flip(void *self, void *over, DWORD flags)
         else {
             DWORD caps[4] = { 0x00000004 /* DDSCAPS_BACKBUFFER */, 0, 0, 0 };
             void *back = NULL;
-            if (SUCCEEDED(((GetAttached_t)vorig(self, S_GETATTACHED))(self, caps, &back)) && back) {
+            if (SUCCEEDED(((GetAttached_t)dd_vorig(self, S_GETATTACHED))(self, caps, &back)) && back) {
                 overlay_surface(back);
-                ((Release_t)vorig(back, S_RELEASE))(back);
+                ((Release_t)dd_vorig(back, S_RELEASE))(back);
             }
         }
     }
-    HRESULT r = ((Flip_t)vorig(self, S_FLIP))(self, over, flags);
+    HRESULT r = ((Flip_t)dd_vorig(self, S_FLIP))(self, over, flags);
     if (shot_requested(path, sizeof path)) save_surface(self, path);
     return r;
 }
 
 static HRESULT WINAPI h_CreateSurface(void *self, void *desc, void **out, void *outer)
 {
-    HRESULT r = ((CreateSurface_t)vorig(self, DD_CREATESURFACE))(self, desc, out, outer);
+    DWORD big[0x80 / 4];                 /* texup.c: a texture described SCALE times bigger */
+    void *use = texup_before_create(desc, big, sizeof big / 4);
+    HRESULT r = ((CreateSurface_t)dd_vorig(self, DD_CREATESURFACE))(self, use, out, outer);
+    texup_after_create(desc, use, out, r);
     if (SUCCEEDED(r) && out && *out) {
-        vpatch(*out, S_BLT, (void *)h_Blt);
-        vpatch(*out, S_FLIP, (void *)h_Flip);
+        dd_vpatch(*out, S_BLT, (void *)h_Blt);
+        dd_vpatch(*out, S_FLIP, (void *)h_Flip);
     }
     return r;
 }
@@ -185,20 +188,20 @@ typedef HRESULT (WINAPI *EnumModes_t)(void *, DWORD, void *, void *, EnumModesCb
 static HRESULT WINAPI h_EnumDisplayModes(void *self, DWORD flags, void *desc, void *ctx, EnumModesCb cb)
 {
     EnumCtx c = { cb, ctx };
-    return ((EnumModes_t)vorig(self, 8))(self, flags, desc, &c, log_mode);
+    return ((EnumModes_t)dd_vorig(self, 8))(self, flags, desc, &c, log_mode);
 }
 
 static HRESULT WINAPI h_DDQueryInterface(void *self, REFIID iid, void **out)
 {
-    HRESULT r = ((QI_t)vorig(self, DD_QI))(self, iid, out);
+    HRESULT r = ((QI_t)dd_vorig(self, DD_QI))(self, iid, out);
     /* IDirectDraw2/4/7 have CreateSurface at the same slot; Direct3D interfaces are left alone */
     static const GUID dd2 = { 0xB3A6F3E0, 0x2B43, 0x11CF, { 0xA2, 0xDE, 0x00, 0xAA, 0x00, 0xB9, 0x33, 0x56 } };
     static const GUID dd4 = { 0x9C59509A, 0x39BD, 0x11D1, { 0x8C, 0x4A, 0x00, 0xC0, 0x4F, 0xD9, 0x30, 0xC5 } };
     static const GUID dd7 = { 0x15E65EC0, 0x3B9C, 0x11D2, { 0xB9, 0x2F, 0x00, 0x60, 0x97, 0x97, 0xEA, 0x5B } };
     if (SUCCEEDED(r) && out && *out && (IsEqualGUID(iid, &dd2) || IsEqualGUID(iid, &dd4) || IsEqualGUID(iid, &dd7))) {
-        vpatch(*out, DD_QI, (void *)h_DDQueryInterface);
-        if (g_test) vpatch(*out, 8, (void *)h_EnumDisplayModes);
-        vpatch(*out, DD_CREATESURFACE, (void *)h_CreateSurface);
+        dd_vpatch(*out, DD_QI, (void *)h_DDQueryInterface);
+        if (g_test) dd_vpatch(*out, 8, (void *)h_EnumDisplayModes);
+        dd_vpatch(*out, DD_CREATESURFACE, (void *)h_CreateSurface);
     }
     return r;
 }
@@ -208,9 +211,9 @@ static HRESULT WINAPI h_DirectDrawCreate(GUID *g, void **out, IUnknown *outer)
     HRESULT (WINAPI *real)(GUID *, void **, IUnknown *) = hooks_original("ddraw.dll", "DirectDrawCreate");
     HRESULT r = real(g, out, outer);
     if (SUCCEEDED(r) && out && *out) {
-        vpatch(*out, DD_QI, (void *)h_DDQueryInterface);
-        vpatch(*out, DD_CREATESURFACE, (void *)h_CreateSurface);
-        if (g_test) vpatch(*out, 8, (void *)h_EnumDisplayModes);
+        dd_vpatch(*out, DD_QI, (void *)h_DDQueryInterface);
+        dd_vpatch(*out, DD_CREATESURFACE, (void *)h_CreateSurface);
+        if (g_test) dd_vpatch(*out, 8, (void *)h_EnumDisplayModes);
     }
     return r;
 }
@@ -268,13 +271,13 @@ static void keys_tick(void)
 
 static HRESULT WINAPI h_Acquire(void *self)
 {
-    ((Acquire_t)vorig(self, DEV_ACQUIRE))(self);
+    ((Acquire_t)dd_vorig(self, DEV_ACQUIRE))(self);
     return 0;   /* DI_OK: a test instance never has the real keyboard */
 }
 
 static HRESULT WINAPI h_GetDeviceState(void *self, DWORD size, void *data)
 {
-    HRESULT r = ((GetState_t)vorig(self, DEV_GETSTATE))(self, size, data);
+    HRESULT r = ((GetState_t)dd_vorig(self, DEV_GETSTATE))(self, size, data);
     if (size == 256) {                       /* keyboard: only scripted keys */
         EnterCriticalSection(&g_lock);
         keys_tick();
@@ -290,7 +293,7 @@ static HRESULT WINAPI h_GetDeviceState(void *self, DWORD size, void *data)
 static HRESULT WINAPI h_GetDeviceData(void *self, DWORD cb, void *data, DWORD *count, DWORD flags)
 {
     DWORD cap = count ? *count : 0;
-    ((GetData_t)vorig(self, DEV_GETDATA))(self, cb, data, count, flags);   /* drain the real buffer, then drop it */
+    ((GetData_t)dd_vorig(self, DEV_GETDATA))(self, cb, data, count, flags);   /* drain the real buffer, then drop it */
     if (!count) return 0;
     EnterCriticalSection(&g_lock);
     keys_tick();
@@ -308,7 +311,7 @@ static HRESULT WINAPI h_GetDeviceData(void *self, DWORD cb, void *data, DWORD *c
 static HRESULT WINAPI h_SetCooperativeLevel(void *self, HWND w, DWORD flags)
 {
     (void)flags;
-    return ((SetCoop_t)vorig(self, DEV_SETCOOP))(self, w, 0x02 | 0x08);   /* DISCL_NONEXCLUSIVE | DISCL_BACKGROUND */
+    return ((SetCoop_t)dd_vorig(self, DEV_SETCOOP))(self, w, 0x02 | 0x08);   /* DISCL_NONEXCLUSIVE | DISCL_BACKGROUND */
 }
 
 /* a DirectInput device the game created (called by inputgate.c, which owns the DirectInput8Create hook):
@@ -316,10 +319,10 @@ static HRESULT WINAPI h_SetCooperativeLevel(void *self, HWND w, DWORD flags)
 void testmode_input_device(void *dev)
 {
     if (!g_keys_req[0]) return;   /* not in test mode */
-    vpatch(dev, DEV_ACQUIRE, (void *)h_Acquire);
-    vpatch(dev, DEV_GETSTATE, (void *)h_GetDeviceState);
-    vpatch(dev, DEV_GETDATA, (void *)h_GetDeviceData);
-    vpatch(dev, DEV_SETCOOP, (void *)h_SetCooperativeLevel);
+    dd_vpatch(dev, DEV_ACQUIRE, (void *)h_Acquire);
+    dd_vpatch(dev, DEV_GETSTATE, (void *)h_GetDeviceState);
+    dd_vpatch(dev, DEV_GETDATA, (void *)h_GetDeviceData);
+    dd_vpatch(dev, DEV_SETCOOP, (void *)h_SetCooperativeLevel);
 }
 
 /* ---------------------------------------------------------------- audio volume
@@ -409,6 +412,29 @@ static HANDLE WINAPI h_OpenMutexA(DWORD access, BOOL inherit, LPCSTR name)
     gl_log("test: OpenMutexA(%s) -> not found", name ? name : "");
     SetLastError(ERROR_FILE_NOT_FOUND);
     return NULL;
+}
+/* GTA2 Manager starts the game with ShellExecuteA: logged in test mode, so a start that does nothing shows why */
+static HINSTANCE WINAPI h_ShellExecuteA(HWND w, LPCSTR op, LPCSTR file, LPCSTR params, LPCSTR dir, INT show)
+{
+    static HINSTANCE (WINAPI *real)(HWND, LPCSTR, LPCSTR, LPCSTR, LPCSTR, INT);
+    if (!real) real = hooks_original("shell32.dll", "ShellExecuteA");
+    HINSTANCE r = real(w, op, file, params, dir, show);
+    gl_log("test: ShellExecuteA(%s, %s, %s, %s) -> %ld (error %lu)", op ? op : "", file ? file : "", params ? params : "",
+           dir ? dir : "", (long)(INT_PTR)r, (INT_PTR)r <= 32 ? GetLastError() : 0);
+    /* on the invisible test desktop ShellExecute can be refused (SE_ERR_ACCESSDENIED seen on a laptop): start it
+     * directly, as the test helper does, so the game inherits the desktop and the test environment */
+    if ((INT_PTR)r <= 32 && file) {
+        char cmd[2048];
+        snprintf(cmd, sizeof cmd, "\"%s\" %s", file, params ? params : "");
+        STARTUPINFOA si = { sizeof si }; PROCESS_INFORMATION pi;
+        GetStartupInfoA(&si); si.cb = sizeof si; si.lpReserved = NULL; si.cbReserved2 = 0; si.lpReserved2 = NULL;
+        if (CreateProcessA(file, cmd, NULL, NULL, FALSE, 0, NULL, dir, &si, &pi)) {
+            gl_log("test: started it with CreateProcess instead (pid %lu)", pi.dwProcessId);
+            CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+            r = (HINSTANCE)(INT_PTR)42;
+        }
+    }
+    return r;
 }
 static HWND (WINAPI *real_FindWindowExA)(HWND, HWND, LPCSTR, LPCSTR);
 static HWND WINAPI h_FindWindowExA(HWND parent, HWND after, LPCSTR cls, LPCSTR title)
@@ -519,7 +545,7 @@ void testmode_init(void)
         char exe[MAX_PATH];                   /* the game: DirectDraw present hooks for the drop-in catch-up screen */
         GetModuleFileNameA(NULL, exe, sizeof exe);
         const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
-        if (!_stricmp(base, "gta2.exe") && ses_dropin_on()) {
+        if (!_stricmp(base, "gta2.exe") && (ses_dropin_on() || texup_on())) {   /* + texup.c: smoother textures */
             static const HookDef dd[] = { { "ddraw.dll", "DirectDrawCreate", (void *)h_DirectDrawCreate, 0 } };
             hooks_register(dd, 1);
         }
@@ -557,6 +583,7 @@ void testmode_init(void)
         { "kernel32.dll", "OpenMutexA", (void *)h_OpenMutexA, 0 },
         { "kernel32.dll", "GetProcAddress", (void *)h_GetProcAddress, 0 },
         { "user32.dll", "FindWindowExA", (void *)h_FindWindowExA, 0 },
+        { "shell32.dll", "ShellExecuteA", (void *)h_ShellExecuteA, 0 },
     };
     hooks_register(hooks, sizeof hooks / sizeof *hooks);
 

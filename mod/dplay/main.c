@@ -132,6 +132,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         real_CoCreateInstance = hooks_original("ole32.dll", "CoCreateInstance");
         static const HookDef com[] = { { "ole32.dll", "CoCreateInstance", (void *)h_CoCreateInstance } };
         hooks_register(com, 1);
+        texup_init();                   /* before testmode_init: it decides whether DirectDraw is hooked */
         testmode_init();
         inputgate_init();               /* after testmode_init: the gate wraps the scripted test keys */
         patches_apply();

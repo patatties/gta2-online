@@ -12,13 +12,14 @@
 #   gta2.ps1 keys   -Keys 'enter down down esc' [-Id pid] [-Hold ms] [-Pause ms]   game keyboard
 #   gta2.ps1 click  -X n -Y n [-Title regex] [-Right]  window messages, client coordinates
 #   gta2.ps1 cmd    -Id n [-Title regex]            WM_COMMAND (button id)
+#   gta2.ps1 press  -Id n [-Title regex]            BM_CLICK on a button / check box in any page
 #   gta2.ps1 text   -Id n -Text s [-Title regex]    WM_SETTEXT on a dialog control
 #   gta2.ps1 tab    -Id n [-Title regex]            property sheet page (GTA2 Manager tabs)
 #   gta2.ps1 select -Id ctrl -X index [-Title regex]  pick a list or combo box item
 #   gta2.ps1 dump   [-Title regex]                  child controls (id, class, text)
 #   gta2.ps1 stop
 param(
-    [Parameter(Position = 0, Mandatory)][ValidateSet('start', 'list', 'shot', 'wshot', 'keys', 'click', 'cmd', 'text', 'tab', 'select', 'dump', 'stop')][string]$Action,
+    [Parameter(Position = 0, Mandatory)][ValidateSet('start', 'list', 'shot', 'wshot', 'keys', 'click', 'press', 'cmd', 'text', 'tab', 'select', 'dump', 'stop')][string]$Action,
     [ValidateSet('game', 'manager', 'single')][string]$Exe = 'game',
     [string]$GameArgs = '',
     [string]$GameDir,
@@ -182,6 +183,12 @@ public static class TestDesk {
             return 0; });
     }
 
+    public static void Press(string desk, int[] pids, string title, int id) {
+        OnDesk(desk, d => { var w = Find(d, pids, title); var c = FindCtl(w, id);
+            if (c == IntPtr.Zero) throw new Exception("no control " + id);
+            SendMessageW(c, 0x00F5, IntPtr.Zero, IntPtr.Zero); return 0; });   // BM_CLICK: a button or check box in any page
+    }
+
     public static void Cmd(string desk, int[] pids, string title, int id) {
         OnDesk(desk, d => { var w = Find(d, pids, title); PostMessageW(w, 0x0111, (IntPtr)id, GetDlgItem(w, id)); return 0; });
     }
@@ -316,6 +323,7 @@ switch ($Action) {
         "sent $(@($lines).Count) keys to pid $gp"
     }
     'click' { [TestDesk]::Click($Desk, $pids, $Title, $X, $Y, [bool]$Right) }
+    'press' { Invoke-Window { [TestDesk]::Press($Desk, $pids, $Title, $Id) } }
     'cmd' { Invoke-Window { [TestDesk]::Cmd($Desk, $pids, $Title, $Id) } }
     'text' { Invoke-Window { [TestDesk]::SetText($Desk, $pids, $Title, $Id, $Text) } }
     'tab' { Invoke-Window { [TestDesk]::Tab($Desk, $pids, $Title, $Id) } }

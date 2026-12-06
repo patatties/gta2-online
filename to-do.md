@@ -243,7 +243,20 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
 ## Open from 2026-12-06 (development paused by the user)
 
 - [ ] Public release 0.4.0 (dynamic players, lobby browser, passwords, version check, 60 fps in MP, menu version, auto-update) after the Steam drop-in fix; release notes: 0.3.0 users update by hand once
-- [x] Tests on a second PC (laptop, 2026-12-06): build.ps1 finds llvm-mingw through LLVM_MINGW without failing on a      missing drive; the test helper waits up to 10 s for a dialog window (slow first start); in test mode GTA2      Manager's ShellExecute of gta2.exe was refused on the invisible desktop (SE_ERR_ACCESSDENIED), testmode.c now      logs it and starts the game with CreateProcess instead
+- [x] Tests on a second PC (laptop, 2026-12-06): build.ps1 finds llvm-mingw through LLVM_MINGW without failing on a
+      missing drive; the test helper waits up to 10 s for a dialog window (slow first start); in test mode GTA2
+      Manager's ShellExecute of gta2.exe was refused on the invisible desktop (SE_ERR_ACCESSDENIED), testmode.c now
+      logs it and starts the game with CreateProcess instead
+- [x] Smoother textures (2026-12-06, mod/dplay/texup.c): every texture d3ddll uploads is scaled up with Scale2x (EPX)
+      twice (4x; 128x128 textures 2x: 4x of those, 512x512, made the lights draw wrong) before it reaches the card.
+      CreateSurface makes texture surfaces bigger, Lock hands d3ddll a buffer of the original size, Unlock scales it
+      into the real surface; only original colours (transparency stays exact). ~20 us per upload, +80 MB address
+      space. 1080p before/after: sharper instead of bilinear-blurred, no stair steps; noisy tiles look a bit blockier
+- [x] GTA2 Manager > Video > "gta2-online" box with switches "60 fps drawing" and "Smoother textures" (user,
+      2026-12-06: some players want the original): Smooth60fps / SmoothTextures in our key of the settings file,
+      on by default, saved at once, used by the next game start. GTA2_FPS / GTA2_TEXTURES still override for tests.
+      Test helper: gta2.ps1 press (BM_CLICK on a control in any page)
+- [ ] Smoother textures: try an xBR-style scaler that blends edges (smoother than Scale2x) and compare with the user
 
 ## To do – other
 

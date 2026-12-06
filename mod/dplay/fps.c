@@ -484,7 +484,7 @@ static BOOL patch_call(DWORD at, DWORD old_target, void *new_target, const char 
 int fps_target(void)
 {
     char v[16];
-    int target = GetEnvironmentVariableA("GTA2_FPS", v, sizeof v) && v[0] ? atoi(v) : 60;
+    int target = GetEnvironmentVariableA("GTA2_FPS", v, sizeof v) && v[0] ? atoi(v) : portreg_get_own("Smooth60fps", 1) ? 60 : 30;
     return target <= 30 ? 0 : target > 500 ? 500 : target;
 }
 
@@ -495,10 +495,9 @@ void fps_init(void)
     const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
     if (_stricmp(base, "gta2.exe")) return;
 
-    int target = 60;
-    char v[16];
-    if (GetEnvironmentVariableA("GTA2_FPS", v, sizeof v) && v[0]) target = atoi(v);
-    if (target <= 30) { gl_log("fps: GTA2_FPS=%s, original 30 fps loop", v); return; }
+    char v[16] = "";
+    int target = fps_target();          /* GTA2_FPS, else the "60 fps" switch in GTA2 Manager's Video tab */
+    if (!target) { gl_log("fps: original 30 fps loop (%s)", v[0] || GetEnvironmentVariableA("GTA2_FPS", v, sizeof v) ? "GTA2_FPS" : "switched off in GTA2 Manager"); return; }
     if (target > 500) target = 500;
     g_draw_us = 1000000 / target;
 

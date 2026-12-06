@@ -32,6 +32,8 @@ void portreg_init(const char *game_dir);
 void portreg_shutdown(void);
 void portreg_override_dword(const char *key, const char *name, DWORD value);
 void portreg_set_volatile(void);
+DWORD portreg_get_own(const char *name, DWORD def);   /* gta2-online switches: Smooth60fps, SmoothTextures */
+void portreg_set_own(const char *name, DWORD value);
 
 /* names.c: default multiplayer player names */
 const char *criminal_name_random(const char *avoid);
@@ -92,6 +94,16 @@ int ses_catchup_progress(void);    /* session.c: drop-in joiner catching up: 0..
 void catchup_begin(void);          /* catchup.c: catch-up screen and mute on (drop-in joiner) */
 void catchup_end(void);            /* catchup.c: off again, sound back */
 void catchup_overlay_dc(HDC dc, int w, int h);   /* catchup.c: paint the catch-up screen (no-op when not catching up) */
+
+/* testmode.c: DirectDraw vtable hooks shared with texup.c */
+void dd_vpatch(void *obj, int slot, void *hook);
+void *dd_vorig(void *obj, int slot);
+/* texup.c: textures scaled up 4x with a pixel-art scaler as the renderer uploads them (gta2.exe) */
+void texup_init(void);
+BOOL texup_on(void);
+BOOL texup_wanted(void);                     /* the setting (any process): on at the next game start */
+void *texup_before_create(void *desc, DWORD *copy, size_t cap);
+void texup_after_create(void *desc, void *used, void **out, HRESULT r);
 
 /* dplay.c */
 extern const GUID GTA2_SP_LAN, GTA2_SP_STEAM, GTA2_SP_STEAM_FRIENDS;   /* Steam (everyone) / Steam (friends only) */

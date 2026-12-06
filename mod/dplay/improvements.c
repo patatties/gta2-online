@@ -29,13 +29,14 @@ static int st_dgvoodoo(char *o, size_t c)
     snprintf(p, sizeof p, "%s\\DDraw.dll", g_game_dir);
     return st_set(o, c, GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES ? "On" : "Not available");
 }
+static int st_textures(char *o, size_t c) { return st_set(o, c, texup_wanted() ? "On" : "Off (original)"); }
 static int st_widescreen(char *o, size_t c) { return st_set(o, c, patches_widescreen() ? "On" : "Off"); }
 static int st_single(char *o, size_t c) { return st_set(o, c, vfs_saves_dir() ? "On" : "Off (folder)"); }
 static int st_fps(char *o, size_t c)
 {
     int t = fps_target();
     if (t) snprintf(o, c, "On (%d fps)", t);
-    else st_set(o, c, "Off (GTA2_FPS)");
+    else st_set(o, c, "Off (original 30 fps)");
     return 0;
 }
 static int st_steam(char *o, size_t c) { return st_set(o, c, steam_present() ? "On" : "Steam not running"); }
@@ -59,7 +60,8 @@ static const Row g_rows[] = {
     { "DirectPlay built in", "Network play does not need Windows' DirectPlay feature.", NULL },
 
     { NULL, "Smoother play" },
-    { "60 fps drawing", "Extra frames are drawn between the game's ticks (30 per second in single player, 20-30 in network games), with blended positions, also while waiting for the other players. The game itself runs as before. GTA2_FPS=30 turns it off.", st_fps },
+    { "60 fps drawing", "Extra frames are drawn between the game's ticks (30 per second in single player, 20-30 in network games), with blended positions, also while waiting for the other players. The game itself runs as before. Switch: Video tab > gta2-online > 60 fps drawing.", st_fps },
+    { "Smoother textures", "Tiles, cars, people and the HUD are scaled up 4x with a pixel-art scaler (Scale2x) as the game loads them: sharper and without staircase edges, in the original colours and style. Switch: Video tab > gta2-online > Smoother textures.", st_textures },
     { "Zoom out: mouse wheel, PageUp/PageDown", "See more of the city: starts a little further out, up to twice the original view. Only the picture changes, not the game.", NULL },
     { "Widescreen view (Hor+)", "On wide screens you see more to the sides instead of less at the top and bottom.", NULL },
 

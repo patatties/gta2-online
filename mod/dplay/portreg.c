@@ -672,3 +672,24 @@ void portreg_shutdown(void)
     save_file();
     LeaveCriticalSection(&g_lock);
 }
+
+/* gta2-online's own switches (GTA2 Manager's Video tab, managerui.c), DWORDs in our own key of the settings file */
+DWORD portreg_get_own(const char *name, DWORD def)
+{
+    DWORD r = def;
+    EnterCriticalSection(&g_lock);
+    RegKey *k = find_key(OWN_KEY);
+    RegValue *v = k ? find_value(k, name) : NULL;
+    if (v && v->type == REG_DWORD && v->size == 4) memcpy(&r, v->data, 4);
+    LeaveCriticalSection(&g_lock);
+    return r;
+}
+
+void portreg_set_own(const char *name, DWORD value)
+{
+    EnterCriticalSection(&g_lock);
+    set_value(get_key(OWN_KEY), name, REG_DWORD, (const BYTE *)&value, 4);
+    g_dirty = TRUE;
+    save_file();
+    LeaveCriticalSection(&g_lock);
+}
