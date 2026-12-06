@@ -314,6 +314,11 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
       crews at 3-4 stars; roadblocks on the side the player drives towards. Every police / emergency / gang placement
       is outside every player's largest picture, never "just past the edge" (test check "placed in sight" = 0).
       Note: the game turns police off in network games (bSkip_police 0x5EAD5E = 1); cops online would be a new option
+- [x] Police pressure low on wide screens (Industrial most of all) (2026-12-06, police.c): a chasing car that fell
+      behind was almost never put back (3500 failed tries in 3 minutes on 21:9): the game searches only a few blocks
+      from the player (its search raises z by one per block and stops above 7). Now placed
+      behind or beside the player just outside the largest picture, retry after a second. A wanted player is "seen"
+      across the whole picture, not only the 1080p middle, so the chase no longer fades while cops are in view.
 - [ ] Windowed mode stays 640x480 whatever resolution is chosen: gta2.exe calls Vid_SetMode(-2) with the
       window size, Dmavideo fails for anything but 640x480 and the game falls back to 640x480 (and to
       fullscreen when that fails too: that is how start_mode once flipped to 1). Find out why (Dmavideo
