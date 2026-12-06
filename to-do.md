@@ -340,9 +340,11 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       Miles preference only); pan table clamps to 10..117: full pan is a small gain, low priority
 - [ ] Camera: extra zoom-out with speed, longer look-ahead, short shake on crashes/explosions (view camera only;
       in zoom.c, after the persistence work there is released)
-- [ ] HUD, exploding scores, arrows interpolated per draw (they move at 30/25 Hz now)
+- [ ] HUD, exploding scores, arrows interpolated per draw. Low value: arrows are placed per tick relative to the
+      player (Hud_Arrow::UpdateScreenPos 0x5D0850), and the player stays at the same screen spot between ticks too
 - [ ] Light glow: headlights and explosions (gbh_AddLight through LightGrid::SubmitLightsInArea 0x461400)
-- [ ] Lower input lag: read input right before each tick
+- [x] Lower input lag (single player, fps.c): the pending input step runs right before ExecuteGame instead of right
+      after the draw (same calls, same order), so a key pressed while waiting for the tick counts a tick sooner
 - [x] "2027 gameplay" switch (mod/dplay/gameplay.c, GTA2 Manager Video tab, setting Gameplay2027, default on): cars
       slide longer (ground damping sideways 0.90 -> 0.94, spin 0.88 -> 0.91, via the pushes in 0x49EA70), player
       pistol 20 -> 13, dual pistols 10 -> 7, shotgun 40 -> 28 ticks. Single player: the setting, off in demo replays;
@@ -353,7 +355,10 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
 - [x] 2027 gameplay: aim assist for pistol, dual pistols and shotgun: their Ped::GetRotation calls (0x4CE0F5,
       0x4CE2E3, 0x4CDDF2) ask the SMG's ComputeAimAngle 0x43E3A0 (16 degree cone) for a player on foot, at most
       20 degrees off where he faces. Tested (GTA2_TEST_AIM=<weapon kind + 1>): shots pulled 30-40 units to peds; LAN in sync
-- [ ] Phase 2, next: handling (handbrake ramp 128 ticks, arrow snap 0x4A17C0, wall restitution 0.25), cops that shoot back (2-cop rule, one shooter), denser crowds and street
+- [ ] Phase 2, next: handling (handbrake ramp 128 ticks, arrow snap 0x4A17C0, wall restitution 0.25), denser crowds and street
       panic, gangs keep fighting with cops around, per-player gang weapons in multiplayer, traffic: no handbrake
       stop at amber, drive on after a bump, lights not all in phase
+- [ ] Cops that shoot sooner: left as is. Police on foot only shoot with 2+ cops close (Ped::ChooseAttackWeapon
+      0x434E60), one at a time; a lone cop arrests you. That arrest is part of the game, and police behaviour belongs
+      to the police work (police.c)
 - [ ] Phase 3: minimap, quicksave / mission checkpoint, radio station picker, debris and sparks

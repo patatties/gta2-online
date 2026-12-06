@@ -341,7 +341,10 @@ static BOOL __cdecl fps_run_frame(void)
         draw_blended(0);
         G_FRAMES_NODRAW = 0;
         drew = TRUE;
-    } else if (G_INPUTS_PEND) {
+    } else if (G_INPUTS_PEND && !G_MAX_FRAMERATE) {
+        /* RunGameFrame reads the input right after the draw, then waits up to a whole tick: a key pressed in
+           that wait counts only a tick later. With a tick rate, the pending input step is left to the tick
+           branch above, right before ExecuteGame (same calls, same order: only read later, less input lag). */
         ((Void_t)A_INPUTS)();
         G_INPUTS_PEND = 0;
     } else if (G_MAX_FRAMERATE) {
