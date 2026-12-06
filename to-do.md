@@ -413,6 +413,9 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
 - [x] 2027 gameplay: wanted level fades out of sight, one star per 600 ticks while no crew chases the player
       (Police::IsBeingPursued 0x4A9590), the last star the game's own way (900 ticks). Tested 4 -> 1 star
       (GTA2_TEST_FADE=<points> in test mode); LAN test in sync
+- [x] Wanted level lasts longer per star (user, 2026-12-06): a star goes after 30 s per star of calm (no crew
+      chasing, no new crime): 1 star 30 s, 2 = 60, 3 = 90, 4 = 120, 5 = 150; 6 stars (not specified) 180 s. Also
+      the last star. 30 ticks/s single player, 25 in network games (lockstep). Behind "2027 gameplay"
 - [x] 2027 gameplay: aim assist for pistol, dual pistols and shotgun: their Ped::GetRotation calls (0x4CE0F5,
       0x4CE2E3, 0x4CDDF2) ask the SMG's ComputeAimAngle 0x43E3A0 (16 degree cone) for a player on foot, at most
       20 degrees off where he faces; single player only (the user: no stronger aim assist online). Tested (GTA2_TEST_AIM=<weapon kind + 1>): shots pulled 30-40 units to peds; LAN in sync
@@ -531,7 +534,7 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       (2) stopping a car (the camera zooms back in): no crash any more? If it does, send
       Documents\My Games\GTA2\gta2-online.log (3) 60 fps again, fullscreen at your resolution? (4) pistol/shotgun:
       do shots pull a little to the nearest target (single player)? (5) busier streets: more people, no slowdown?
-      (6) stars fade one per 20 s out of sight (from 2 stars up)? (7) Xbox pad: walking, driving, rumble, menus,
+      (6) stars fade after 30 s calm per star (5 stars 150 s, 1 star 30 s)? (7) Xbox pad: walking, driving, rumble, menus,
       Start = pause. (8) radio: d-pad right / left changes the station in a car. (9) GTA2 Manager Video tab
       "2027 gameplay" off = the original game. Done: controls feel more direct (the user, 0.4.15)
 - [ ] Left as is, with reasons: traffic lights all switch together (one global phase that every car reads;

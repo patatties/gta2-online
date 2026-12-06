@@ -22,6 +22,10 @@ This project contains none of Rockstar's files.
 **Single player**
 - All levels and bonus stages are open from the start.
 
+**2027 gameplay** (GTA2 Manager, Video tab; always on in network games)
+- Cars slide and drift a little longer, pistol, dual pistols and shotgun fire faster (with a gentle aim pull in single player only), busier streets.
+- The police cut you off and keep coming, but the **wanted level fades** once you shake them: a star goes after 30 seconds of calm per star (no cop chasing you, no new crime): 1 star 30 s, 2 stars 60 s, 3 stars 90 s, 4 stars 120 s, 5 stars 150 s, 6 stars 180 s.
+
 **Multiplayer**
 - *Protocols Available* in GTA2 Manager lists **LAN**, **Steam (everyone)** and **Steam (friends only)** (IPX, modem and serial are gone; no Windows DirectPlay feature needed).
 - **Steam with a game browser:** the game list shows the public games of everyone running the same mod version, plus your Steam friends' games, with players, map and whether the game is already running. Everything goes through Steam's relay (no port forwarding). It uses Steam's test app ID 480, so friends see you "playing Spacewar".
