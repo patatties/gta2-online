@@ -231,6 +231,28 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
       at the bottom of the start page, the game's own format string swapped in memory (patches.c; upper case:
       the menu font has no lower case or "-"). Tested folder build + single exe (-Hidden)
 - [x] Public mod auto-updates at start (2026-12-05, mod/dplay/update.c): GTA2 Manager (or gta2.exe started on its own; GTA2_UPDATE_CHECKED keeps the game the Manager starts from checking again; a lock file keeps two processes apart) asks api.github.com for the latest release in a background thread, downloads gta2-online-<version>.zip, checks GitHub's SHA-256 digest, every entry's CRC (own inflate, no extra DLLs) and the marker GTA2ONLINE-VERSION=<version> in its dplayx.dll, then swaps in the changed files (loaded DLLs renamed to *.<pid>.gta2online-old, deleted at a later start; rollback on failure). Takes effect at the next start; GTA2 Manager's version label shows "next start: x", Improvements tab has an "Updates itself" row. Off: `no-update` file, GTA2_NOUPDATE=1, test mode (unless GTA2_UPDATE_URL points at a test server), the one-file GTA2.exe, and dist\GTA2 (build.ps1 writes no-update there). Tested with a local server: update + next start, bad digest, no digest, wrong-version zip, corrupted/truncated zips, offline, lock, opt-outs, single exe; plus a read-only check against the real v0.3.0 release (https, redirect, digest OK, rejected for lacking the marker)
+- [x] One-file GTA2.exe updates itself at start (2026-12-06, mod/launcher/launcher.c + mod/dplay/updcore.c, shared
+      with update.c): the launcher asks GitHub for the public repo's releases (pre-releases too), downloads a newer
+      gta2-online-<version>.zip (checks: GitHub SHA-256 digest, CRCs, version marker in dplayx.dll), keeps its
+      dplayx.dll + steam_api.dll in Documents\My Games\GTA2\update\<version> and puts them over the run folder's
+      before the game starts: applied at once, offline too once kept. Window "Updating GTA2 Online to x" during the
+      download; 4 s API timeout, then the game starts as it is. Rockstar's files never come from the internet.
+      mod\release-full.ps1 publishes every new version as public PRE-release v<version> (mod zip only); the
+      folder mod (update.c) keeps following full releases only; release.ps1 turns the pre-release into the release.
+      Off: no-update file in Documents\My Games\GTA2, GTA2_NOUPDATE=1, test mode unless GTA2_UPDATE_URL. Log:
+      Documents\My Games\GTA2\update\update.log. Never mid-game: only at launcher start or via the button.
+- [x] "Install update <version>" button at the bottom left of GTA2 Manager (user's wish, 2026-12-06): appears when a
+      newer version is ready (folder mod: installed by update.c; GTA2.exe: GTA2 Manager looks again every 15 min,
+      1 min after a failed start check). It closes GTA2 Manager and starts again with the new version (GTA2.exe: the
+      file gta2-restart in the run folder makes the launcher start itself again)
+      Tested 0.4.38 on the laptop (local test server, fake 9.9.9 zip): download + apply (game and Manager log
+      9.9.9, "On (updated to 9.9.9)"), wrong digest not applied (game starts on its own version), refused port
+      2 s / silent server 4 s then start ("no answer"; the 4 s are now one deadline for the launcher, WinHTTP's
+      separate timeouts had made it 8 s), no-update file -> Off, kept 9.9.9 applied offline and not downloaded
+      again, Manager shows "Install update 9.9.9" after GTA2_TEST_UPDATE_WAIT, pressing it closes the Manager and
+      the restarted GTA2.exe runs 9.9.9; lan2 -Sync in sync after the change.
+- [ ] Updates of the launcher itself, dgVoodoo or Rockstar's files cannot reach an existing GTA2.exe (only
+      dplayx.dll and steam_api.dll are updated); a new launcher needs the new exe from OneDrive
 - [ ] Auto-update: installs of v0.3.0 and older have no updater; players must install the first release with update.c by hand once (say so in its release notes)
 - [x] Test helper: background (invisible desktop, volume 0) by default in gta2.ps1/lan2/dropin/bots; `-Visible` only on request
 - [ ] Game passwords: optional password per network game (host sets it, list shows it as protected, joiner is asked; LAN, Steam and drop-in) (sub-agent building)

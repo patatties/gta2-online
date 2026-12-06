@@ -8,7 +8,8 @@
  *         renderer/device choice (Direct3D through dgVoodoo is the only right one),
  *         "Having video problems? / Special Recognition" (a fix for 1999 video cards).
  * Audio:  hidden: 3D Sound (hardware 3D audio does not exist any more).
- * The sheet shows our version in small grey text at the bottom left.
+ * The sheet shows our version in small grey text at the bottom left; when a newer version is ready
+ * (update.c), an "Install update <version>" button appears there, left of it.
  */
 #define COBJMACROS
 #include "gta2online.h"
@@ -263,15 +264,34 @@ static void tidy(HWND page)
     }
 }
 
-/* small grey "gta2-online x.y.z" at the bottom left of the property sheet, level with GTA2 / Quit */
+/* small grey "gta2-online x.y.z" at the bottom left of the property sheet, level with GTA2 / Quit, and the
+ * "Install update" button left of it once update.c has a newer version ready */
 #define ID_VERSION 0x7A21
-static HWND g_version;
+#define ID_UPDATE_BTN 0x7A22
+#define UPDATE_BTN_W 120
+static HWND g_version, g_update_btn;
 
 static void version_text(char *out, size_t cap)
 {
-    const char *next = update_ready();           /* update.c installed a newer version for the next start */
-    if (next) snprintf(out, cap, "gta2-online %s (next start: %s)", GTA2_VERSION, next);
-    else lstrcpynA(out, "gta2-online " GTA2_VERSION, (int)cap);
+    /* the "Install update <version>" button names the new version; the label keeps to ours (it gets narrow) */
+    lstrcpynA(out, "gta2-online " GTA2_VERSION, (int)cap);
+}
+
+/* shows the button and moves the label right of it; any thread (only asynchronous calls) */
+static void update_button_show(void)
+{
+    const char *next = update_ready();
+    if (!next || !g_update_btn || !IsWindow(g_update_btn) || IsWindowVisible(g_update_btn)) return;
+    char text[64];
+    snprintf(text, sizeof text, "Install update %s", next);
+    SendMessageTimeoutA(g_update_btn, WM_SETTEXT, 0, (LPARAM)text, SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, NULL);
+    ShowWindowAsync(g_update_btn, SW_SHOWNA);
+    if (g_version && IsWindow(g_version)) {
+        HWND sheet = GetParent(g_version);
+        RECT r = rect_of(sheet, g_version);
+        SetWindowPos(g_version, NULL, r.left + UPDATE_BTN_W + 8, r.top, r.right - r.left - UPDATE_BTN_W - 8, r.bottom - r.top,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    }
 }
 
 static void version_label(HWND sheet)
@@ -282,12 +302,17 @@ static void version_label(HWND sheet)
     RECT b = rect_of(sheet, play), t = rect_of(sheet, tabs);
     char text[96];
     version_text(text, sizeof text);
+    HFONT font = (HFONT)SendMessageA(sheet, WM_GETFONT, 0, 0);
+    HWND u = CreateWindowExA(0, "BUTTON", "Install update", WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+                             t.left, b.top, UPDATE_BTN_W, b.bottom - b.top, sheet, (HMENU)ID_UPDATE_BTN, NULL, NULL);
+    if (u) { SendMessageA(u, WM_SETFONT, (WPARAM)font, FALSE); g_update_btn = u; }
     HWND h = CreateWindowExA(0, "STATIC", text, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
                              t.left + 2, b.top, b.left - t.left - 10, b.bottom - b.top, sheet, (HMENU)ID_VERSION, NULL, NULL);
     if (!h) return;
-    SendMessageA(h, WM_SETFONT, SendMessageA(sheet, WM_GETFONT, 0, 0), FALSE);
+    SendMessageA(h, WM_SETFONT, (WPARAM)font, FALSE);
     EnableWindow(h, FALSE);                      /* drawn in grey: subtle */
     g_version = h;
+    update_button_show();                        /* ready already (an earlier look found it) */
 }
 
 /* called from the update thread: the label belongs to the UI thread, so only a message with a timeout */
@@ -297,6 +322,20 @@ void managerui_update_notice(void)
     version_text(text, sizeof text);
     if (g_version && IsWindow(g_version))
         SendMessageTimeoutA(g_version, WM_SETTEXT, 0, (LPARAM)text, SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, NULL);
+    update_button_show();
+}
+
+static void update_clicked(HWND sheet)
+{
+    EnableWindow(g_update_btn, FALSE);
+    if (!update_install_now()) {
+        EnableWindow(g_update_btn, TRUE);
+        MessageBoxA(sheet, "The update could not be started. Close GTA2 Manager and start it again to update.", "GTA2", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    HWND quit = GetDlgItem(sheet, IDCANCEL);     /* "Quit" */
+    if (quit) PostMessageA(sheet, WM_COMMAND, MAKEWPARAM(IDCANCEL, BN_CLICKED), (LPARAM)quit);
+    else PostMessageA(sheet, WM_CLOSE, 0, 0);
 }
 
 static LRESULT CALLBACK ret_hook(int code, WPARAM w, LPARAM l)
@@ -310,6 +349,7 @@ static LRESULT CALLBACK ret_hook(int code, WPARAM w, LPARAM l)
                     if (m->message == WM_COMMAND && HIWORD(m->wParam) == BN_CLICKED) switch_clicked(m->hwnd, LOWORD(m->wParam));
                     tidy(m->hwnd);
                 }
+                else if (m->message == WM_COMMAND && LOWORD(m->wParam) == ID_UPDATE_BTN && HIWORD(m->wParam) == BN_CLICKED) update_clicked(m->hwnd);
                 else version_label(m->hwnd);
             }
         }

@@ -160,12 +160,13 @@ Push-Location $lbuild
 & $windres launcher.rc -o $res 2>&1 | ForEach-Object { "$_" }
 $ok = $LASTEXITCODE -eq 0
 Pop-Location
-if ($ok) { & $cc -O2 -Wall -mwindows -s -static -o $launcherExe (Join-Path $launcherDir 'launcher.c') $res -lshell32 2>&1 | ForEach-Object { "$_" }; $ok = $LASTEXITCODE -eq 0 }
+# updcore.c: the self-update it shares with dplayx.dll (download, checks, cache in Documents\My Games\GTA2\update)
+if ($ok) { & $cc -O2 -Wall -mwindows -s -static "-DGTA2_VERSION_RAW=$version" -o $launcherExe (Join-Path $launcherDir 'launcher.c') (Join-Path $mod 'dplay\updcore.c') $res -lshell32 -lwinhttp -lbcrypt 2>&1 | ForEach-Object { "$_" }; $ok = $LASTEXITCODE -eq 0 }
 $ErrorActionPreference = 'Stop'
 if (-not $ok) { throw 'launcher build failed' }
 # everything of the folder except what the player or a test run made there, and dgVoodooCpl (its changes
 # would be lost with the temporary folder)
-$skip = '^(gta2-online\.log|gta2-settings\.ini|gta2-test-.*|gta2-net-.*|dgVoodooCpl\.exe|player[\\/].*|no-update|gta2-online-update\.lock|.*\.gta2online-(old|new))$'
+$skip = '^(gta2-online\.log|gta2-settings\.ini|gta2-test-.*|gta2-net-.*|dgVoodooCpl\.exe|player[\\/].*|no-update|gta2-restart|gta2-online-update\.lock|.*\.gta2online-(old|new))$'
 $files = Get-ChildItem $GameDir -Recurse -File | ForEach-Object { $_.FullName.Substring($GameDir.Length + 1) } | Where-Object { $_ -notmatch $skip }
 $extract = $files | Where-Object { $_ -notmatch '[\\/]' -and $_ -notmatch '\.(txt|ico)$' }   # programs + configs; data stays in the exe
 & (Join-Path $mod 'tools\pack.ps1') -Launcher $launcherExe -GameDir $GameDir -Out (Join-Path $repo 'dist\GTA2.exe') -Files $files -Extract $extract

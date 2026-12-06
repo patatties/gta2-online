@@ -102,8 +102,9 @@ void managerui_update_notice(void);   /* an update was installed: the version la
 /* update.c: the public mod updates itself from the latest GitHub release (background thread, next start) */
 void update_init(void);
 void update_status(char *out, size_t cap);
-const char *update_ready(void);       /* version installed for the next start, or NULL */
+const char *update_ready(void);       /* newer version ready ("Install update"), or NULL */
 BOOL update_on(void);                 /* the mod updates itself at a next start (not switched off) */
+BOOL update_install_now(void);         /* "Install update" pressed: TRUE when GTA2 Manager should close */
 
 /* improvements.c: GTA2 Manager's "Improvements" tab (what this mod adds, and what is on now) */
 void improvements_add(HWND sheet);

@@ -5,6 +5,18 @@
  * (or gta2.exe when arguments are given, e.g. "GTA2.exe -N") and removes the folder when every program of
  * the game has exited. dplayx.dll (in the game) reads all other files straight from this exe
  * (mod/dplay/vfs.c). Saves, settings and the log go to Documents\My Games\GTA2; nothing else is written.
+ *
+ * Self-update: before the game starts, the launcher asks GitHub for the releases of the public repo
+ * patatties/gta2-online (pre-releases included; mod/release-full.ps1 publishes one for every build). A newer
+ * gta2-online-<version>.zip is downloaded and checked (GitHub's SHA-256 digest, CRCs, the version marker in its
+ * dplayx.dll; mod/dplay/updcore.c) and its dplayx.dll and steam_api.dll are kept in
+ * Documents\My Games\GTA2\update\<version>. The newest kept version above our own replaces those two files in the
+ * run folder, so the update applies at once, offline too once downloaded. Rockstar's files never come from the
+ * internet: they stay the ones inside this exe. A window says so while a download runs; offline or slow (4 s),
+ * the game starts as it is. Off: a file "no-update" in Documents\My Games\GTA2, GTA2_NOUPDATE=1, test mode
+ * (GTA2_TEST=1) unless GTA2_UPDATE_URL points at a test server. GTA2 Manager's "Install update" button
+ * (mod/dplay/update.c) leaves "gta2-restart" in the run folder: after GTA2 Manager has closed, the launcher
+ * cleans up and starts this exe again, which applies the update.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -13,6 +25,16 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include "../dplay/pak.h"
+#include "../dplay/updcore.h"
+
+#define STR2(x) #x
+#define STR(x) STR2(x)
+#ifndef GTA2_VERSION_RAW
+#define GTA2_VERSION_RAW 0.0.0
+#endif
+#define GTA2_VERSION STR(GTA2_VERSION_RAW)
+#define WSTR2(x) L## #x
+#define WSTR(x) WSTR2(x)
 
 static char g_self[MAX_PATH], g_run[MAX_PATH], g_saves[MAX_PATH];
 static HANDLE g_pak;
@@ -141,6 +163,169 @@ static BOOL fill_run(const char *run)
     return TRUE;
 }
 
+/* ---------------------------------------------------------------- self-update (see the top) */
+
+static char g_upd_root[MAX_PATH], g_upd_status[96] = "Off";
+static FILE *g_upd_logf;
+static DWORD g_main_tid;
+#define WM_UPD_FOUND (WM_APP + 1)
+static char g_found_ver[32];
+
+static void upd_file_log(const char *fmt, ...)
+{
+    if (!g_upd_logf) return;
+    SYSTEMTIME t; GetLocalTime(&t);
+    fprintf(g_upd_logf, "%02d:%02d:%02d ", t.wHour, t.wMinute, t.wSecond);
+    va_list ap; va_start(ap, fmt); vfprintf(g_upd_logf, fmt, ap); va_end(ap);
+    fputc('\n', g_upd_logf); fflush(g_upd_logf);
+}
+
+static BOOL env_is(const char *name, const char *val)
+{
+    char v[16]; DWORD n = GetEnvironmentVariableA(name, v, sizeof v);
+    return n && n < sizeof v && !strcmp(v, val);
+}
+
+static void on_found(const char *version)       /* worker thread: the main thread shows the window */
+{
+    lstrcpynA(g_found_ver, version, sizeof g_found_ver);
+    PostThreadMessageA(g_main_tid, WM_UPD_FOUND, 0, 0);
+}
+
+static int g_fetch_result = UPD_FAILED;
+static BOOL g_worker_alive;                      /* still checking/downloading when the game started */
+static DWORD WINAPI fetch_thread(void *arg)
+{
+    (void)arg;
+    char api[1024] = UPD_REPO_API "?per_page=20", version[32];
+    if (upd_allow_http) GetEnvironmentVariableA("GTA2_UPDATE_URL", api, sizeof api);
+    ZFile files[MAX_FILES]; int nf = 0;
+    char have[32];                                /* a version kept already is not downloaded again */
+    if (!upd_cache_best(g_upd_root, GTA2_VERSION, have)) lstrcpynA(have, GTA2_VERSION, sizeof have);
+    g_fetch_result = upd_fetch(api, have, version, files, &nf, 4000, on_found);
+    if (g_fetch_result == UPD_GOT) {
+        if (!upd_cache_store(g_upd_root, version, files, nf)) g_fetch_result = UPD_FAILED;
+        for (int i = 0; i < nf; i++) free(files[i].data);
+    }
+    return 0;
+}
+
+/* a small window "Updating GTA2 Online to x ..." while the download runs */
+static HWND show_updating(const char *version)
+{
+    char text[128]; snprintf(text, sizeof text, "Updating GTA2 Online to %s ...", version);
+    int w = 340, h = 70;
+    HWND wnd = CreateWindowExA(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, "STATIC", text, WS_POPUP | WS_BORDER | SS_CENTER | SS_CENTERIMAGE,
+                               (GetSystemMetrics(SM_CXSCREEN) - w) / 2, (GetSystemMetrics(SM_CYSCREEN) - h) / 2, w, h, NULL, NULL, NULL, NULL);
+    if (wnd) {
+        SendMessageA(wnd, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), FALSE);
+        ShowWindow(wnd, SW_SHOWNOACTIVATE); UpdateWindow(wnd);
+    }
+    return wnd;
+}
+
+/* old versions (ours or below) and temporary folders of cut-off downloads */
+static void upd_clean(void)
+{
+    char pat[MAX_PATH]; snprintf(pat, sizeof pat, "%s\\*", g_upd_root);
+    WIN32_FIND_DATAA fd; HANDLE f = FindFirstFileA(pat, &fd);
+    if (f == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
+        char d[MAX_PATH]; snprintf(d, sizeof d, "%s\\%s", g_upd_root, fd.cFileName);
+        const char *tmp = strstr(fd.cFileName, ".tmp");
+        if (tmp) {                                /* <version>.<pid>.tmp: only when that launcher is gone */
+            const char *dot = tmp;
+            while (dot > fd.cFileName && dot[-1] != '.') dot--;
+            DWORD pid = strtoul(dot, NULL, 10);
+            HANDLE p = pid ? OpenProcess(SYNCHRONIZE, FALSE, pid) : NULL;
+            BOOL alive = p && WaitForSingleObject(p, 0) == WAIT_TIMEOUT;
+            if (p) CloseHandle(p);
+            if (!alive) delete_tree(d);
+        } else if (upd_version_ok(fd.cFileName) && upd_version_cmp(fd.cFileName, GTA2_VERSION) <= 0) delete_tree(d);
+    } while (FindNextFileA(f, &fd));
+    FindClose(f);
+}
+
+/* the check before the game starts; returns the version to apply from the cache, or "" */
+static void self_update(char use[32])
+{
+    use[0] = 0;
+    snprintf(g_upd_root, sizeof g_upd_root, "%s\\update", g_saves);
+    char p[MAX_PATH]; snprintf(p, sizeof p, "%s\\no-update", g_saves);
+    BOOL test = env_is("GTA2_TEST", "1");
+    if (env_is("GTA2_NOUPDATE", "1")) { lstrcpynA(g_upd_status, "Off (GTA2_NOUPDATE=1)", sizeof g_upd_status); return; }
+    if (GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES) { lstrcpynA(g_upd_status, "Off (no-update file)", sizeof g_upd_status); return; }
+    if (test && !GetEnvironmentVariableA("GTA2_UPDATE_URL", NULL, 0)) { lstrcpynA(g_upd_status, "Off (test mode)", sizeof g_upd_status); return; }
+    upd_allow_http = test;
+    upd_agent = L"gta2-online-launcher/" WSTR(GTA2_VERSION_RAW);
+    CreateDirectoryA(g_upd_root, NULL);
+    snprintf(p, sizeof p, "%s\\update.log", g_upd_root);
+    g_upd_logf = fopen(p, "w");
+    upd_log = upd_file_log;
+    upd_file_log("GTA2.exe %s, checking for updates", GTA2_VERSION);
+
+    upd_clean();
+
+    g_main_tid = GetCurrentThreadId();
+    MSG m; PeekMessageA(&m, NULL, 0, 0, PM_NOREMOVE);   /* the thread's message queue, before the worker posts */
+    HANDLE t = CreateThread(NULL, 0, fetch_thread, NULL, 0, NULL);
+    HWND wnd = NULL;
+    if (t) {
+        /* WinHTTP's timeouts add up (resolve, connect, send, receive): the launcher itself gives GitHub 4 s in
+         * all to answer; once a download runs (the window shows), up to 90 s */
+        DWORD start = GetTickCount();
+        BOOL late = FALSE;
+        for (;;) {
+            DWORD spent = GetTickCount() - start, limit = wnd ? 90000 : 4000;
+            if (spent >= limit) { late = TRUE; break; }
+            DWORD r = MsgWaitForMultipleObjects(1, &t, FALSE, limit - spent, QS_ALLINPUT);
+            if (r != WAIT_OBJECT_0 + 1) { late = r != WAIT_OBJECT_0; break; }
+            while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) {
+                if (m.message == WM_UPD_FOUND && !wnd) wnd = show_updating(g_found_ver);
+                TranslateMessage(&m); DispatchMessageA(&m);
+            }
+        }
+        if (late && WaitForSingleObject(t, 0) == WAIT_TIMEOUT) {
+            /* the worker goes on while the game runs (the launcher waits for it); what it keeps applies next start */
+            g_worker_alive = TRUE;
+            if (wnd) { upd_file_log("update: download still running after 90 s, starting without it"); g_fetch_result = UPD_FAILED; }
+            else { upd_file_log("update: no answer within 4 s, starting without waiting"); g_fetch_result = UPD_OFFLINE; }
+        }
+        else CloseHandle(t);                              /* a hung worker keeps its handle; it ends with us */
+    }
+    if (wnd) DestroyWindow(wnd);
+
+    char best[32];
+    if (upd_cache_best(g_upd_root, GTA2_VERSION, best)) lstrcpynA(use, best, 32);
+    if (use[0]) snprintf(g_upd_status, sizeof g_upd_status, "On (updated to %s)", use);
+    else if (g_fetch_result == UPD_OFFLINE) lstrcpynA(g_upd_status, "On (no answer)", sizeof g_upd_status);
+    else if (g_fetch_result == UPD_FAILED) lstrcpynA(g_upd_status, "On (update failed, see update.log)", sizeof g_upd_status);
+    else lstrcpynA(g_upd_status, "On (up to date)", sizeof g_upd_status);
+}
+
+/* puts the kept version's files over the run folder's; FALSE leaves (or puts back) the exe's own */
+static BOOL apply_update(const char *version)
+{
+    static const char *names[] = { "dplayx.dll", "steam_api.dll" };
+    for (int i = 0; i < 2; i++) {
+        char from[MAX_PATH], to[MAX_PATH];
+        snprintf(from, sizeof from, "%s\\%s\\%s", g_upd_root, version, names[i]);
+        snprintf(to, sizeof to, "%s\\%s", g_run, names[i]);
+        if (GetFileAttributesA(from) == INVALID_FILE_ATTRIBUTES) continue;
+        if (!CopyFileA(from, to, FALSE)) {
+            upd_file_log("update: cannot copy %s into %s (error %lu)", from, g_run, GetLastError());
+            for (uint32_t k = 0; k < g_ft.count; k++)        /* the exe's own files back */
+                if (!_stricmp(g_name[k], "dplayx.dll") || !_stricmp(g_name[k], "steam_api.dll")) {
+                    char p[MAX_PATH]; snprintf(p, sizeof p, "%s\\%s", g_run, g_name[k]); extract(k, p);
+                }
+            return FALSE;
+        }
+    }
+    upd_file_log("update: running gta2-online %s (this exe has %s)", version, GTA2_VERSION);
+    return TRUE;
+}
+
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
 {
     (void)inst; (void)prev; (void)show;
@@ -150,9 +335,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     char docs[MAX_PATH];
     if (SHGetFolderPathA(NULL, CSIDL_PERSONAL | CSIDL_FLAG_CREATE, NULL, 0, docs) != S_OK) die("Cannot find the Documents folder.");
     snprintf(g_saves, sizeof g_saves, "%s\\My Games\\GTA2", docs);
-    char given[MAX_PATH];                       /* GTA2_SAVES set already: that folder (test runs) */
+    char given[MAX_PATH] = "";                  /* GTA2_SAVES set already: that folder (test runs) */
     if (GetEnvironmentVariableA("GTA2_SAVES", given, sizeof given) && given[0]) snprintf(g_saves, sizeof g_saves, "%s", given);
     char probe[MAX_PATH]; snprintf(probe, sizeof probe, "%s\\player\\x", g_saves); mkdirs(probe);
+
+    char use[32];
+    self_update(use);
 
     char temp[MAX_PATH]; GetTempPathA(sizeof temp, temp);
     char tv[4];
@@ -175,9 +363,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         snprintf(g_run, sizeof g_run, "%s%s-%lu", temp, g_runname, GetCurrentProcessId());
         if (!fill_run(g_run)) { delete_tree(g_run); die("Cannot write %s (error %lu).", g_fill_file, g_fill_err); }
     }
+    if (use[0] && !apply_update(use)) snprintf(g_upd_status, sizeof g_upd_status, "On (could not apply %s)", use);
     CloseHandle(g_pak);
+    if (g_upd_logf && !g_worker_alive) { fclose(g_upd_logf); g_upd_logf = NULL; }
 
     SetEnvironmentVariableA("GTA2_PAK", g_self);
+    SetEnvironmentVariableA("GTA2_UPDATE_STATUS", g_upd_status);   /* GTA2 Manager shows it (mod/dplay/update.c) */
     SetEnvironmentVariableA("GTA2_SAVES", g_saves);
 
     /* no arguments: GTA2 Manager (settings, play, network game); with arguments: gta2.exe itself */
@@ -214,10 +405,25 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         while (GetQueuedCompletionStatus(port, &msg, &key, &ov, INFINITE) && msg != JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO) { }
     } else WaitForSingleObject(pi.hProcess, INFINITE);
     CloseHandle(pi.hProcess);
+    /* GTA2 Manager's "Install update" (mod/dplay/update.c) leaves this file: start again, with the update */
+    char restart[MAX_PATH]; snprintf(restart, sizeof restart, "%s\\gta2-restart", g_run);
+    BOOL again = GetFileAttributesA(restart) != INVALID_FILE_ATTRIBUTES;
     for (int k = 0; k < 20; k++) {              /* files may stay locked for a moment after exit */
         delete_tree(g_run);
         if (GetFileAttributesA(g_run) == INVALID_FILE_ATTRIBUTES) break;
         Sleep(250);
+    }
+    if (again) {
+        if (held != INVALID_HANDLE_VALUE) CloseHandle(held);   /* the new launcher takes the usual run folder */
+        SetEnvironmentVariableA("GTA2_PAK", NULL);
+        SetEnvironmentVariableA("GTA2_UPDATE_STATUS", NULL);
+        if (!given[0]) SetEnvironmentVariableA("GTA2_SAVES", NULL);
+        char self_line[MAX_PATH * 2];
+        snprintf(self_line, sizeof self_line, "\"%s\" %s", g_self, cmd ? cmd : "");
+        STARTUPINFOA si2 = { sizeof si2 };
+        PROCESS_INFORMATION p2;
+        if (CreateProcessA(g_self, self_line, NULL, NULL, FALSE, 0, NULL, NULL, &si2, &p2)) { CloseHandle(p2.hThread); CloseHandle(p2.hProcess); }
+        else die("Could not start GTA2 again for the update (error %lu). Start GTA2.exe yourself.", GetLastError());
     }
     return 0;
 }

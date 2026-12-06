@@ -9,16 +9,27 @@ $version = (Get-Content (Join-Path $PSScriptRoot 'VERSION') -Raw).Trim()
 $tag = "v$version"
 
 $ErrorActionPreference = 'Continue'
-& gh release view $tag --repo patatties/gta2-online 2>&1 | Out-Null
+$pre = & gh release view $tag --repo patatties/gta2-online --json isPrerelease --jq .isPrerelease 2>$null
 $exists = $LASTEXITCODE -eq 0
 $ErrorActionPreference = 'Stop'
-if ($exists) { throw "Release $tag exists already: raise mod\VERSION first" }
+# mod\release-full.ps1 publishes every build as a pre-release (GTA2.exe updates); that one becomes the release
+if ($exists -and $pre -ne 'true') { throw "Release $tag exists already: raise mod\VERSION first" }
 if (git -C $repo status --porcelain) { throw 'Commit your changes first (the release is built from what is in git)' }
 
 & (Join-Path $PSScriptRoot 'build.ps1')
 $zip = Join-Path $repo "dist\gta2-online-$version.zip"
 if (-not (Test-Path $zip)) { throw "$zip was not built" }
 
+if ($exists) {
+    # keep the pre-release's zip (GTA2.exe players have it already; same commit), make it the latest release
+    $ghArgs = @('release', 'edit', $tag, '--repo', 'patatties/gta2-online', '--prerelease=false', '--latest', '--title', "GTA2 Online $version")
+    if ($NotesFile) { $ghArgs += @('--notes-file', $NotesFile) } elseif ($Notes) { $ghArgs += @('--notes', $Notes) }
+    & gh @ghArgs
+    if ($LASTEXITCODE -ne 0) { throw 'gh release edit failed' }
+    Write-Host "released $tag (was a pre-release)"
+    & (Join-Path $PSScriptRoot 'release-full.ps1') -NoBuild
+    return
+}
 git -C $repo tag $tag
 git -C $repo push -q origin $tag
 $ghArgs = @('release', 'create', $tag, $zip, '--repo', 'patatties/gta2-online', '--title', "GTA2 Online $version")
