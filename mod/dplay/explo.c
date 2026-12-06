@@ -790,8 +790,9 @@ void __stdcall explo_quad(int flags, void *tex, Vert *v, int colour)
          * (type 4) drawn half-transparent, not additive; the person lights the street around it like a small torch */
         BYTE *obj = *(BYTE **)(spr + SPR_OBJ);
         if (obj && *(int *)(obj + OBJ_MODEL) == OBJ_FIRE && g_nsrc < MAX_SRC) {
+            int before = g_nsrc;
             add_source(v, 1, 4.5f);
-            if (g_nsrc && g_src[g_nsrc - 1].ember == 0) g_src[g_nsrc - 1].ember = 2;
+            if (g_nsrc > before) g_src[g_nsrc - 1].ember = 2;
             g_st.burning++;
         }
         q(flags, tex, v, colour);
