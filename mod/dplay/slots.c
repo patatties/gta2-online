@@ -212,6 +212,14 @@ static void make_empty(BYTE *game, BYTE *pl, int idx)
         free_ped_weapons(pl, ped);
     }
     ((Fn0)A_DISCONNECT)(pl);                              /* ped/corpse dummies, in_use = 0 */
+    /* both cameras stop following the ped (Camera +0x34 ped, +0x38: what 0x41F410(cam, NULL) clears): the sound
+     * listener 0x417030 (sound engine 0x5D85A0, every ExecuteGame) reads the local player's camera's ped and its
+     * sprite (+0x16C, then +0x50). After the ped is deallocated that sprite is gone: a drop-in joiner whose own
+     * place was played and left before (it replays that leave while catching up) crashed at 0x416B83, 2026-12-06.
+     * With no ped the listener uses the camera's own position, as for a place that never had a ped. Every machine
+     * does this at the same tick, so lockstep is kept. */
+    ((Fn1)A_CAM_FOLLOW)(pl + PL_CAM, NULL);
+    ((Fn1)A_CAM_FOLLOW)(pl + PL_AUX_CAM, NULL);
     if (ped) ((Fn0)A_PED_DEALLOC)(ped);
     if (aux) ((Fn0)A_PED_DEALLOC)(aux);
     *(BYTE **)(pl + PL_PED) = NULL; *(BYTE **)(pl + PL_AUX_PED) = NULL;

@@ -194,6 +194,12 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
 - [ ] End screen lists empty places as "Open slot (QUITTER)" instead of hiding them; the joiner's end screen shows
       other joiners' names as "Open slot" (netnames only on the host)
 - [ ] Steam: user test with two accounts (join, leave, rejoin over the relay)
+- [x] 2026-12-06 user test (Steam, same account rejoining): a second rejoin crashed the joiner at 0x416B83 while it
+      replayed the previous player's leave of its own place (the sound listener read the camera's deallocated ped;
+      slots.c now clears both cameras' ped when a place empties), and a new game on the same Steam connection got a
+      second slot while the crashed one's slot was still fed: both were handed over and the host froze waiting for the
+      dead place (session.c: a join on a connection still in the game lets the old game go first). dropin.ps1
+      -Leave quit -Rejoin -Sync: no crash, in sync. User test over Steam still open.
 
 ## Release for your own GTA2 (2026-12-05)
 

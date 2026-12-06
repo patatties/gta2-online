@@ -889,7 +889,22 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
     EnterCriticalSection(&S.lock);
     if (S.host) {
         if (type == M_JOIN) {
+            /* a join on a connection that is still in the game: the game behind it was closed or crashed and
+             * started again. A Steam connection is one per Steam account, so the new game gets the old one's
+             * number: whatever the old game had (a place, a drop-in slot it was catching up in) is let go first.
+             * 2026-12-06: a joiner crashed while catching up and was started again within 20 s; the host still
+             * fed the dead one's slot on the same connection, handed both slots over and then waited for ever
+             * for the input of the dead one's place (host frozen until the new game was closed). */
+            BOOL stale = S.peer_machine[peer] != 0;
+            for (int k = 0; k < g_nbots && !stale; k++) if (g_bot[k].peer == peer) stale = TRUE;
+            if (stale && !g_left_peer[peer]) {
+                gl_log("session: connection %d joins again while still in the game (machine %u): the old game left", peer, S.peer_machine[peer]);
+                if (!S.peer_machine[peer])                 /* a drop-in slot without a machine: give it up */
+                    for (int k = 0; k < g_nbots; k++) if (g_bot[k].peer == peer) { g_bot[k].peer = -1; g_bot[k].cursor = 0; g_bot[k].handover = 0; }
+                net_on_peer_lost(peer);                    /* as if it went: its place becomes an open slot */
+            }
             g_left_peer[peer] = 0;                     /* a new connection on this number */
+            g_catchup[peer] = 0; g_dropin_peer[peer] = 0;
             GUID inst;
             r_guid(&r, &inst);
             WCHAR *pass = r_wstr(&r);
