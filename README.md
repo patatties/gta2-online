@@ -55,7 +55,19 @@ in the background and installs a newer version for the next start. It downloads 
 its GitHub release, checks GitHub's SHA-256 digest and that the zip's `dplayx.dll` is that version, and
 replaces only the mod's own files (the old ones stay as `*.gta2online-old` until the next start). Offline,
 the game simply starts. To turn it off, create an empty file named **`no-update`** in the GTA2 folder (or
-set `GTA2_NOUPDATE=1`).
+set `GTA2_NOUPDATE=1`). The folder mod follows full releases only; pre-releases are for the one-file
+`GTA2.exe`.
+
+GTA2 Manager has an update button at the bottom left, next to the version: **Up to date**, **Check for
+updates** (look now) or **Install update x.y.z**, which closes GTA2 Manager and starts it again with the new
+version. A running game is never updated.
+
+The one-file `GTA2.exe` (built with `mod\build.ps1`, for your own use) updates itself before the game
+starts: it looks at the releases here (pre-releases too), downloads a newer `gta2-online-<version>.zip`,
+checks it the same way and runs its `dplayx.dll` and `steam_api.dll` straight away. They are kept in
+`Documents\My Games\GTA2\update`, so the update also works offline afterwards; Rockstar's files inside the
+exe are never downloaded or changed. Off: an empty file `no-update` in `Documents\My Games\GTA2`. Log:
+`Documents\My Games\GTA2\update\update.log`.
 
 To remove the mod, double-click **`uninstall.cmd`**: it puts back what was replaced. Your saves (`player\`)
 and `gta2-settings.ini` stay.
@@ -115,7 +127,7 @@ The installer is unpacked without running it. The build makes:
 |------|------|
 | `mod/dplay` | the mod: our `dplayx.dll` (DirectPlay replacement with LAN/Steam, dynamic player slots and drop-in, portable settings, renderer and Manager fixes, zoom, 60 fps, self-update, test mode) |
 | `mod/package` | install and uninstall scripts and the readme of the release zip |
-| `mod/launcher` | launcher of the one-file `GTA2.exe` (`mod/dplay/vfs.c` serves the game data from the exe) |
+| `mod/launcher` | launcher of the one-file `GTA2.exe` (`mod/dplay/vfs.c` serves the game data from the exe; self-update with `mod/dplay/updcore.c`) |
 | `mod/tools` | installer and InstallShield cabinet extractors, `pack.ps1` (builds `GTA2.exe`) |
 | `mod/test` | test helpers: run in the background (invisible desktop, no sound) or with `-Visible`; LAN, drop-in and desync tests |
 | `goal.md`, `to-do.md` | goals and work list |

@@ -12,6 +12,8 @@ Install
 Updates: GTA2 Manager checks for a newer gta2-online release on GitHub at start and installs it for the
 next start (it only downloads this mod's own files from its GitHub release). To turn this off, create an
 empty file named "no-update" in the GTA2 folder (or set the environment variable GTA2_NOUPDATE=1).
+The button at the bottom left of GTA2 Manager shows "Up to date", "Check for updates" (look now) or
+"Install update x.y.z" (restarts GTA2 Manager with the new version). A running game is never updated.
 
 Uninstall: double-click uninstall.cmd (your saves and settings stay).
 Problems: the log is gta2-online.log in the GTA2 folder.
