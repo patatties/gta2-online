@@ -199,6 +199,7 @@ void pad_init(void);
 void gameplay_init(void);
 void fpscounter_init(void);
 void arrows_init(void);
+void pools_init(void);
 BOOL gameplay_wanted(void);
 BOOL gameplay_active(void);   /* 2027 gameplay applied for this tick */
 void pad_kbd_state(BYTE *keys, DWORD size);

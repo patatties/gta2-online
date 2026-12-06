@@ -374,6 +374,12 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       0x461971), decides on the drawing time without it and paces draws by their start; back to the full cost for
       10 s when ticks fall a whole tick behind. GTA2_TEST_VSYNC=<Hz> (test mode) fakes the wait: 60 and 144 Hz now
       60 draws/s at 30 ticks/s (was 31 draws/s). The fps stats line logs flip wait and both costs
+- [x] Crash after a car bomb set off several cars (0.4.19, the user's log: FAULT at 0x447352, sprite grid node pool
+      pop 0x447350 from 0x4479D0 / 0x447BA0, called from the explosion code): the sprite grid pools (0x5E6684, 4096
+      8-byte nodes; 0x5E6688, 6000 12-byte cells; never checked by the game) ran empty with kept wrecks, the wide
+      range and a chain of explosions. pools.c makes both 4x larger where they are built (0x4471B0, constructors
+      0x4468C0 / 0x4468F0) and logs the fewest free per minute (test drive at zoom 2: 13.4k of 16k nodes free).
+      Also confirmed by the same log: 60 draws/s at 30 ticks/s on the user's PC since 0.4.17
 - [x] FPS / tick counter (0.4.18, fpscounter.c): black box top right under the score and hearts, white 3x5 pixel
       font "FPS: 60" / "TICK: 30" (frames through Hud::DrawGui, ticks through tick.c, per second). Video tab
       "FPS counter" (setting FpsCounter, default off), GTA2_FPSCOUNTER=1/0

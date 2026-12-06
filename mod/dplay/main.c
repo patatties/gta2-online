@@ -146,6 +146,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         gameplay_init();
         fpscounter_init();
         arrows_init();
+        pools_init();
         persist_init();                 /* after zoom_init: kept peds need its pedestrian limit patch */
         managerui_init();
         lobbyui_init();
