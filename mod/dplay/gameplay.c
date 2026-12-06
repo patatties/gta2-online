@@ -76,6 +76,7 @@ static CallPatch g_call[] = {
 
 static int g_ok;                       /* ticks seen (first one logged) */
 static BOOL g_setting, g_env_off, g_applied;
+static int g_test_car;                  /* test mode: GTA2_TEST_CAR=<car model + 1> spawned next to player 0 at tick 200 */
 static int g_test_wanted;               /* test mode: GTA2_TEST_FADE=<points> for player 0 at tick 150 */
 
 static void write_mem(DWORD at, const void *src, size_t n)
@@ -156,6 +157,15 @@ static void before_tick(void)
         typedef BYTE (__thiscall *Give_t)(void *, int, int);
         if (ped) gl_log("gameplay test: weapon %d given: %d", g_test_aim - 1, ((Give_t)0x43E4B0)(ped, g_test_aim - 1, 99));
     }
+    if (g_test_car && g_ok == 200 && G_GAME && *(BYTE **)(G_GAME + GAME_PLAYERS)) {   /* test: a car next to player 0 */
+        BYTE *ped = *(BYTE **)(*(BYTE **)(G_GAME + GAME_PLAYERS) + PL_PED);
+        typedef void *(__thiscall *Spawn_t)(void *, int, int, int, int, int);
+        if (ped) {
+            void *car = ((Spawn_t)0x426E10)(*(void **)0x5E4CA4, *(int *)(ped + 0x1AC) + 0x6000, *(int *)(ped + 0x1B0),
+                                            *(int *)(ped + 0x1B4), 720, g_test_car - 1);
+            gl_log("gameplay test: car %d spawned: %p", g_test_car - 1, car);
+        }
+    }
     if (on) wanted_fade();
     if (g_test_wanted && g_ok % 150 == 0 && G_GAME && *(BYTE **)(G_GAME + GAME_PLAYERS)) {
         BYTE *ped = *(BYTE **)(*(BYTE **)(G_GAME + GAME_PLAYERS) + PL_PED);
@@ -191,6 +201,8 @@ void gameplay_init(void)
         g_test_wanted = atoi(v);
     if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_AIM", v, sizeof v))
         g_test_aim = atoi(v);
+    if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_CAR", v, sizeof v))
+        g_test_car = atoi(v);
     if (!tick_add(before_tick, NULL)) return;
     gl_log("gameplay: 2027 gameplay %s in single player%s", g_setting ? "on" : "off (original)",
            g_env_off ? "; off everywhere (GTA2_GAMEPLAY2027=0)" : "; always on in network games");

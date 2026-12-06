@@ -17,13 +17,6 @@
  *   bounds check and with a linear duplicate search) is replaced by the same list built with a lookup
  *   table and capped at 1500, so a wide view can never write past it.
  *
- * - Look-ahead (2027 edition): in a car the view camera leads in the driving direction, so you see what is coming
- *   instead of driving into the screen edge: per tick the target offset is the car's camera movement x LOOK_TICKS,
- *   capped at LOOK_FRAC of the visible half width / height (LOOK_FRAC_NET in network games, whose simulation
- *   range is fixed), and the offset eases towards it (LOOK_EASE per tick), back to the centre on foot. View camera
- *   only (local; the game camera and so the simulation are untouched); single player grows its simulation range
- *   by LOOK_FRAC so nothing pops in ahead. Crash shake: when the own car takes damage the view shakes a little,
- *   alternating and decaying like the game's own explosion shake. GTA2_LOOKAHEAD=0 turns both off.
  * Test mode (GTA2_TEST=1): no real mouse or keys; GTA2_TEST_ZOOM=<factor> sets a fixed zoom-out.
  * The HUD target arrows and player name labels still use the game camera (local only, no desync).
  * - Shadows: Sprite::Draw (0x4BE060) draws a ped/car/object shadow as the same sprite moved
@@ -102,27 +95,6 @@ static LONG g_shadow_scale = FIX_ONE;   /* Fix16 read by the patched shadow offs
 #define VA_MAX_DUMMIES    0x4415F4   /* Dummies: mov ax,[eax] (max dummy peds); cmp edx,3 (6 bytes) */
 #define G_NETGAME         (*(volatile int *)0x673E2C)
 #define VR_MARGIN         1.10       /* single player: beyond the picture (spawn and removal margins are fixed) */
-#define LOOK_TICKS        16         /* look-ahead: camera movement per tick x this */
-#define LOOK_FRAC         0.30       /* at most this part of the visible half width / height */
-#define LOOK_FRAC_NET     0.10
-#define LOOK_EASE         0.07       /* per tick towards the target offset */
-#define PL_GAME_CAM       0x90
-#define PL_PED            0x2C4
-#define PED_CAR           0x16C
-#define CAM_X             0x98
-#define CAM_Y             0x9C
-#define CAM_BOUNDS        0x78       /* view bounds: left, right, top, bottom */
-static BOOL g_look_on = TRUE;
-static double g_look_x, g_look_y;    /* current offset, world units (Fix16) */
-static int g_look_px, g_look_py;     /* game camera position last tick */
-static BYTE *g_look_player;
-#define CAR_DAMAGE        0x74
-#define SHAKE_PER_DAMAGE  6.0        /* Fix16 per damage point */
-#define SHAKE_MAX         (0.35 * FIX_ONE)
-static double g_shake;               /* current shake amplitude, Fix16 */
-static int g_shake_sign = 1, g_shake_dmg = -1;
-static BYTE *g_shake_car;
-static BOOL g_look_test;            /* test mode: GTA2_TEST_LOOK=1 leads on foot too */
 #define VR_MAX_DUMMIES    100
 /* network games: x 2.5 / y 1.4 (21:9 at zoom-out 1.25 with the margin: 2.46 / 1.38) as exact Fix16 */
 #define VR_NET_HALF       0x5000     /* 0.5 * 2.5 */
@@ -242,7 +214,6 @@ static void vr_wish(int w, int h, double z)
     if (w > 0 && h > 0 && w * 3 > h * 4) fx *= 0.75 * w / h;
     fx = fx > 1.001 ? fx * VR_MARGIN : 1.0;
     fy = fy > 1.001 ? fy * VR_MARGIN : 1.0;
-    if (g_look_on) { fx *= 1.0 + LOOK_FRAC; fy *= 1.0 + LOOK_FRAC; }
     g_sp_half = (LONG)(0x2000 * fx + 0.5);
     g_sp_vert = (LONG)(0x3000 * fy / fx + 0.5);
     g_sp_two = (LONG)(0x8000 / fx + 0.5);
@@ -358,50 +329,6 @@ static void update_factor(void)
     if (g_cur - g_target < 0.001 && g_target - g_cur < 0.001) g_cur = g_target;
 }
 
-/* look-ahead on the drawn view camera, once per tick (after its zoom and bounds are set) */
-static void look_ahead(BYTE *player, BYTE *cam)
-{
-    int gx = *(int *)(player + PL_GAME_CAM + CAM_X), gy = *(int *)(player + PL_GAME_CAM + CAM_Y);
-    BYTE *ped = *(BYTE **)(player + PL_PED);
-    double tx = 0, ty = 0;
-    if (player == g_look_player && ped && (*(void **)(ped + PED_CAR) || g_look_test)) {   /* test: on foot too */
-        double dx = gx - g_look_px, dy = gy - g_look_py;
-        if (dx * dx + dy * dy < (double)FIX_ONE * FIX_ONE) { tx = dx * LOOK_TICKS; ty = dy * LOOK_TICKS; }   /* no jumps (respawn) */
-    }
-    if (player != g_look_player) { g_look_x = g_look_y = 0; g_look_player = player; }
-    g_look_px = gx; g_look_py = gy;
-    int *b = (int *)(cam + CAM_BOUNDS);
-    double f = G_NETGAME ? LOOK_FRAC_NET : LOOK_FRAC, mx = (b[1] - b[0]) * 0.5 * f, my = (b[3] - b[2]) * 0.5 * f;
-    if (tx > mx) tx = mx; else if (tx < -mx) tx = -mx;
-    if (ty > my) ty = my; else if (ty < -my) ty = -my;
-    g_look_x += (tx - g_look_x) * LOOK_EASE;
-    g_look_y += (ty - g_look_y) * LOOK_EASE;
-    if (g_test && (g_look_x > 1 || g_look_x < -1 || g_look_y > 1 || g_look_y < -1)) {
-        static int n;
-        if (++n % 30 == 0) gl_log("zoom test: look-ahead %.2f, %.2f blocks (max %.2f, %.2f)", g_look_x / FIX_ONE, g_look_y / FIX_ONE, mx / FIX_ONE, my / FIX_ONE);
-    }
-    /* crash shake: the own car's damage (Car+0x74, s16, 32001 = exploded) going up shakes the view, alternating
-       and decaying like the game's own explosion shake (Camera::ApplyShake 0x436140, x 0.75 per tick) */
-    BYTE *car = ped ? *(BYTE **)(ped + PED_CAR) : NULL;
-    int dmg = car ? *(SHORT *)(car + CAR_DAMAGE) : -1;
-    if (car == g_shake_car && dmg > g_shake_dmg && g_shake_dmg >= 0) {
-        double a = (dmg >= 32000 ? 3000 : dmg - g_shake_dmg) * SHAKE_PER_DAMAGE;
-        if (a > SHAKE_MAX) a = SHAKE_MAX;
-        if (a > g_shake) g_shake = a;
-        if (g_test) gl_log("zoom test: crash shake %.2f blocks (damage %d -> %d)", g_shake / FIX_ONE, g_shake_dmg, dmg);
-    }
-    g_shake_car = car; g_shake_dmg = dmg;
-    double sx = 0, sy = 0;
-    if (g_shake > 64) {
-        g_shake_sign = -g_shake_sign;
-        sx = g_shake * g_shake_sign; sy = g_shake * g_shake_sign * 0.6;
-        g_shake *= 0.75;
-    } else g_shake = 0;
-    *(int *)(cam + CAM_X) += (int)(g_look_x + sx);
-    *(int *)(cam + CAM_Y) += (int)(g_look_y + sy);
-    if ((int)(g_look_x + sx) || (int)(g_look_y + sy)) ((ThisNoArgs)VA_UPDATE_BOUNDS)(cam, NULL);
-}
-
 /* replaces the call to Player::UpdateSoundListener at the end of Player::Service */
 static void __fastcall service_hook(BYTE *player, void *edx)
 {
@@ -419,7 +346,6 @@ static void __fastcall service_hook(BYTE *player, void *edx)
             int z = (int)(zoom * k + 0.5);
             *(int *)(cam + CAM_ZOOM) = z > 0 ? z : 1;
             ((ThisNoArgs)VA_UPDATE_BOUNDS)(cam, NULL);
-            if (g_look_on && *(BYTE **)(ULONG_PTR)VA_VIEW_CAMERA == cam) look_ahead(player, cam);
             if (*(BYTE **)(ULONG_PTR)VA_VIEW_CAMERA == cam || !*(BYTE **)(ULONG_PTR)VA_VIEW_CAMERA) {   /* drawn camera */
                 LONG s = (LONG)(*(LONG *)(cam + CAM_UI_SCALE) * (zoom > 0 ? (double)*(int *)(cam + CAM_ZOOM) / zoom : 1.0) + 0.5);
                 g_shadow_scale = s > 0 ? s : 1;
@@ -491,8 +417,6 @@ void zoom_init(void)
     }
 
     g_test = GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1';
-    if (GetEnvironmentVariableA("GTA2_LOOKAHEAD", v, sizeof v) && v[0] == '0') g_look_on = FALSE;
-    if (g_test && GetEnvironmentVariableA("GTA2_TEST_LOOK", v, sizeof v) && v[0] == '1') g_look_test = TRUE;
     if (g_test) {
         g_target = g_cur = 1.0;
         if (GetEnvironmentVariableA("GTA2_TEST_ZOOM", v, sizeof v)) g_target = g_cur = atof(v);

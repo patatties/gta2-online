@@ -336,15 +336,14 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       through the digital bit. Rumble on damage, crashes, explosion. Menus: d-pad/stick = arrows, A = Enter,
       B = Escape (keyboard state injected in inputgate.c); Start = Escape in game. Tested with the test pad file
       (menus, walking 4 directions, aiming). To test with a real pad: driving feel, rumble strength, Start/pause
-- [x] Crash shake (zoom.c, view camera): the own car's damage going up shakes the view, decaying like the game's
-      explosion shake. Not tested in a car (test scripts can't get into one yet): user to judge
+- [x] Crash shake (zoom.c, view camera): removed again in 0.4.16 with the look-ahead (the camera is as it was)
 - [x] 2027 gameplay: busier streets, ped limits (zoom.c: peds per screen, dummy peds) x 1.35. LAN in sync
 - [x] (checked, left as is) Sound: output is already 22 kHz stereo (OpenDigitalDriver always opens 2 channels; the "mono" flag is a
       Miles preference only); pan table clamps to 10..117: full pan is a small gain, low priority
-- [x] Camera look-ahead (zoom.c, view camera only): in a car the view leads in the driving direction, up to 30% of
-      the visible half size (10% in network games, fixed simulation range); single player's simulation range grows
-      to match. Tested on foot with GTA2_TEST_LOOK=1, LAN in sync. Not done: speed zoom-out (the game already does
-      it) and shake (Camera+0x30, the game shakes on explosions). User to judge in a car
+- [x] Camera look-ahead: removed in 0.4.16. The user: the camera looked too far ahead in a car, keep the camera as
+      it was. Also suspected for a crash he had when stopping a car (zoom back in): it grew single player's
+      simulation range x 1.3. Not reproduced after the removal: drive / brake / stand still x 6 with a spawned car
+      (GTA2_TEST_CAR=<model + 1>, test mode), no fault, 60 draws/s. Needs the user's log if it happens again
 - [ ] HUD, exploding scores, arrows interpolated per draw. Low value: arrows are placed per tick relative to the
       player (Hud_Arrow::UpdateScreenPos 0x5D0850), and the player stays at the same screen spot between ticks too
 - [ ] Light glow: headlights and explosions (gbh_AddLight through LightGrid::SubmitLightsInArea 0x461400)
@@ -366,20 +365,19 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
 - [ ] Cops that shoot sooner: left as is. Police on foot only shoot with 2+ cops close (Ped::ChooseAttackWeapon
       0x434E60), one at a time; a lone cop arrests you. That arrest is part of the game, and police behaviour belongs
       to the police work (police.c)
-- [ ] Test points for the user (2027 edition, 0.4.12): (1) driving: do cars slide/drift nicely, or too much?
-      (2) camera in a car: looks ahead in the driving direction, too much or too little? (3) crash: short shake,
-      not annoying? (4) pistol/shotgun: do shots pull a little to the nearest target? (5) busier streets: more
-      people, no slowdown? (6) stars fade one per 20 s out of sight (from 2 stars up)? (7) controls feel more
-      direct? (8) Xbox pad: walking, driving, rumble, menus, Start = pause. (9) minimap: readable, in the way, red dots where the arrows point? (10) radio: d-pad right / left changes the station in a car. (11) GTA2 Manager Video tab
-      "2027 gameplay" off = the original game
+- [ ] Test points for the user (2027 edition, 0.4.16): (1) driving: do cars slide/drift nicely, or too much?
+      (2) stopping a car (the camera zooms back in): no crash any more? If it does, send
+      Documents\My Games\GTA2\gta2-online.log (3) 60 fps again, fullscreen at your resolution? (4) pistol/shotgun:
+      do shots pull a little to the nearest target (single player)? (5) busier streets: more people, no slowdown?
+      (6) stars fade one per 20 s out of sight (from 2 stars up)? (7) Xbox pad: walking, driving, rumble, menus,
+      Start = pause. (8) radio: d-pad right / left changes the station in a car. (9) GTA2 Manager Video tab
+      "2027 gameplay" off = the original game. Done: controls feel more direct (the user, 0.4.15)
 - [ ] Left as is, with reasons: traffic lights all switch together (one global phase that every car reads;
       staggering would confuse traffic); traffic braking with the handbrake and freezing after a bump (AI changes
       that can't be judged without play); road arrow steer assist (CarPhysics::ApplyArrowSteerAssist 0x4A17C0,
       snaps a car with gas and no steering to the lane within 25 degrees: helps keyboard players); HUD 60 fps
-- [x] Minimap (mod/dplay/minimap.c, switch Minimap on the Video tab, default on): 41x41 blocks north-up in the
-      bottom right corner after Hud::DrawGui (call 0x45A61F), gbh_DrawFlatRect; colours from the highest block of each
-      column (road, pavement, field; above the player's level = building); the player with a heading mark; the HUD
-      target arrows (Hud+0x1F18) as red dots, on the edge when further away
+- [x] Minimap: removed in 0.4.16, switch too (the user doesn't want one; don't add it again). It drew a few
+      hundred flat rectangles per frame after Hud::DrawGui (call 0x45A61F): a suspect for the lower frame rate
 - [x] Radio on the controller: d-pad right / left = F1 / F2 (next / previous station, the Player key handler), sent
       as one key press like Start = Escape (pad.c)
 - [ ] Left as is: quicksave / mission checkpoints (GTA2 saves only at churches, between missions; the save format
