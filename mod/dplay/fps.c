@@ -467,6 +467,7 @@ static BOOL __cdecl net_run_frame(void)
 
     if (time >= G_NEXT_TICK) {
         if ((long)(time - G_NEXT_TICK) > 2) g_st.late++;        /* tick started more than 2 ms late */
+        if (rb_proof()) rb_proof_tick(g_tick);                     /* tests: made-up ticks, undone (rollback.c) */
         exit_requested = ((Execute_t)A_EXECUTE)() & 0xFF;
         long long t = now_us();
         int frame_ms = ((FrameMs_t)A_FRAMEMS)(G_GAME);

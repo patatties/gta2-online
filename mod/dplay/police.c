@@ -250,8 +250,8 @@ BOOL police_seen_by_any(LONG x, LONG y, LONG m) { return seen_by_any(x, y, m); }
 /* each player's camera centre over the last HIST ticks (taken before every tick: game state only): which way they go */
 #define HIST 32
 #define MAX_PL 8
-static LONG g_hist_x[MAX_PL][HIST], g_hist_y[MAX_PL][HIST];
-static DWORD g_hist_n;
+static LONG g_hist_x[MAX_PL][HIST] RB_STATE, g_hist_y[MAX_PL][HIST] RB_STATE;
+static DWORD g_hist_n RB_STATE;
 
 static void cam_centre(BYTE *p, LONG *x, LONG *y)
 {
@@ -297,7 +297,7 @@ static int wanted_level(void)
     return pol ? *(int *)(pol + POL_WANTED) : 0;
 }
 
-static BOOL g_rb_side_ok = TRUE;           /* far pass: a roadblock may start on this side */
+static BOOL g_rb_side_ok RB_STATE = TRUE;           /* far pass: a roadblock may start on this side */
 
 /* SpawnTrafficCar's side (1 top, 2 bottom, 3 right, 4 left: the arrows it asks for are down, up, left, right) */
 static int player_index(BYTE *p)
@@ -479,7 +479,7 @@ typedef BYTE (__fastcall *Snap_t)(void *car, void *edx, LONG x, LONG y, LONG z);
    the ticks before it may be put back again (game: 100) */
 static const BYTE k_cut_margin[7] = { 8, 8, 8, 6, 5, 4, 3 };
 static const WORD k_snap_ticks[7] = { 100, 100, 100, 85, 70, 60, 50 };
-static DWORD g_cut_seq;                    /* which side first: ahead, ahead-left, ahead-right in turn (game state) */
+static DWORD g_cut_seq RB_STATE;                    /* which side first: ahead, ahead-left, ahead-right in turn (game state) */
 static DWORD g_in_sight;                  /* test check: cars placed where a player could see them (must stay 0) */
 
 /* test check after a placement: the car must be outside every largest picture */

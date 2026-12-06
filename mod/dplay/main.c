@@ -193,6 +193,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         explo_init();
         pickups_init();
         persist_init();                 /* after zoom_init: kept peds need its pedestrian limit patch */
+        rollback_init();                /* hooks gta2.exe imports before its CRT starts */
         managerui_init();
         lobbyui_init();
         passui_init();

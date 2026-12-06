@@ -160,6 +160,22 @@ session message one way.
 - [x] A client more than 3 frames behind the host runs its ticks a third faster until it is close again
 - [ ] Steam: user test with two accounts (feel of the round-trip input delay over the relay)
 
+## Rollback / prediction (2026-12-07, Peter: "implementeer de rollback-netcode")
+
+Measured first (LAN, 2 instances, tick 40 ms): ExecuteGame 0.5-0.65 ms avg (p95 < 1 ms); one tick writes 0.7-1.0 MB
+of pages (36-63 KB of bytes really change). Input (key change sampled -> used): host 39 ms (next tick), client
+lag 0: 39 ms, lag 20: 114 ms avg, lag 60: 193 ms avg. Peter's Steam games: his PC hosted, ping 8-14 ms via ams.
+mod/dplay/rollback.c saves gta2.exe's own memory only (its .data/.bss, the heap(s) it creates and its VirtualAlloc
+blocks, found through hooks in gta2.exe's import table) plus our RB_STATE variables: 11.7 MB, save 0.8 ms,
+restore 1.8 ms (only pages that differ are written). Predicted ticks: no sound calls into mss32, no network
+sends, no slot events, no sync probe.
+
+- [x] Proof (GTA2_RB_PROOF=<k>, GTA2_RB_PROOF_CLIENT=1 = clients only): every tick k made-up ticks run and are
+      undone before the real tick. Both sides k=4: in sync 13 checkpoints; client only k=8 at lag 60: in sync 13
+- [ ] Late input step (host and client): the input step right before the tick instead of 40 ms earlier
+- [ ] Client prediction: input sent for frame C+D, own input drawn at once; host run-ahead by one tick
+- [ ] Tests: lag 0/20/60/120, 3 instances, mixed on/off, drop-in, leave/rejoin, 20 min run, Steam user test
+
 ## Dynamic player slots (branch dynplayers, 2026-12-06)
 
 Every network game runs with 6 places; a place without a human has no ped. Files: mod/dplay/slots.c (game side),

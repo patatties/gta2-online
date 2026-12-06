@@ -124,6 +124,7 @@ static void probe(void)
 /* right after every tick (tick.c) */
 static void after_tick(void)
 {
+    if (g_rb_predicting) return;                 /* rollback.c: only real ticks are compared */
     if (G_NETGAME) probe();
 }
 

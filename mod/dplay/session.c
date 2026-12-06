@@ -2265,6 +2265,7 @@ static void netlog(const char *dir, DPID from, DPID to, DWORD flags, const void 
 
 HRESULT ses_Send(DPID from, DPID to, DWORD flags, const void *data, DWORD size)
 {
+    if (g_rb_predicting) { gl_log("rollback: game message dropped in a predicted tick (size %lu)", (unsigned long)size); return DP_OK; }
     netlog("send", from, to, flags, data, size);
     EnterCriticalSection(&S.lock);
     if (!S.open) { LeaveCriticalSection(&S.lock); return DPERR_INVALIDOBJECT; }
@@ -2509,3 +2510,7 @@ BOOL ses_is_local(DPID id)
     LeaveCriticalSection(&S.lock);
     return r;
 }
+
+/* rollback.c: this machine hosts the session; host-paced lockstep is on */
+BOOL ses_is_host(void) { return S.host; }
+BOOL ses_host_paced(void) { return g_pace; }

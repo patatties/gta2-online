@@ -20,6 +20,16 @@
 extern char g_game_dir[MAX_PATH];
 extern HMODULE g_self;
 void gl_log(const char *fmt, ...);
+/* rollback.c: game state save/restore and predicted ticks (GTA2_ROLLBACK) */
+#define RB_STATE __attribute__((section(".data$rbst_b")))   /* our own per-tick state that changes the simulation */
+extern volatile int g_rb_predicting;     /* nonzero while predicted ticks run: no network, no sound, no slot events */
+void rollback_init(void);
+BOOL rb_save(void);
+BOOL rb_load(void);
+int rb_proof(void);
+BOOL ses_is_host(void);                 /* session.c */
+BOOL ses_host_paced(void);
+void rb_proof_tick(DWORD tick);
 void gl_log_folder_apply(void);         /* main.c: log to the LogFolder setting (GTA2 Manager), else the default */
 const char *gl_log_default_dir(void);
 

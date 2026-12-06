@@ -419,6 +419,7 @@ void slots_event(DWORD tick, int idx, BOOL occupied)
 /* tick.c: right before every tick */
 static void before_tick(void)
 {
+    if (g_rb_predicting) return;                 /* rollback.c: slot changes happen in real ticks only */
     if (!G_NETGAME) return;
     BYTE *game = G_GAME;
     if (!game || IsBadReadPtr(game, 0x40)) return;

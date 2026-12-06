@@ -123,7 +123,7 @@ static void apply(BOOL on)
 #define FADE_SECONDS  30               /* per star of the current level */
 typedef BYTE (__thiscall *Pursued_t)(void *, void *);
 static const SHORT g_star_at[7] = { 0, 600, 1600, 3000, 5000, 8000, 12000 };
-static struct { void *ped; int ticks, pts; } g_fade[6];
+static struct { void *ped; int ticks, pts; } g_fade[6] RB_STATE;
 
 static void wanted_fade(void)
 {
