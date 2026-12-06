@@ -12,7 +12,7 @@
  *   third to the right edge (score, hearts in the corner), the middle third to the centre. A text is anchored by
  *   its own centre (width from the game's 0x4CB0C0), so centred texts stay centred.
  * 4:3 (and narrower) screens keep the original. Drawing only: nothing of the simulation changes. The player
- * names above peds (0x4C78A0, positions from the world) keep the original primitive.
+ * names above peds (0x4C78A0) are placed at their ped with the view camera and drawn at the HUD's scale (name_text).
  * GTA2_WIDEHUD=0 (or GTA2_HUDSCALE=0) turns it off (A/B tests).
  */
 #include "gta2online.h"
@@ -25,7 +25,7 @@
 #define VA_DIGIT       0x44B490   /* stdcall (a1, x, y, a4, a5, a6, a7, a8) */
 #define VA_DRAW_DIGIT  0x4CBDB0   /* stdcall (a1, x, y, a4, a5, a6, scale, a7, a8) */
 #define VA_TEXT_WIDTH  0x4CB0C0   /* stdcall (str, font) -> width in 640x480 units */
-#define VA_NAMES_BEGIN 0x4C78A0   /* player names above peds: left as they are */
+#define VA_NAMES_BEGIN 0x4C78A0   /* player names above peds: own placement (name_text) */
 #define VA_NAMES_END   0x4C7A30
 #define VA_VIEW_CAMERA 0x5E3CC4
 #define CAM_WIDTH      0x68
@@ -111,6 +111,48 @@ static void __stdcall digit(DWORD a1, LONG x, LONG y, DWORD a4, DWORD a5, DWORD 
     ((DrawDigit_t)VA_DRAW_DIGIT)(a1, map_x(x, x >> 14, sy, w), mul(y, sy), a4, a5, a6, sy, a7, a8);
 }
 
+/* A multiplayer player's name above the ped (Hud names loop 0x4C78A0, debug setting show_player_names, on by
+ * default). The game places it with the GAME camera (0x434900 at 0x4C78C7) and a fixed 640x480 projection
+ * (0x40CFC0 at 0x4C7966: centre 320,240), then draws it at screen width / 640. On a wide screen that put the label
+ * far below the ped (y 240 x 5.4 = 1290 on 1440 high), and with the zoom-out / Hor+ view it was off its ped too.
+ * Now the loop gets the VIEW camera (the one the world is drawn with: also its on-screen check, 0x41E710) and the
+ * projection the HUD arrows use (0x4B90E0, same arguments, screen pixels Fix16), and the text is drawn at those
+ * pixels (its top left at the ped, as before) at the HUD's scale (height / 480 on wide screens, width / 640 else).
+ * Drawing only: the loop reads, never writes, game state. */
+#define VA_NAME_CALL     0x4C79AE   /* call 0x4C7280 (text) */
+#define VA_NAME_CAM_CALL 0x4C78C7   /* call 0x434900 (Player's game camera) */
+#define VA_NAME_PROJ     0x4C7966   /* call 0x40CFC0 (world to 640x480) */
+#define VA_PLAYER_CAM    0x434900
+#define VA_PROJ_640      0x40CFC0
+#define VA_PROJ_PIXELS   0x4B90E0
+static void *__fastcall name_camera(void *player, void *edx)
+{
+    void *view = *(void **)VA_VIEW_CAMERA;
+    return view ? view : ((void *(__fastcall *)(void *, void *))VA_PLAYER_CAM)(player, edx);
+}
+static void __stdcall name_text(DWORD str, LONG x, LONG y, DWORD font, DWORD a5, DWORD a6, DWORD a7, DWORD a8)
+{
+    LONG sx, sy, w;
+    BYTE *cam = *(BYTE **)VA_VIEW_CAMERA;
+    if (!str || !cam) return;
+    LONG s = scales(&sx, &sy, &w) ? sy : *(LONG *)(cam + CAM_UI_SCALE);
+    ((DrawText_t)VA_DRAW_TEXT)(str, x, y, font, s, a5, a6, a7, a8);
+}
+
+static BOOL call_is(DWORD at, DWORD target)
+{
+    BYTE *p = (BYTE *)(ULONG_PTR)at;
+    return p[0] == 0xE8 && at + 5 + *(LONG *)(p + 1) == target;
+}
+static void set_call(DWORD at, void *target)
+{
+    LONG rel = (LONG)((DWORD)(ULONG_PTR)target - (at + 5));
+    DWORD old;
+    VirtualProtect((void *)(ULONG_PTR)(at + 1), 4, PAGE_EXECUTE_READWRITE, &old);
+    memcpy((void *)(ULONG_PTR)(at + 1), &rel, 4);
+    VirtualProtect((void *)(ULONG_PTR)(at + 1), 4, old, &old);
+}
+
 /* every call of the primitives (E8 rel32 to them) in the HUD code, except the player names */
 static int redirect(DWORD target, void *with, DWORD from, DWORD to)
 {
@@ -147,6 +189,19 @@ void widehud_init(void)
     GetModuleFileNameA(NULL, exe, sizeof exe);
     const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
     if (_stricmp(base, "gta2.exe")) return;
+    /* test mode: GTA2_TEST_OWNNAME=1 also labels the local player (the names loop skips it with the jne at
+     * 0x4C78ED), so a name is on screen in a LAN test where the players start far apart. Drawing only. */
+    static const BYTE own_jne[] = { 0x0F, 0x85, 0xC0, 0x00, 0x00, 0x00 };
+    if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && GetEnvironmentVariableA("GTA2_TEST_OWNNAME", v, sizeof v)
+        && !memcmp((void *)0x4C78ED, own_jne, sizeof own_jne)) {
+        static const BYTE nops[6] = { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 };
+        DWORD old;
+        VirtualProtect((void *)0x4C78ED, 6, PAGE_EXECUTE_READWRITE, &old);
+        memcpy((void *)0x4C78ED, nops, 6);
+        VirtualProtect((void *)0x4C78ED, 6, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), NULL, 0);
+        gl_log("wide hud: test: the local player's name is shown too");
+    }
     if ((GetEnvironmentVariableA("GTA2_WIDEHUD", v, sizeof v) && v[0] == '0') || (GetEnvironmentVariableA("GTA2_HUDSCALE", v, sizeof v) && v[0] == '0')) {
         gl_log("wide hud: off (GTA2_WIDEHUD=0 / GTA2_HUDSCALE=0)");
         return;
@@ -161,8 +216,14 @@ void widehud_init(void)
     g_on = TRUE;
     int nd = memcmp((void *)VA_DIGIT, dig_head, sizeof dig_head) ? 0 : redirect(VA_DIGIT, (void *)digit, 0x44B000, 0x44C000);
     int nf = redirect(VA_FIGURE, (void *)figure, 0x4C0000, 0x4CB000), nt = redirect(VA_TEXT, (void *)widehud_text, 0x4C0000, 0x4CB000);
+    int nn = call_is(VA_NAME_CALL, VA_TEXT) && call_is(VA_NAME_CAM_CALL, VA_PLAYER_CAM) && call_is(VA_NAME_PROJ, VA_PROJ_640);
+    if (nn) {
+        set_call(VA_NAME_CAM_CALL, (void *)name_camera);
+        set_call(VA_NAME_PROJ, (void *)(ULONG_PTR)VA_PROJ_PIXELS);
+        set_call(VA_NAME_CALL, (void *)name_text);
+    }
     FlushInstructionCache(GetCurrentProcess(), NULL, 0);
     if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && GetEnvironmentVariableA("GTA2_TEST_BRIEF", g_test_brief, sizeof g_test_brief))
         tick_add(brief_tick, NULL);
-    gl_log("wide hud: %d sprite, %d text and %d digit draws anchored to the screen edges on wide screens", nf, nt, nd);
+    gl_log("wide hud: %d sprite, %d text and %d digit draws anchored to the screen edges on wide screens, player names %s", nf, nt, nd, nn ? "placed with the view camera at the HUD's scale" : "unchanged (unknown code)");
 }

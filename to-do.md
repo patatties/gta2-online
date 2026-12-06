@@ -402,6 +402,13 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       score, weapon icon + ammo, briefing face and text, multiplayer scores and timer box: original proportions
       at height / 480, anchored to their edge; 640x480 pixel-identical with and without; LAN 2-instance test in
       sync. Log line "wide hud: WxH, HUD scale ..."; GTA2_HUDSCALE=0 works like GTA2_WIDEHUD=0
+- [x] Player names above the peds in multiplayer too big on wide screens, and far below their ped (0.4.36, the
+      user). The names loop (0x4C78A0, setting show_player_names) placed them with the game camera and a fixed
+      640x480 projection (0x40CFC0, centre 320,240), drawn at width / 640: on 3440x1440 a label was 1.8x too big
+      and about 570 px under its ped, and with the zoom-out off its ped on every screen. widehud.c: the loop
+      gets the view camera and the arrows' projection (0x4B90E0, screen pixels), the text is drawn at the HUD's
+      scale. LAN 2-instance tests at 3440x1440 and 640x480 in sync; GTA2_TEST_OWNNAME=1 (test mode) also
+      labels the local player, as the players start far apart
 - [x] Mission markers jittered while moving, and the purple "you are under a roof" arrow was still too big
       (0.4.26). The targets' and the player's positions are now blended like the sprites in 60 fps frames
       (arrows.c), and the roof arrow is placed every frame with the drawn camera at the world's scale
