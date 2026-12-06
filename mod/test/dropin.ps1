@@ -1,7 +1,11 @@
 # Drop-in test (background: invisible test desktop, no sound; -Visible: windows on the user's screen): A hosts alone with an open slot and starts the game; after
 # -Wait seconds B joins the running game, catches up and takes over the slot. Screenshots and log lines to -Out.
 param([string]$Out = (Join-Path $env:TEMP 'gta2-dropin'), [int]$Map = 0, [int]$Wait = 20, [int]$After = 25, [switch]$Visible, [switch]$Hidden, [string]$HostKeys = 'up*2000 right*300 up*2000', [string]$JoinKeys = '',   # -Hidden: no-op (background is the default); -HostKeys before the join, -JoinKeys after the handover
-      [switch]$Sync, [int]$SyncEvery = 100, [int]$LanPort = 0, [ValidateSet('', 'kill', 'quit', 'freeze')][string]$Leave = '', [switch]$Rejoin)
+      [switch]$Sync, [int]$SyncEvery = 100, [int]$LanPort = 0, [ValidateSet('', 'kill', 'quit', 'freeze')][string]$Leave = '', [switch]$Rejoin,
+      [int]$TimeLimit = 0, [switch]$Third, [int]$EndWait = 0)
+# -TimeLimit <minutes>: the game's time limit (the default ends a test game near frame 1830); -Third: a second joiner D
+# ('Third') drops in while B plays, three players at once; -EndWait <s>: at the end wait, then screenshots of every
+# machine still running (end screen when the time limit is over)
 # -Sync: lockstep desync probe on both (GTA2_SYNCPROBE, mod/dplay/syncprobe.c); at the end synccheck.ps1 compares the
 # joiner's recomputed ticks with the host's (same tick numbers: the joiner's game counts from 0 like the host's)
 # -Leave kill|quit|freeze: after -After seconds B leaves (process killed, Esc + Enter in the game, or suspended); -Rejoin: then C joins the
@@ -40,6 +44,7 @@ T cmd -Proc $a -Title 'Network GTA2' -Id 1002    # Create
 Start-Sleep 3
 T select -Proc $a -Title 'Network GTA2' -Id 1026 -X $Map
 Start-Sleep 1
+if ($TimeLimit) { T text -Proc $a -Title 'Network GTA2' -Id 1038 -Text "$TimeLimit" | Out-Null; Start-Sleep 1 }
 T cmd -Proc $a -Title 'Network GTA2' -Id 1021    # Start: free places become open slots
 Start-Sleep $Wait
 "host A = $a, game running $Wait s"
@@ -63,6 +68,13 @@ if ($JoinKeys) { T keys -Id $b -Keys $JoinKeys | Out-Null; "keys to the joiner: 
 Start-Sleep ([Math]::Max(1, $After - 12))
 foreach ($p in $a, $b) { try { T shot -Id $p -Out (Join-Path $Out "game-$p.png") | Out-Null } catch { "no frame from $p : $_" } }
 $pids = @($a, $b)
+if ($Third) {
+    $d = Join-Game 'Third' ''
+    "joiner D = $d"
+    $pids += $d
+    Start-Sleep $After
+    foreach ($p in $a, $b, $d) { try { T shot -Id $p -Out (Join-Path $Out "three-$p.png") | Out-Null } catch { "no frame from $p : $_" } }
+}
 if ($Leave) {
     # B leaves the running game: its ped goes at an agreed tick on the host, the place is free again
     if ($Leave -eq 'quit') { T keys -Id $b -Keys 'esc' | Out-Null; Start-Sleep 1; T keys -Id $b -Keys 'enter' | Out-Null; "joiner B quits (Esc, Enter)" }
@@ -83,6 +95,10 @@ if ($Leave) {
         Start-Sleep ([Math]::Max(1, $After - 12))
         foreach ($p in $a, $c) { try { T shot -Id $p -Out (Join-Path $Out "rejoin-$p.png") | Out-Null } catch { "no frame from $p : $_" } }
     }
+}
+if ($EndWait) {
+    Start-Sleep $EndWait
+    foreach ($p in $pids) { if (Get-Process -Id $p -ErrorAction SilentlyContinue) { try { T shot -Id $p -Out (Join-Path $Out "end-$p.png") | Out-Null } catch { "no frame from $p : $_" } } }
 }
 $rx = ($pids -join '|')
 Get-Content $log | Select-String "\[($rx)\]" | Select-String 'dropin|bots:|session:|lobby:|slots:|FAULT|left' | Select-Object -Last 40 | ForEach-Object { $_.Line.Substring(13) }

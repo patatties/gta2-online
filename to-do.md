@@ -207,10 +207,26 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
       fake 0.2.9 listed "(version 0.3.0)" and refused with the message; fake 0.3.1 and "old" with the list check
       skipped refused by the host
 - [ ] Version check over Steam: user test with two accounts (friend's game of another version marked/refused)
-- [ ] A joiner always spawns at its place's start point (could use a restart zone like a respawn); the HUD arrow for a
-      player who joins later (CreatePlayerArrows not found in 9.6f) and the "(left the game)" chat line are not verified
-- [ ] End screen lists empty places as "Open slot (QUITTER)" instead of hiding them; the joiner's end screen shows
-      other joiners' names as "Open slot" (netnames only on the host)
+- [ ] A joiner always spawns at its place's start point (could use a restart zone like a respawn); the "(left the
+      game)" chat line is not verified
+- [x] No HUD arrow to players who drop in (the user, 0.4.39): GTA2 makes the arrows to the other players once, at
+      the start (Hud::Init 0x4CAC30 -> CreatePlayerArrows 0x4CAAD0: AllocArrow 0x4CA8E0, SetTargetPlayer 0x4820A0,
+      colour 0x4C83D0; skipped in tag games). An arrow targets the Player (follows respawns); once the player is not
+      in use its target turns to "nothing" for good and the arrow stays allocated, so open slots emptied at tick 0
+      and leavers kept dead arrows and later joiners never got one (and leave/rejoin cycles would have filled the
+      17-arrow pool: AllocArrow has no full check). slots.c sync_player_arrows (every tick, local HUD only): an
+      arrow for every other in-use player with a ped, released for empty places. Log "slots: player N arrow on/off".
+      Verified (dropin.ps1 -Sync -Third -Leave quit -Rejoin, own LAN port): host, early joiner, second joiner and
+      rejoiner each show arrows to all others in screenshots; all joiners in sync with the host (up to 63 checkpoints)
+- [x] Drop-in joiner shown as "Open slot" (name label above the ped, kill messages, end screen; the user, 0.4.34):
+      the name arrives while the place is still empty (occupied two ticks later) and netnames.c skipped players not
+      in use. netnames_refresh writes the NetPlay name into the label and end screen row whenever the name arrives
+      and again when the place gets its ped (slots.c make_occupied), on the host and on every joiner (log
+      "netnames: player N label and end screen row N: '<name>'")
+- [x] End screen listed every never-played place as "Open slot (QUITTER)" (0.4.39): both GetMaxPlayers calls of the
+      network end screen (rows 0x458B9E, values 0x455CAE) end the list after the last place anybody played this
+      game; a place played and left keeps "(QUITTER)". Still listed: an unplayed place BETWEEN played ones (rare:
+      joiners take the lowest free place)
 - [ ] Steam: user test with two accounts (join, leave, rejoin over the relay)
 - [x] 2026-12-06 user test (Steam, same account rejoining): a second rejoin crashed the joiner at 0x416B83 while it
       replayed the previous player's leave of its own place (the sound listener read the camera's deallocated ped;

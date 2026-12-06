@@ -93,23 +93,37 @@ void netnames_set(DWORD id, const WCHAR *name)
     if (!s) return;
     memcpy(s, want, sizeof want);
     *(WCHAR *volatile *)(np + NPL_NAME) = s;
-    int where = 1;
+    gl_log("netnames: player %lX (number %d) is now '%ls' (%d of 3 places)", id, idx, s, 1 + 2 * netnames_refresh(idx));
+}
 
+/* the name of GTA2's player number idx from the NetPlay table into the player's label and the end screen; also
+ * called when a place gets its ped (slots.c): the name of a drop-in joiner usually arrives while its place is
+ * still empty (it is occupied two ticks later), and the label must not stay "Open slot" (the user, 2026-12-06) */
+BOOL netnames_refresh(int idx)
+{
+    if (idx < 0 || idx >= 6 || !known_exe()) return FALSE;
+    DWORD n = *(DWORD *)(NETPLAY + NP_COUNT);
+    if ((DWORD)idx >= n) return FALSE;
+    BYTE *np = NETPLAY + NP_PLAYERS + idx * NPL_SIZE;
+    const WCHAR *name = *(DWORD *)(np + NPL_IN_USE) ? *(WCHAR **)(np + NPL_NAME) : NULL;
     BYTE *game = G_GAME;
-    if (game && !IsBadReadPtr(game, 0x40)) {
-        int np_ = game[GAME_NPLAYERS], k = 0;
-        if (np_ > 6) np_ = 6;
-        for (int j = 0; j < np_; j++) {
-            BYTE *pl = *(BYTE **)(game + GAME_PLAYERS + 4 * j);
-            if (!pl || IsBadReadPtr(pl, PL_NAME + NAME_CHARS * 2) || !pl[PL_IN_USE]) continue;
-            if (pl[PL_INDEX] == idx) {
-                put((WCHAR *)(pl + PL_NAME), want);                       /* name label, kill messages */
-                put((WCHAR *)(SESSION + SES_NAMES + k * 0x20), want);     /* end screen */
-                where = 3;
-                break;
-            }
-            k++;
+    if (!name || !name[0] || !game || IsBadReadPtr(game, 0x40)) return FALSE;
+    int np_ = game[GAME_NPLAYERS], k = 0;
+    if (np_ > 6) np_ = 6;
+    for (int j = 0; j < np_; j++) {
+        BYTE *pl = *(BYTE **)(game + GAME_PLAYERS + 4 * j);
+        if (!pl || IsBadReadPtr(pl, PL_NAME + NAME_CHARS * 2)) continue;
+        /* with dynamic player slots every place is in use when the names are copied at the start (open slots
+         * empty later), so the end screen row is the player's number; else it counts the in-use players */
+        if (pl[PL_INDEX] == idx) {
+            int row = slots_on() ? idx : k;
+            if (!slots_on() && !pl[PL_IN_USE]) return FALSE;
+            put((WCHAR *)(pl + PL_NAME), name);                       /* name label, kill messages */
+            put((WCHAR *)(SESSION + SES_NAMES + row * 0x20), name);   /* end screen */
+            gl_log("netnames: player %d label and end screen row %d: '%ls'", idx, row, (WCHAR *)(pl + PL_NAME));
+            return TRUE;
         }
+        if (pl[PL_IN_USE]) k++;
     }
-    gl_log("netnames: player %lX (number %d) is now '%ls' (%d of 3 places)", id, idx, s, where);
+    return FALSE;
 }

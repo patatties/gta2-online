@@ -41,7 +41,21 @@
  *
  * Joiner input replay: the call at 0x462778 (read local input 0x45FD10, the result goes to the own entry of the
  * input buffer and out as this machine's input) asks session.c for the place's recorded input while catching up,
- * so a place someone else played before is recomputed with that player's inputs. */
+ * so a place someone else played before is recomputed with that player's inputs.
+ *
+ * HUD arrows to the other players: GTA2 gives every other player an arrow once, when the HUD is set up at the
+ * start of a network game (Hud::Init 0x4CAC30 -> CreatePlayerArrows 0x4CAAD0, not in tag games: ReleaseAllArrows
+ * 0x4C8620, then per in-use non-user player AllocArrow 0x4CA8E0, SetTargetPlayer 0x4820A0 on the primary trace
+ * (arrow +0x30: player +0x3C, target type 6 at +0x40) and the colour from the ped's remap 0x4C83D0). The arrow
+ * targets the PLAYER, so it follows its ped across respawns. Its trace update (UpdateAimCoordinates) turns the
+ * target to "nothing" for good once the player is not in use, and the arrow stays allocated (+0x2E). So a place
+ * emptied after the start (open slots, a leaver) kept a dead arrow, and a place occupied later never got one:
+ * the user saw no arrow to players who dropped in. The arrows are this machine's HUD only (every machine already
+ * skips its own player there; nothing of the simulation reads them), so sync_player_arrows below sets them after
+ * every slot event and every tick: an arrow for every other in-use player with a ped (a dead one is re-armed),
+ * none for a place without a player (released as ReleaseAllArrows does, so leaves and rejoins never fill the
+ * pool of 17: AllocArrow has no check for a full pool). The players are read from Game->players directly, not
+ * through GTA2's iterator (it keeps its position in the Game object). */
 #include "gta2online.h"
 #include <stdio.h>
 #include <string.h>
@@ -100,6 +114,9 @@
 #define A_CAM_COMMIT      0x41E410
 #define A_CAM_RESET       0x41E010
 #define A_HUD_COLOUR      0x4A66F0
+#define A_MAX_PLAYERS     0x45E730
+#define A_CALL_MAX_ROWS   0x458B9E
+#define A_CALL_MAX_DRAW   0x455CAE
 
 typedef void (__thiscall *Fn0)(void *);
 typedef void (__thiscall *Fn1)(void *, void *);
@@ -118,6 +135,8 @@ static BYTE g_cmd[6][0x20];             /* copy of the PLAYER_PED command of eac
 static BYTE g_have_cmd[6];
 static BOOL g_redirect;                /* local view shows another player */
 static DWORD g_in_last = 0xFFFFFFFF;   /* last frame whose input was read (joiner replay) */
+static BYTE g_played[6];               /* place had a player (ped) at some tick of this game: end screen rows */
+static DWORD g_played_tick;
 
 static BOOL code_is(DWORD at, const char *bytes, int n)
 {
@@ -268,6 +287,7 @@ static BOOL make_occupied(BYTE *game, BYTE *pl, int idx)
     *(WORD *)(SESSION + 0x490 + idx * 2) = 0;
     *(DWORD *)(TAGGAME + 4 + idx * 4) = 0;
     TAGGAME[0x20 + idx] = 0;
+    netnames_refresh(idx);                                     /* its label: the joiner's name, not "Open slot" */
     return TRUE;
 }
 
@@ -299,6 +319,79 @@ static void local_view(BYTE *game)
     }
 }
 
+/* ---------------------------------------------------------------- HUD arrows to the other players (local) */
+
+#define G_HUD           (*(BYTE *volatile *)0x672F40)
+#define HUD_ARROWS      0x1F18
+#define N_ARROWS        17
+#define ARROW_SIZE      0x7C
+#define ARROW_IN_USE    0x2E
+#define ARROW_PRIMARY   0x30
+#define ARROW_PLAYER    0x3C           /* primary trace + 0xC */
+#define ARROW_TYPE      0x40           /* primary trace + 0x10 */
+#define ARROW_TYPE2     0x64           /* secondary trace + 0x10 */
+#define TARGET_PLAYER   6
+#define SES_GAMEMODE    0x43B          /* GameSession byte, 3 = tag game */
+#define A_ARROW_ALLOC   0x4CA8E0
+#define A_ARROW_PLAYER  0x4820A0
+#define A_ARROW_COLOUR  0x4C83D0
+#define A_ARROW_CLEAR   0x476880
+
+static int g_arrows_ok = -1;
+
+static BOOL arrows_ok(void)
+{
+    if (g_arrows_ok < 0) {
+        g_arrows_ok = code_is(0x4CAB14, "\x8B\xCB\xE8", 3) && call_to(0x4CAB16, A_ARROW_ALLOC)
+            && code_is(0x4CAB1D, "\x56\x8D\x4F\x30\xE8", 5) && call_to(0x4CAB21, A_ARROW_PLAYER)
+            && code_is(0x4CAB26, "\x8B\xB6\xC4\x02\x00\x00", 6) && call_to(0x4CAB33, A_ARROW_COLOUR)
+            && code_is(0x4CAC52, "\x8D\x8E\x18\x1F\x00\x00", 6) && code_is(0x45B6A0, "\x8B\x0D\x40\x2F\x67\x00", 6)
+            && code_is(0x4C862F, "\x8D\x4E\xD2\xE8", 4) && call_to(0x4C8632, A_ARROW_CLEAR)
+            && code_is(0x4C5E74, "\x8A\x48\x2E", 3)                                   /* FindFreeArrow: +0x2E */
+            && code_is(0x4820A4, "\xC7\x41\x10\x06\x00\x00\x00\x89\x41\x0C", 10)
+            && code_is(0x45E700, "\x8A\x81\x3B\x04\x00\x00", 6);
+        if (!g_arrows_ok) gl_log("slots: unknown HUD arrow code, arrows for players who drop in off");
+    }
+    return g_arrows_ok == 1;
+}
+
+/* this machine's HUD: an arrow for every other in-use player with a ped, none for an empty place */
+static void sync_player_arrows(BYTE *game)
+{
+    BYTE *hud = G_HUD;
+    if (!hud || IsBadReadPtr(hud, HUD_ARROWS + N_ARROWS * ARROW_SIZE) || !arrows_ok()) return;
+    if (SESSION[SES_GAMEMODE] == 3) return;               /* tag game: the fugitive's arrow is TagGame's own */
+    BYTE *mgr = hud + HUD_ARROWS;
+    for (int i = 0; i < game[GAME_NPLAYERS] && i < 6; i++) {
+        BYTE *pl = player(game, i);
+        if (!pl) continue;
+        BYTE *ped = *(BYTE **)(pl + PL_PED);
+        BYTE *a = NULL, *free_one = NULL;
+        for (int k = 0; k < N_ARROWS; k++) {
+            BYTE *x = mgr + k * ARROW_SIZE;
+            if (!x[ARROW_IN_USE]) { if (!free_one) free_one = x; continue; }
+            if (*(BYTE **)(x + ARROW_PLAYER) == pl && (*(LONG *)(x + ARROW_TYPE) == TARGET_PLAYER || *(LONG *)(x + ARROW_TYPE) == 0)
+                && *(LONG *)(x + ARROW_TYPE2) == 0) { a = x; break; }
+        }
+        BOOL other = !pl[0];                                 /* Player +0: this machine's user */
+        if (other && pl[PL_IN_USE] && ped) {
+            if (a && *(LONG *)(a + ARROW_TYPE) == TARGET_PLAYER) continue;
+            if (!a) {
+                if (!free_one) { gl_log("slots: player %d arrow: no free HUD arrow", i); continue; }
+                a = ((FnP)A_ARROW_ALLOC)(mgr);
+                if (!a) continue;
+            }
+            ((Fn1)A_ARROW_PLAYER)(a + ARROW_PRIMARY, pl);
+            ((Fn1)A_ARROW_COLOUR)(a, ped);
+            gl_log("slots: player %d arrow on (HUD arrow %d)", i, (int)((a - mgr) / ARROW_SIZE));
+        } else if (a && (!other || !pl[PL_IN_USE])) {
+            ((Fn0)A_ARROW_CLEAR)(a);
+            a[ARROW_IN_USE] = 0;
+            gl_log("slots: player %d arrow off (HUD arrow %d)", i, (int)((a - mgr) / ARROW_SIZE));
+        }
+    }
+}
+
 /* ---------------------------------------------------------------- events */
 
 void slots_reset(void)
@@ -308,6 +401,7 @@ void slots_reset(void)
     g_head = g_tail = 0;
     g_redirect = FALSE;
     g_in_last = 0xFFFFFFFF;
+    /* g_played stays: the session closes before the end screen is shown; a new game starts at a lower tick */
     LeaveCriticalSection(&g_lock);
 }
 
@@ -343,6 +437,26 @@ static void before_tick(void)
                e.tick != now ? " (LATE: event was for an earlier tick)" : "");
     }
     local_view(game);
+    sync_player_arrows(game);
+    if (now < g_played_tick) memset(g_played, 0, sizeof g_played);   /* a new game */
+    g_played_tick = now;
+    for (int i = 0; i < game[GAME_NPLAYERS] && i < 6; i++) {
+        BYTE *p = player(game, i);
+        if (p && p[PL_IN_USE] && *(BYTE **)(p + PL_PED)) g_played[i] = 1;
+    }
+}
+
+/* replaces both calls of GameSession::GetMaxPlayers 0x45E730 in the network end screen (rows set up in
+ * ChangeMenuPage at 0x458B9E, values drawn in DrawMultiplayerScores at 0x455CAE): the rows end after the last
+ * place anybody played in this game. Places nobody ever played (open slots, emptied at tick 0) were listed as
+ * "Open slot (QUITTER)" with 0 frags (the user). A place someone played and left keeps its row and "(QUITTER)".
+ * An unplayed place between played ones keeps its row (the rows are by place number). Display only. */
+static BYTE __fastcall end_players_hook(void *session, void *edx)
+{
+    BYTE n = ((BYTE (__thiscall *)(void *))A_MAX_PLAYERS)(session), last = 0;
+    DWORD own = *(DWORD *)(NETPLAY + NP_OWN_IDX);
+    for (int i = 0; i < 6; i++) if (g_played[i] || (DWORD)i == own) last = (BYTE)(i + 1);
+    return last && last < n ? last : n;
 }
 
 /* ---------------------------------------------------------------- hooks */
@@ -389,5 +503,9 @@ void slots_init(void)
     if (!tick_add(before_tick, NULL)) { g_ok = 0; return; }
     patch_call(A_CALL_PLAYER_PED, (void *)player_ped_hook);
     patch_call(A_CALL_READ_INPUT, (void *)read_input_hook);
+    if (call_to(A_CALL_MAX_ROWS, A_MAX_PLAYERS) && call_to(A_CALL_MAX_DRAW, A_MAX_PLAYERS)) {
+        patch_call(A_CALL_MAX_ROWS, (void *)end_players_hook);
+        patch_call(A_CALL_MAX_DRAW, (void *)end_players_hook);
+    } else gl_log("slots: unknown end screen code, unplayed places stay listed");
     gl_log("slots: dynamic player slots on (6 places, empty places without a ped)");
 }
