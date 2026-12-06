@@ -235,7 +235,8 @@ __attribute__((naked)) static void vr_ped_cap(void)
 }
 
 /* replaces "mov ax,[eax]; cmp edx,3" at 0x4415F4: max dummy peds times the area factor, at most
-   VR_MAX_DUMMIES (never below the game's own number), flags of cmp edx,3 for the jle that follows */
+   VR_MAX_DUMMIES (never below the game's own number), plus the far-away peds persist.c keeps (they must not
+   stop new ones near the players), flags of cmp edx,3 for the jle that follows */
 __attribute__((naked)) static void vr_max_dummies(void)
 {
     __asm__ volatile(
@@ -251,10 +252,14 @@ __attribute__((naked)) static void vr_max_dummies(void)
         "jge 1f\n\t"
         "movl %ecx, %eax\n"
         "1:\n\t"
+        "addl _g_persist_extra_dummies, %eax\n\t"
         "popl %ecx\n\t"
         "cmpl $3, %edx\n\t"
         "ret\n\t");
 }
+
+/* persist.c keeps far-away peds only while they are added to the limit here (g_persist_extra_dummies) */
+BOOL zoom_dummy_limit_patched(void) { return g_vr_state > 0; }
 
 static BOOL patch_push(DWORD va, DWORD orig_ptr, LONG *var, const char *why)
 {

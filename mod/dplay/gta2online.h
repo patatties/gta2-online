@@ -46,6 +46,14 @@ void bink_init(void);
 /* zoom.c: view-only camera zoom-out (mouse wheel, PageUp/PageDown) and Hor+ widescreen (gta2.exe only) */
 void zoom_init(void);
 
+/* police.c: cop cars, pursuit crews and roadblocks appear far outside the picture (gta2.exe 9.6f) */
+void police_init(void);
+
+/* persist.c: cars, wrecks, peds and bodies outside the view are kept until the room is needed (gta2.exe 9.6f) */
+void persist_init(void);
+extern LONG g_persist_extra_dummies;
+BOOL zoom_dummy_limit_patched(void);   /* zoom.c: the pedestrian limit patch that adds g_persist_extra_dummies */
+
 /* fps.c: single player drawn at 60 fps with interpolated positions (the game itself stays at 30 ticks/s) */
 void fps_init(void);
 

@@ -290,6 +290,17 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
       limits with its area (mod/dplay/zoom.c, simulation range); network games use one fixed size (x 2.5, y 1.4),
       LAN sync test in sync. User to check on 3440x1440, single player and network
 - [ ] Traffic density on wide views: car limits were not scaled with the larger range (check if streets look empty)
+- [x] A city that stays (2026-12-06, mod/dplay/persist.c): cars the game would remove off screen (traffic, empty
+      cars, wrecks) become an uncounted car kind and are kept, up to 80, the farthest goes first; pedestrians and
+      bodies on foot keep their off-screen counter below the game's limit and no longer count against the
+      pedestrian limit (zoom.c adds them), the farthest go when fewer than 24 of the 200 ped places are free.
+      Same on every machine (tick hook, game state only). User to check how it feels; possible next steps: keep
+      driving traffic parked (AI off) far away, objects/blood/burnt-out marks
+- [x] Police from afar (2026-12-06, mod/dplay/police.c): pursuit crews, SWAT, ambulances, fire engines and cop cars
+      called by cops spawn 12 (8 for ambulance / fire) blocks outside every view instead of at its edge; patrol cop
+      cars and roadblocks come from a second traffic pass 17 blocks out (the normal pass makes no police); police and
+      roadblock cars count as seen within 24 blocks; police search for threats in a 2x larger square
+- [ ] Army level: tanks / APCs still come from the normal traffic pass (5 blocks out)
 - [ ] Windowed mode stays 640x480 whatever resolution is chosen: gta2.exe calls Vid_SetMode(-2) with the
       window size, Dmavideo fails for anything but 640x480 and the game falls back to 640x480 (and to
       fullscreen when that fails too: that is how start_mode once flipped to 1). Find out why (Dmavideo

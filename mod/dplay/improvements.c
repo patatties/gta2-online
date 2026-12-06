@@ -50,6 +50,8 @@ static const Row g_rows[] = {
     { "Sharper textures", "Cars, people, streets and the HUD upscaled 4x: crisp edges, same classic look. Switch: Video tab.", st_textures },
     { "Widescreen up to 21:9", "16:9 and 21:9 resolutions, and you see more of the city to the sides instead of a stretched picture. People and cars appear outside the picture, not at its edges.", st_widescreen },
     { "Zoom out", "Mouse wheel or PageUp/PageDown: see up to twice as much of the city around you.", NULL },
+    { "A city that stays", "Wrecks, parked cars, people and bodies stay where you left them, also when you drive away and come back.", NULL },
+    { "Police from afar", "Cop cars, SWAT vans, roadblocks, ambulances and fire engines come from far away instead of popping up next to you, and cops spot you from farther.", NULL },
     { "Runs on Windows 10 and 11", "Works on today's PCs and graphics cards, fullscreen or in a window.", st_dgvoodoo },
 
     { NULL, "Online multiplayer" },
