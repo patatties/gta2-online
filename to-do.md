@@ -268,6 +268,8 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
       again, Manager shows "Install update 9.9.9" after GTA2_TEST_UPDATE_WAIT, pressing it closes the Manager and
       the restarted GTA2.exe runs 9.9.9; lan2 -Sync in sync after the change.
 - [x] 0.4.40: version-only release, so the user sees a 0.4.39 GTA2.exe update itself (2026-12-06)
+- [x] 0.4.41: GTA2 Manager's update button is always there (user's wish, 2026-12-06): "Check for updates" (one
+      look now), "Checking...", "Up to date", "Updates off", or "Install update <version>"; our version stays next to it
 - [ ] Updates of the launcher itself, dgVoodoo or Rockstar's files cannot reach an existing GTA2.exe (only
       dplayx.dll and steam_api.dll are updated); a new launcher needs the new exe from OneDrive
 - [ ] Auto-update: installs of v0.3.0 and older have no updater; players must install the first release with update.c by hand once (say so in its release notes)

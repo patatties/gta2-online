@@ -106,6 +106,8 @@ void update_status(char *out, size_t cap);
 const char *update_ready(void);       /* newer version ready ("Install update"), or NULL */
 BOOL update_on(void);                 /* the mod updates itself at a next start (not switched off) */
 BOOL update_install_now(void);         /* "Install update" pressed: TRUE when GTA2 Manager should close */
+void update_button_text(char *out, size_t cap);   /* GTA2 Manager's update button */
+BOOL update_button_pressed(void);      /* TRUE: an update starts, GTA2 Manager should close; else a check may start */
 
 /* improvements.c: GTA2 Manager's "Improvements" tab (what this mod adds, and what is on now) */
 void improvements_add(HWND sheet);

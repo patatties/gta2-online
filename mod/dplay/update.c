@@ -18,8 +18,8 @@
  * passes its outcome in GTA2_UPDATE_STATUS. While GTA2 Manager stays open, it looks again every 15 minutes
  * (first after 1 minute when the launcher got no answer) and keeps a newer version in the launcher's cache.
  *
- * Both: when a newer version is ready, an "Install update <version>" button appears at the bottom left of GTA2
- * Manager. It closes GTA2 Manager and starts it again with that version (the one-file exe: its launcher sees
+ * Both: GTA2 Manager always has an update button at the bottom left: "Check for updates" (one look now),
+ * "Checking...", "Up to date", "Updates off", or, when a newer version is ready, "Install update <version>". It closes GTA2 Manager and starts it again with that version (the one-file exe: its launcher sees
  * the file "gta2-restart" in the run folder, starts itself again and applies the update). A running game is
  * never updated: only GTA2 Manager offers it, and GTA2 is not running then.
  * Tests: with GTA2_TEST=1, GTA2_UPDATE_URL=<url of a "latest release" JSON> (http allowed) points the check
@@ -39,6 +39,8 @@ __attribute__((used)) const char g_version_marker[] = "GTA2ONLINE-VERSION=" GTA2
 static char g_status[96] = "Off";
 static char g_ready[32];                 /* version installed for the next start (folder) or kept in the cache (GTA2.exe) */
 static BOOL g_test, g_single;
+static volatile LONG g_checking;         /* a check runs (start, button or the 15-minute look) */
+static BOOL g_checked_none;              /* the last check found nothing newer */
 
 void update_status(char *out, size_t cap)
 {
@@ -182,42 +184,109 @@ static DWORD WINAPI update_thread(void *arg)
         return 0;
     }
     delete_matching("*.gta2online-new");     /* left by an update that was cut off */
+    InterlockedExchange(&g_checking, 1);
     check();
+    g_checked_none = !g_ready[0] && strstr(g_status, "up to date") != NULL;
+    InterlockedExchange(&g_checking, 0);
+    managerui_update_notice();
     CloseHandle(lock);
     return 0;
 }
 
 /* ---------------------------------------------------------------- the one-file GTA2.exe, while GTA2 Manager is open */
 
+static void single_setup(char root[MAX_PATH], char api[1024])
+{
+    snprintf(root, MAX_PATH, "%s\\update", vfs_saves_dir());
+    lstrcpynA(api, UPD_REPO_API "?per_page=20", 1024);
+    if (g_test) GetEnvironmentVariableA("GTA2_UPDATE_URL", api, 1024);
+    upd_log = gl_log;
+    upd_allow_http = g_test;
+    upd_agent = L"gta2-online-manager/" GTA2_VERSION_W;
+}
+
+/* one look for the one-file GTA2.exe: a newer version kept already, or GitHub; TRUE when one is ready */
+static BOOL single_check_once(void)
+{
+    char root[MAX_PATH], api[1024], version[32];
+    single_setup(root, api);
+    BOOL ok = upd_cache_best(root, GTA2_VERSION, version);   /* an earlier look (or another GTA2.exe) kept it */
+    if (!ok) {
+        ZFile files[MAX_FILES];
+        int nf = 0, r = upd_fetch(api, GTA2_VERSION, version, files, &nf, 10000, NULL);
+        if (r == UPD_GOT) {
+            ok = upd_cache_store(root, version, files, nf);
+            for (int i = 0; i < nf; i++) free(files[i].data);
+        }
+        g_checked_none = r == UPD_CURRENT;
+    }
+    if (ok) {
+        lstrcpynA(g_ready, version, sizeof g_ready);
+        gl_log("update: version %s is ready, GTA2 Manager offers \"Install update\"", version);
+    }
+    return ok;
+}
+
 static DWORD WINAPI single_thread(void *arg)
 {
     (void)arg;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    char root[MAX_PATH], api[1024] = UPD_REPO_API "?per_page=20", version[32];
-    snprintf(root, sizeof root, "%s\\update", vfs_saves_dir());
-    if (g_test) GetEnvironmentVariableA("GTA2_UPDATE_URL", api, sizeof api);
-    upd_log = gl_log;
-    upd_allow_http = g_test;
-    upd_agent = L"gta2-online-manager/" GTA2_VERSION_W;
     DWORD wait = strstr(g_status, "no answer") || strstr(g_status, "failed") ? 60000 : 15 * 60000;
     char t[16];
     if (g_test && GetEnvironmentVariableA("GTA2_TEST_UPDATE_WAIT", t, sizeof t)) wait = strtoul(t, NULL, 10);
     for (;;) {
         Sleep(wait);
         wait = 15 * 60000;
-        /* a version an earlier look (or another GTA2.exe) kept already */
-        if (upd_cache_best(root, GTA2_VERSION, version)) break;
-        ZFile files[MAX_FILES];
-        int nf = 0, r = upd_fetch(api, GTA2_VERSION, version, files, &nf, 10000, NULL);
-        if (r != UPD_GOT) continue;
-        BOOL ok = upd_cache_store(root, version, files, nf);
-        for (int i = 0; i < nf; i++) free(files[i].data);
-        if (ok) break;
+        if (g_ready[0]) return 0;                          /* the button found one meanwhile */
+        if (InterlockedCompareExchange(&g_checking, 1, 0)) continue;
+        managerui_update_notice();
+        BOOL got = single_check_once();
+        InterlockedExchange(&g_checking, 0);
+        managerui_update_notice();
+        if (got) return 0;
     }
-    lstrcpynA(g_ready, version, sizeof g_ready);
-    gl_log("update: version %s is ready, GTA2 Manager offers \"Install update\"", version);
+}
+
+/* "Check for updates" pressed: one look now, in its own thread */
+static DWORD WINAPI button_check_thread(void *arg)
+{
+    (void)arg;
+    if (g_single) single_check_once();
+    else {
+        char lockp[MAX_PATH];
+        path_in_game(lockp, sizeof lockp, "gta2-online-update.lock");
+        HANDLE lock = CreateFileA(lockp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+        if (lock != INVALID_HANDLE_VALUE) {
+            check();
+            g_checked_none = !g_ready[0] && strstr(g_status, "up to date") != NULL;
+            CloseHandle(lock);
+        }
+    }
+    InterlockedExchange(&g_checking, 0);
     managerui_update_notice();
     return 0;
+}
+
+/* the text of GTA2 Manager's update button */
+void update_button_text(char *out, size_t cap)
+{
+    if (g_ready[0]) snprintf(out, cap, "Install update %s", g_ready);
+    else if (g_checking) lstrcpynA(out, "Checking...", (int)cap);
+    else if (strncmp(g_status, "On", 2)) lstrcpynA(out, "Updates off", (int)cap);
+    else if (g_checked_none) lstrcpynA(out, "Up to date", (int)cap);
+    else lstrcpynA(out, "Check for updates", (int)cap);
+}
+
+/* the button: TRUE when GTA2 Manager should close (an update starts); otherwise a check starts */
+BOOL update_button_pressed(void)
+{
+    if (g_ready[0]) return update_install_now();
+    if (strncmp(g_status, "On", 2)) return FALSE;          /* switched off (no-update file, test mode, ...) */
+    if (InterlockedCompareExchange(&g_checking, 1, 0)) return FALSE;
+    gl_log("update: \"Check for updates\" pressed");
+    HANDLE t = CreateThread(NULL, 0, button_check_thread, NULL, 0, NULL);
+    if (t) CloseHandle(t); else InterlockedExchange(&g_checking, 0);
+    return FALSE;
 }
 
 /* GTA2 Manager's "Install update" button: start again with the new version. TRUE: GTA2 Manager should close. */
@@ -258,6 +327,7 @@ void update_init(void)
         if (!GetEnvironmentVariableA("GTA2_UPDATE_STATUS", g_status, sizeof g_status))   /* the launcher's outcome */
             lstrcpynA(g_status, "Off (GTA2.exe without updater)", sizeof g_status);
         gl_log("update: GTA2.exe: %s", g_status);
+        g_checked_none = strstr(g_status, "up to date") || strstr(g_status, "updated to");   /* the launcher just looked */
         char exe[MAX_PATH];
         GetModuleFileNameA(NULL, exe, sizeof exe);
         const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
