@@ -1,34 +1,48 @@
-/* Smoother explosions (gta2.exe 9.6f): local drawing only, the simulation is untouched.
+/* Explosions and fire, drawn better (gta2.exe 9.6f): local drawing only, the simulation is untouched.
  *
  * A GTA2 explosion is a cloud of particles (Explosion::Emit* / Particle_4C, game RNG, part of the lockstep
  * simulation), each a sprite that steps through 16 frames of a fireball: sprite type 8 (code_obj2), sprite number
  * base+20..35 (small and item explosions, item ones drawn 1.5x) or base+56..71 (large, car explosions, drawn 2x),
- * base = object definition 112's first sprite (*(0x665B40) + 0x8CA4). Frames 0-1 are drawn solid, from frame 2 on
- * additive (d3ddll draw flag 0x200: ONE/ONE blending). A frame lasts 2 ticks (frames 0-5 and 11-15) or 1 tick
- * (6-10): a 15-30 frames per second flip book of small pictures blown up 1.5-2x, which looked blocky and choppy.
+ * base = object definition 112's first sprite (*(0x665B40) + 0x8CA4). Frames 0-1 are 32x32 and drawn solid, frames
+ * 2-15 are 128x128 and drawn additive (d3ddll draw flag 0x200: ONE/ONE). The pictures reach the graphics card as
+ * 16-bit ARGB4444 (16 shades a channel) and a frame lasts 1-2 ticks: blocky, banded, choppy.
  *
- * Two changes, both in how a frame is drawn, never in what is simulated:
- *   - the frame pictures are scaled up with a smooth (bicubic) filter instead of the pixel-art scaler (texup.c,
- *     told by explo_uploading() while an explosion frame's texture is uploaded);
- *   - between two frames the next one fades in while the current one fades out, in every drawn frame (60 per
- *     second with fps.c): the weights add up to one, so the brightness and the size of the fire are the same as
- *     before (the user: you see from it which cars go up with it). The last frame fades out instead of vanishing.
- * How: the call of gbh_DrawQuad (d3ddll, stdcall) in Sprite::Draw at 0x4BE458 (ebx = the Sprite) goes to our
- * stub. For an explosion frame the quad is drawn once or twice with other diffuse colours; any other sprite is
- * drawn as before. The next frame's texture comes from the game's texture cache (TextureCache::GetSpriteTexture).
- * Where a frame is in its time is counted from the tick it was first drawn with that picture.
+ * What this file does, all of it in how a sprite is drawn, never in what is simulated:
+ *   1. New fireball frames. For every explosion frame a 512x512 (solid frames 256x256) 32-bit picture is made once
+ *      per run on a worker thread: the original frame scaled up smoothly (bicubic, then blurred over the 4-bit
+ *      bands) gives the shape, colours and brightness; turbulent flame detail (domain-warped fractal noise that
+ *      evolves from frame to frame) is laid over it with an average of one, so the brightness and the size of the
+ *      fire stay as they were (the user: you see from it which cars go up with it). Each particle shows the
+ *      picture in one of 8 orientations (from its sprite id), so the cloud no longer repeats one blob.
+ *   2. Between two frames the next one fades in while the current one fades out (weights adding up to one), in
+ *      every drawn frame (60 per second with fps.c). The last frame fades out instead of vanishing.
+ *   3. Fire lights its surroundings: every fire sprite (explosion particles and flash, burning cars and people,
+ *      molotov flames, flamethrower; type 8 drawn additive) is a light source. After the world is drawn and before
+ *      the HUD, the sources of this frame are merged into at most MAX_LIGHTS lights and each is drawn as a soft
+ *      round light that brightens what is under it in proportion to its own colour (blend DESTCOLOR/ONE: dark stays
+ *      dark, lit surfaces glow orange), flickering a little. No ray tracing: a few quads a frame.
+ * How: the call of gbh_DrawQuad (d3ddll, stdcall) in Sprite::Draw at 0x4BE458 (ebx = the Sprite) goes to our stub.
+ * Explosion frames with a new picture ready are drawn by us through d3ddll's own Direct3D device (IDirect3DDevice3
+ * at [[d3ddll+0x485E0]+0x28], DrawPrimitive of the same transformed vertices), every render state and the texture we
+ * change put back afterwards, so d3ddll's own state caching stays right. Anything else goes to gbh_DrawQuad as
+ * before (until a new picture is ready, the old frames with the fades). The lights: the call of Hud::DrawGui at
+ * 0x45A61F (chained with fpscounter.c's hook) draws them first.
  *
- * On with GTA2 Manager > Video > "Smoother textures" (the same switch as the textures); GTA2_EXPLO=0 / 1 overrides
- * it for A/B tests. Test mode: GTA2_TEST_EXPLODE=<explosion type> (19 item, 20 large, 18 small) sets off one next
- * to player 0 at tick 200 and every 200 ticks after it. */
+ * On with GTA2 Manager > Video > "Smoother textures" (the same switch as the textures); GTA2_EXPLO=0 / 1 overrides it
+ * for A/B tests, GTA2_FIRELIGHT=0 turns the lights off. Test mode: GTA2_TEST_EXPLODE=<type>[,<type>...] (19 item,
+ * 20 large, 18 small, 5 molotov fire, 4 car fire) sets one off 2 blocks east of player 0 at tick 200 and every 200
+ * ticks after it, the types in turn; GTA2_TEST_SHOTS=<folder> adds screenshots at fixed times after each. */
 #include "gta2online.h"
+#include <math.h>
 #include <string.h>
 
 #define VA_QUAD_CALL  0x4BE458   /* FF 15 C4 52 59 00: call [0x5952C4] (gbh_DrawQuad) in Sprite::Draw 0x4BE060 */
 #define VA_PDRAWQUAD  0x5952C4
+#define VA_HUD_CALL   0x45A61F   /* call Hud::DrawGui 0x4CA440 (thiscall), maybe already fpscounter.c's hook */
+#define VA_HUD        0x4CA440
 #define VA_TEXCACHE   0x671978   /* TextureCache* */
 #define VA_GETSPRTEX  0x4C2AC0   /* STexture* __thiscall TextureCache::GetSpriteTexture(type, sprite, palette type, remap) */
-#define VA_OBJDEFS    0x665B40   /* object definitions*: +0x8CA4 = first sprite of definition 112 (explosions) */
+#define VA_OBJDEFS    0x665B40   /* object definitions*: +0x8CA4 = first sprite of definition 112 (explosions, fire) */
 #define VA_OBJ5C      0x665788   /* Object_5C*: object manager */
 #define VA_EXPLODE    0x485540   /* Object* __thiscall Object_5C::CreateExplosion(x, y, z, Ang16, kind, ped id) */
 #define VA_GAME       0x5EB4FC
@@ -39,25 +53,534 @@
 #define SPR_TYPE   0x30
 #define SPR_PAL    0x34
 #define SPR_ZOOM   0x38
-#define TEX_W      0x0E          /* STexture: u16 width, height */
+#define TEX_X      0x0C          /* STexture (d3ddll): u8 x, y in the 256-wide page; u16 width, height; page; palette */
+#define TEX_Y      0x0D
+#define TEX_W      0x0E
 #define TEX_H      0x10
+#define TEX_PAGE   0x14
+#define TEX_PAL    0x18          /* WORD[512]: 256 solid colours, then 256 ARGB4444 for translucent drawing */
 
 #define DF_SOLID   0x0080        /* d3ddll draw flags */
 #define DF_ALPHA   0x0100        /* SRCALPHA / INVSRCALPHA */
 #define DF_ADD     0x0200        /* ONE / ONE */
 #define DF_DIFFUSE 0x2000        /* the vertex colours are used */
 
+/* d3ddll.dll (the game's renderer) */
+#define D3D_RVA_DRAWPRIM 0x31A4  /* A1 <&globals> ... 68 C4 01 00 00 6A 06: DrawPrimitive(TRIANGLEFAN, 0x1C4) in gbh_DrawQuad */
+#define D3D_GLOB_DEVICE  0x28
+
 typedef struct { float x, y, z, w; DWORD diff, spec; float u, v; } Vert;
 typedef void (__stdcall *Quad_t)(int, void *, Vert *, int);
 typedef void *(__thiscall *GetTex_t)(void *, int, int, int, int);
 typedef void *(__thiscall *Explode_t)(void *, LONG, LONG, LONG, int, int, int);
+typedef void (__fastcall *ThisNoArgs)(void *, void *);
 
 BYTE *g_explo_spr;               /* the sprite Sprite::Draw is drawing (set by the stub) */
-static BOOL g_on;
+static BOOL g_on, g_lights_on;
 static int g_uploading;
-static DWORD g_tick;
-static int g_test_kind;
-static struct { DWORD quads, faded, misses; } g_st;
+static volatile DWORD g_tick;
+static int g_test_kinds[8], g_test_n, g_test_i;
+static DWORD g_hud_next;         /* what the Hud::DrawGui call went to before us */
+static struct { DWORD quads, faded, ours, misses, lights, srcs; } g_st;
+
+int explo_uploading(void) { return g_uploading; }
+
+/* ================================================================ Direct3D (d3ddll's device) */
+
+#define VT(obj, i) ((*(void ***)(obj))[i])
+typedef HRESULT (__stdcall *F1)(void *);
+typedef HRESULT (__stdcall *F2)(void *, DWORD);
+typedef HRESULT (__stdcall *F3)(void *, DWORD, DWORD);
+typedef HRESULT (__stdcall *F4)(void *, DWORD, DWORD, DWORD);
+typedef HRESULT (__stdcall *FP)(void *, void *);
+typedef HRESULT (__stdcall *FIP)(void *, const void *, void **);
+typedef HRESULT (__stdcall *FCreate)(void *, void *, void **, void *);
+typedef HRESULT (__stdcall *FLock)(void *, RECT *, void *, DWORD, HANDLE);
+typedef HRESULT (__stdcall *FDraw)(void *, DWORD, DWORD, void *, DWORD, DWORD);
+enum { DEV_GETD3D = 11, DEV_GETRS = 21, DEV_SETRS = 22, DEV_DRAWPRIM = 28, DEV_GETTEX = 37, DEV_SETTEX = 38,
+       DEV_GETTSS = 39, DEV_SETTSS = 40 };
+enum { DD_CREATESURFACE = 6, SURF_LOCK = 25, SURF_UNLOCK = 32 };
+
+static const GUID IID_DD4_ = { 0x9c59509a, 0x39bd, 0x11d1, { 0x8c, 0x4a, 0x00, 0xc0, 0x4f, 0xd9, 0x30, 0xc5 } };
+static const GUID IID_TEX2_ = { 0x93281502, 0x8cf8, 0x11d0, { 0x89, 0xab, 0x00, 0xa0, 0xc9, 0x05, 0x41, 0x29 } };
+
+static void **g_glob_ptr;        /* d3ddll's pointer to its globals (from the code of gbh_DrawQuad) */
+static void *g_dd4;              /* our reference to the DirectDraw object */
+static BOOL g_d3d_bad;
+
+static void *device(void)
+{
+    if (g_d3d_bad) return NULL;
+    if (!g_glob_ptr) {
+        BYTE *m = (BYTE *)GetModuleHandleA("d3ddll.dll");
+        static const BYTE tail[7] = { 0x68, 0xC4, 0x01, 0x00, 0x00, 0x6A, 0x06 };
+        if (!m || m[D3D_RVA_DRAWPRIM] != 0xA1 || memcmp(m + D3D_RVA_DRAWPRIM + 0x0D, tail, sizeof tail)) {
+            g_d3d_bad = TRUE;
+            gl_log("explo: unknown d3ddll.dll, new fire pictures and lights off");
+            return NULL;
+        }
+        g_glob_ptr = *(void ***)(m + D3D_RVA_DRAWPRIM + 1);
+    }
+    BYTE *g = *(BYTE **)g_glob_ptr;
+    return g ? *(void **)(g + D3D_GLOB_DEVICE) : NULL;
+}
+
+/* a 32-bit ARGB texture from pixels (w x h, 0xAARRGGBB); NULL if the card or driver says no */
+static void *make_texture(const DWORD *px, int w, int h)
+{
+    void *dev = device();
+    if (!dev) return NULL;
+    if (!g_dd4) {
+        void *d3d = NULL;
+        if (FAILED(((FP)VT(dev, DEV_GETD3D))(dev, &d3d)) || !d3d) { g_d3d_bad = TRUE; return NULL; }
+        HRESULT r = ((FIP)VT(d3d, 0))(d3d, &IID_DD4_, &g_dd4);
+        ((F1)VT(d3d, 2))(d3d);
+        if (FAILED(r) || !g_dd4) { g_dd4 = NULL; g_d3d_bad = TRUE; gl_log("explo: no IDirectDraw4 (%lx)", (unsigned long)r); return NULL; }
+    }
+    DWORD sd[0x7C / 4];
+    memset(sd, 0, sizeof sd);
+    sd[0] = 0x7C;
+    sd[1] = 0x1 | 0x2 | 0x4 | 0x1000;              /* CAPS HEIGHT WIDTH PIXELFORMAT */
+    sd[2] = (DWORD)h; sd[3] = (DWORD)w;
+    sd[0x48 / 4] = 0x20; sd[0x4C / 4] = 0x40 | 0x1; /* DDPF_RGB | DDPF_ALPHAPIXELS */
+    sd[0x54 / 4] = 32; sd[0x58 / 4] = 0xFF0000; sd[0x5C / 4] = 0xFF00; sd[0x60 / 4] = 0xFF; sd[0x64 / 4] = 0xFF000000u;
+    sd[0x68 / 4] = 0x1000;                          /* DDSCAPS_TEXTURE */
+    sd[0x6C / 4] = 0x10;                            /* DDSCAPS2_TEXTUREMANAGE */
+    void *surf = NULL;
+    HRESULT r = ((FCreate)VT(g_dd4, DD_CREATESURFACE))(g_dd4, sd, &surf, NULL);
+    if (FAILED(r) || !surf) {
+        sd[0x6C / 4] = 0;                           /* no texture management: plain video memory */
+        r = ((FCreate)VT(g_dd4, DD_CREATESURFACE))(g_dd4, sd, &surf, NULL);
+        if (FAILED(r) || !surf) { static int w_; if (w_++ < 3) gl_log("explo: texture %dx%d not made (%lx)", w, h, (unsigned long)r); return NULL; }
+    }
+    DWORD ld[0x7C / 4];
+    memset(ld, 0, sizeof ld);
+    ld[0] = 0x7C;
+    if (SUCCEEDED(((FLock)VT(surf, SURF_LOCK))(surf, NULL, ld, 0x1 /* WAIT */, NULL))) {
+        BYTE *dst = (BYTE *)(ULONG_PTR)ld[0x24 / 4];
+        LONG pitch = (LONG)ld[0x10 / 4];
+        for (int y = 0; y < h; y++) memcpy(dst + (size_t)y * pitch, px + (size_t)y * w, (size_t)w * 4);
+        ((FP)VT(surf, SURF_UNLOCK))(surf, NULL);
+    }
+    void *tex = NULL;
+    r = ((FIP)VT(surf, 0))(surf, &IID_TEX2_, &tex);
+    ((F1)VT(surf, 2))(surf);                         /* the texture interface keeps the surface */
+    if (FAILED(r)) { gl_log("explo: no IDirect3DTexture2 (%lx)", (unsigned long)r); return NULL; }
+    return tex;
+}
+
+/* render states and texture stage states we change; saved before our quads, put back after them */
+static const DWORD g_rs[] = { 7 /* ZENABLE */, 14 /* ZWRITEENABLE */, 15 /* ALPHATESTENABLE */, 19 /* SRCBLEND */,
+                              20 /* DESTBLEND */, 22 /* CULLMODE */, 27 /* ALPHABLENDENABLE */, 28 /* FOGENABLE */,
+                              29 /* SPECULARENABLE */, 41 /* COLORKEYENABLE */ };
+static const DWORD g_tss[] = { 1, 2, 3, 4, 5, 6, 13, 14, 16, 17, 18 };   /* COLOROP..ALPHAARG2, ADDRESSU/V, MAG/MIN/MIPFILTER */
+#define NRS  (sizeof g_rs / sizeof g_rs[0])
+#define NTSS (sizeof g_tss / sizeof g_tss[0])
+static struct { DWORD rs[NRS], tss[NTSS]; void *tex; } g_saved;
+
+static void save_state(void *dev)
+{
+    typedef HRESULT (__stdcall *GetRS_t)(void *, DWORD, DWORD *);
+    typedef HRESULT (__stdcall *GetTSS_t)(void *, DWORD, DWORD, DWORD *);
+    typedef HRESULT (__stdcall *GetTex_t2)(void *, DWORD, void **);
+    for (unsigned i = 0; i < NRS; i++) { g_saved.rs[i] = 0; ((GetRS_t)VT(dev, DEV_GETRS))(dev, g_rs[i], &g_saved.rs[i]); }
+    for (unsigned i = 0; i < NTSS; i++) { g_saved.tss[i] = 0; ((GetTSS_t)VT(dev, DEV_GETTSS))(dev, 0, g_tss[i], &g_saved.tss[i]); }
+    g_saved.tex = NULL;
+    ((GetTex_t2)VT(dev, DEV_GETTEX))(dev, 0, &g_saved.tex);
+}
+
+static void restore_state(void *dev)
+{
+    for (unsigned i = 0; i < NRS; i++) ((F3)VT(dev, DEV_SETRS))(dev, g_rs[i], g_saved.rs[i]);
+    for (unsigned i = 0; i < NTSS; i++) ((F4)VT(dev, DEV_SETTSS))(dev, 0, g_tss[i], g_saved.tss[i]);
+    ((F3)VT(dev, DEV_SETTEX))(dev, 0, (DWORD)(ULONG_PTR)g_saved.tex);
+    if (g_saved.tex) ((F1)VT(g_saved.tex, 2))(g_saved.tex);
+    g_saved.tex = NULL;
+}
+
+enum { BL_ADD, BL_ALPHA, BL_LIGHT };
+
+/* our state for one kind of quad: texture times vertex colour, bilinear, no z, the given blending */
+static void set_ours(void *dev, void *tex, int blend)
+{
+    F3 rs = (F3)VT(dev, DEV_SETRS);
+    F4 ts = (F4)VT(dev, DEV_SETTSS);
+    rs(dev, 7, 0); rs(dev, 14, 0); rs(dev, 15, 0); rs(dev, 22, 1 /* CULL_NONE */); rs(dev, 28, 0); rs(dev, 29, 0); rs(dev, 41, 0);
+    rs(dev, 27, 1);
+    if (blend == BL_ADD) { rs(dev, 19, 2 /* ONE */); rs(dev, 20, 2 /* ONE */); }
+    else if (blend == BL_ALPHA) { rs(dev, 19, 5 /* SRCALPHA */); rs(dev, 20, 6 /* INVSRCALPHA */); }
+    else { rs(dev, 19, 9 /* DESTCOLOR */); rs(dev, 20, 2 /* ONE */); }
+    ts(dev, 0, 1, 4 /* MODULATE */); ts(dev, 0, 2, 2 /* TEXTURE */); ts(dev, 0, 3, 0 /* DIFFUSE */);
+    ts(dev, 0, 4, 4 /* MODULATE */); ts(dev, 0, 5, 2); ts(dev, 0, 6, 0);
+    ts(dev, 0, 13, 3 /* CLAMP */); ts(dev, 0, 14, 3);
+    ts(dev, 0, 16, 2 /* LINEAR */); ts(dev, 0, 17, 2 /* LINEAR */); ts(dev, 0, 18, 1 /* NONE */);
+    ((F3)VT(dev, DEV_SETTEX))(dev, 0, (DWORD)(ULONG_PTR)tex);
+}
+
+static void draw_fan(void *dev, Vert *v)
+{
+    ((FDraw)VT(dev, DEV_DRAWPRIM))(dev, 6 /* TRIANGLEFAN */, 0x1C4, v, 4, 8);
+}
+
+/* ================================================================ new fireball pictures */
+
+#define SETS    2                /* explosion sprite sets: base+20 and base+56 */
+#define FRAMES  16
+typedef struct {
+    volatile LONG state;         /* 0 none, 1 queued, 2 pixels ready, 3 texture made, 4 failed */
+    int sw, sh;                  /* source size */
+    WORD *src;                   /* ARGB4444 source pixels (copied on the game thread) */
+    int w, h;                    /* our size */
+    DWORD *px;                   /* our pixels (worker) */
+    void *tex;                   /* IDirect3DTexture2 */
+} Pic;
+static Pic g_pic[SETS][FRAMES];
+static HANDLE g_work_ev;
+static volatile LONG g_queued;
+
+/* value noise, 3D, with a smooth curve; hash of the lattice corner */
+static float lattice(int x, int y, int z)
+{
+    unsigned h = (unsigned)x * 374761393u + (unsigned)y * 668265263u + (unsigned)z * 2147483647u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return (float)((h ^ (h >> 16)) & 0xFFFF) / 65535.0f;
+}
+
+static float vnoise(float x, float y, float z)
+{
+    int xi = (int)floorf(x), yi = (int)floorf(y), zi = (int)floorf(z);
+    float fx = x - xi, fy = y - yi, fz = z - zi;
+    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy); fz = fz * fz * (3 - 2 * fz);
+    float r[2];
+    for (int k = 0; k < 2; k++) {
+        float a = lattice(xi, yi, zi + k), b = lattice(xi + 1, yi, zi + k);
+        float c = lattice(xi, yi + 1, zi + k), d = lattice(xi + 1, yi + 1, zi + k);
+        float ab = a + (b - a) * fx, cd = c + (d - c) * fx;
+        r[k] = ab + (cd - ab) * fy;
+    }
+    return r[0] + (r[1] - r[0]) * fz;
+}
+
+static float fbm(float x, float y, float z, int oct)
+{
+    float s = 0, amp = 0.5f, norm = 0;
+    for (int i = 0; i < oct; i++) {
+        s += vnoise(x, y, z) * amp;
+        norm += amp;
+        x = x * 2.03f + 17.1f; y = y * 2.03f + 5.3f; z = z * 1.7f;
+        amp *= 0.5f;
+    }
+    return s / norm;
+}
+
+static void cubic_w(float t, float *w)
+{
+    float t2 = t * t, t3 = t2 * t;
+    w[0] = 0.5f * (-t3 + 2 * t2 - t); w[1] = 0.5f * (3 * t3 - 5 * t2 + 2);
+    w[2] = 0.5f * (-3 * t3 + 4 * t2 + t); w[3] = 0.5f * (t3 - t2);
+}
+
+/* separable resample of a premultiplied RGBA float picture (sw x sh) to (w x h), Catmull-Rom */
+static float *resample(const float *in, int sw, int sh, int w, int h)
+{
+    float *tmp = malloc((size_t)w * sh * 4 * sizeof *tmp), *out = malloc((size_t)w * h * 4 * sizeof *out);
+    if (!tmp || !out) { free(tmp); free(out); return NULL; }
+    for (int y = 0; y < sh; y++)
+        for (int x = 0; x < w; x++) {
+            float fx = (x + 0.5f) * sw / w - 0.5f, wt[4];
+            int x0 = (int)floorf(fx);
+            cubic_w(fx - x0, wt);
+            float acc[4] = { 0, 0, 0, 0 };
+            for (int i = 0; i < 4; i++) {
+                int xx = x0 - 1 + i; if (xx < 0) xx = 0; if (xx >= sw) xx = sw - 1;
+                const float *q = &in[((size_t)y * sw + xx) * 4];
+                for (int c = 0; c < 4; c++) acc[c] += q[c] * wt[i];
+            }
+            memcpy(&tmp[((size_t)y * w + x) * 4], acc, sizeof acc);
+        }
+    for (int y = 0; y < h; y++) {
+        float fy = (y + 0.5f) * sh / h - 0.5f, wt[4];
+        int y0 = (int)floorf(fy);
+        cubic_w(fy - y0, wt);
+        for (int x = 0; x < w; x++) {
+            float acc[4] = { 0, 0, 0, 0 };
+            for (int j = 0; j < 4; j++) {
+                int yy = y0 - 1 + j; if (yy < 0) yy = 0; if (yy >= sh) yy = sh - 1;
+                const float *q = &tmp[((size_t)yy * w + x) * 4];
+                for (int c = 0; c < 4; c++) acc[c] += q[c] * wt[j];
+            }
+            for (int c = 0; c < 4; c++) out[((size_t)y * w + x) * 4 + c] = acc[c] < 0 ? 0 : acc[c];
+        }
+    }
+    free(tmp);
+    return out;
+}
+
+/* box blur, 3 passes (about a Gaussian), radius r, on all 4 channels */
+static void blur(float *p, int w, int h, int r)
+{
+    if (r < 1) return;
+    float *line = malloc((size_t)(w > h ? w : h) * 4 * sizeof *line);
+    if (!line) return;
+    for (int pass = 0; pass < 3; pass++) {
+        for (int y = 0; y < h; y++) {               /* rows */
+            float *row = &p[(size_t)y * w * 4], acc[4] = { 0, 0, 0, 0 };
+            for (int i = -r; i <= r; i++) { int xx = i < 0 ? 0 : i >= w ? w - 1 : i; for (int c = 0; c < 4; c++) acc[c] += row[xx * 4 + c]; }
+            for (int x = 0; x < w; x++) {
+                for (int c = 0; c < 4; c++) line[x * 4 + c] = acc[c] / (2 * r + 1);
+                int xo = x - r < 0 ? 0 : x - r, xi = x + r + 1 >= w ? w - 1 : x + r + 1;
+                for (int c = 0; c < 4; c++) acc[c] += row[xi * 4 + c] - row[xo * 4 + c];
+            }
+            memcpy(row, line, (size_t)w * 4 * sizeof *line);
+        }
+        for (int x = 0; x < w; x++) {               /* columns */
+            float acc[4] = { 0, 0, 0, 0 };
+            for (int i = -r; i <= r; i++) { int yy = i < 0 ? 0 : i >= h ? h - 1 : i; for (int c = 0; c < 4; c++) acc[c] += p[((size_t)yy * w + x) * 4 + c]; }
+            for (int y = 0; y < h; y++) {
+                for (int c = 0; c < 4; c++) line[y * 4 + c] = acc[c] / (2 * r + 1);
+                int yo = y - r < 0 ? 0 : y - r, yi = y + r + 1 >= h ? h - 1 : y + r + 1;
+                for (int c = 0; c < 4; c++) acc[c] += p[((size_t)yi * w + x) * 4 + c] - p[((size_t)yo * w + x) * 4 + c];
+            }
+            for (int y = 0; y < h; y++) for (int c = 0; c < 4; c++) p[((size_t)y * w + x) * 4 + c] = line[y * 4 + c];
+        }
+    }
+    free(line);
+}
+
+/* one new picture from one original frame (worker thread) */
+static void build_pic(Pic *pc, int set, int frame)
+{
+    int sw = pc->sw, sh = pc->sh;
+    BOOL solid = frame < 2;
+    int w = solid ? 256 : 512, h = solid ? 256 : 512;
+    float *in = malloc((size_t)sw * sh * 4 * sizeof *in);
+    if (!in) { pc->state = 4; return; }
+    for (int i = 0; i < sw * sh; i++) {             /* ARGB4444 -> premultiplied float */
+        WORD v = pc->src[i];
+        float a = solid ? ((v >> 12) & 15) / 15.0f : 1.0f;   /* additive frames: the alpha is not used, colour as it is */
+        in[i * 4 + 0] = ((v >> 8) & 15) / 15.0f * a;
+        in[i * 4 + 1] = ((v >> 4) & 15) / 15.0f * a;
+        in[i * 4 + 2] = (v & 15) / 15.0f * a;
+        in[i * 4 + 3] = a;
+    }
+    float *b = resample(in, sw, sh, w, h);
+    free(in);
+    if (!b) { pc->state = 4; return; }
+    blur(b, w, h, w / sw / 2);                          /* the 4-bit steps and the old pixel grid go */
+    DWORD *out = malloc((size_t)w * h * sizeof *out);
+    if (!out) { free(b); pc->state = 4; return; }
+    float t = frame * 0.23f + set * 7.7f;           /* the detail moves on from frame to frame */
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            float *q = &b[((size_t)y * w + x) * 4];
+            float u = (float)x / w, v = (float)y / h;
+            /* turbulent flame detail: fractal noise sampled through another noise (domain warping) */
+            float wx = fbm(u * 3.0f + 1.7f, v * 3.0f + 9.2f, t, 3), wy = fbm(u * 3.0f + 8.3f, v * 3.0f + 2.8f, t, 3);
+            float n = fbm(u * 9.0f + (wx - 0.5f) * 1.8f, v * 9.0f + (wy - 0.5f) * 1.8f, t * 1.3f, 5);
+            n = (n - 0.5f) * 2.2f;                  /* about -1..1, average 0 */
+            float r = q[0], g = q[1], bl = q[2], a = q[3];
+            float lum = 0.3f * r + 0.5f * g + 0.2f * bl;
+            if (solid) lum = a > 0 ? lum / a : 0;
+            float amount = 4 * lum * (1 - lum);     /* most detail in the flames, little in the white core and the dark edge */
+            if (amount < 0.15f) amount = 0.15f;
+            float k = 1 + n * 0.7f * amount;
+            if (k < 0) k = 0;
+            r *= k; g *= k; bl *= k;
+            if (solid) a = a * (1 + n * 0.5f * (1 - a) * 2);   /* a ragged outline */
+            if (a > 1) a = 1;
+            if (a < 0) a = 0;
+            float m = r > g ? (r > bl ? r : bl) : (g > bl ? g : bl);
+            float ref = solid ? (a > 0 ? a : 1) : 1;
+            if (m > ref) {                          /* too bright for a channel: towards white-hot, same light in all */
+                float ex = (m - ref) * 0.5f, sum = r + g + bl;
+                r += ex; g += ex; bl += ex;
+                float sc = sum / (r + g + bl);
+                r *= sc; g *= sc; bl *= sc;
+            }
+            float ia = solid ? (a > 0.004f ? 1 / a : 0) : 1;
+            int R = (int)(r * ia * 255 + 0.5f), G = (int)(g * ia * 255 + 0.5f), B = (int)(bl * ia * 255 + 0.5f);
+            int A = solid ? (int)(a * 255 + 0.5f) : 255;
+            if (R > 255) R = 255;
+            if (G > 255) G = 255;
+            if (B > 255) B = 255;
+            out[(size_t)y * w + x] = (DWORD)A << 24 | (DWORD)R << 16 | (DWORD)G << 8 | (DWORD)B;
+        }
+    free(b);
+    pc->w = w; pc->h = h; pc->px = out;
+    InterlockedExchange(&pc->state, 2);
+}
+
+static DWORD WINAPI worker(void *arg)
+{
+    for (;;) {
+        WaitForSingleObject(g_work_ev, INFINITE);
+        for (int s = 0; s < SETS; s++)
+            for (int f = 0; f < FRAMES; f++)
+                if (g_pic[s][f].state == 1) build_pic(&g_pic[s][f], s, f);
+    }
+    return 0;
+}
+
+/* copy the original pictures of all frames (game thread) and hand them to the worker */
+static void queue_pics(int type, int pal, int remap)
+{
+    BYTE *defs = *(BYTE **)VA_OBJDEFS;
+    void *cache = *(void **)VA_TEXCACHE;
+    if (!defs || !cache || g_queued) return;
+    int base = *(short *)(defs + 0x8CA4), n = 0;
+    static const int rel0[SETS] = { 20, 56 };
+    for (int s = 0; s < SETS; s++)
+        for (int f = 0; f < FRAMES; f++) {
+            Pic *pc = &g_pic[s][f];
+            if (pc->state) continue;
+            BYTE *t = ((GetTex_t)VA_GETSPRTEX)(cache, type, base + rel0[s] + f, pal, remap);
+            if (!t) continue;
+            BYTE *page = *(BYTE **)(t + TEX_PAGE);
+            WORD *palt = *(WORD **)(t + TEX_PAL);
+            int w = *(WORD *)(t + TEX_W), h = *(WORD *)(t + TEX_H);
+            if (!page || !palt || w < 4 || h < 4 || w > 256 || h > 256 || t[TEX_X] + w > 256) continue;
+            pc->src = malloc((size_t)w * h * sizeof *pc->src);
+            if (!pc->src) continue;
+            const BYTE *p = page + t[TEX_Y] * 256 + t[TEX_X];
+            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) pc->src[y * w + x] = palt[256 + p[y * 256 + x]];
+            pc->sw = w; pc->sh = h;
+            pc->state = 1;
+            n++;
+        }
+    if (n) {
+        g_queued = 1;
+        gl_log("explo: making %d new fireball pictures", n);
+        SetEvent(g_work_ev);
+    }
+}
+
+static void *pic_tex(int set, int f)
+{
+    Pic *pc = &g_pic[set][f];
+    if (pc->state == 3) return pc->tex;
+    if (pc->state != 2) return NULL;
+    pc->tex = make_texture(pc->px, pc->w, pc->h);
+    free(pc->px); pc->px = NULL;
+    free(pc->src); pc->src = NULL;
+    InterlockedExchange(&pc->state, pc->tex ? 3 : 4);
+    static int logged;
+    if (pc->tex && logged++ < 2) gl_log("explo: new fireball picture %d/%d in use (%dx%d, 32-bit)", set, f, pc->w, pc->h);
+    return pc->tex;
+}
+
+/* ================================================================ lights */
+
+#define MAX_SRC     256
+#define MAX_LIGHTS  24
+typedef struct { float x, y, r, i, m; } Light;   /* centre, fire size, strength, reach in fire sizes */
+static Light g_src[MAX_SRC];                     /* this frame's fire */
+static int g_nsrc;
+static void *g_light_tex;
+static BOOL g_light_failed;
+
+static void add_source(const Vert *v, float strength, float reach)
+{
+    if (g_nsrc >= MAX_SRC || strength <= 0) return;
+    float x0 = v[0].x, x1 = v[0].x, y0 = v[0].y, y1 = v[0].y;
+    for (int i = 1; i < 4; i++) {
+        if (v[i].x < x0) x0 = v[i].x;
+        if (v[i].x > x1) x1 = v[i].x;
+        if (v[i].y < y0) y0 = v[i].y;
+        if (v[i].y > y1) y1 = v[i].y;
+    }
+    float size = (x1 - x0) > (y1 - y0) ? (x1 - x0) : (y1 - y0);
+    if (size < 1) return;
+    Light *l = &g_src[g_nsrc++];
+    l->x = (x0 + x1) / 2; l->y = (y0 + y1) / 2; l->r = size; l->i = strength; l->m = reach;
+    g_st.srcs++;
+}
+
+static void make_light_tex(void)
+{
+    enum { N = 256 };
+    DWORD *px = malloc(N * N * sizeof *px);
+    if (!px) { g_light_failed = TRUE; return; }
+    for (int y = 0; y < N; y++)
+        for (int x = 0; x < N; x++) {
+            float dx = (x + 0.5f) / N * 2 - 1, dy = (y + 0.5f) / N * 2 - 1, d = sqrtf(dx * dx + dy * dy);
+            float in = d < 0.15f ? 0 : d > 0.36f ? 1 : (d - 0.15f) / 0.21f;   /* little on the fire itself */
+            in = in * in * (3 - 2 * in);
+            float f = d >= 1 ? 0 : (0.15f + 0.85f * in) * (1 - d) * (1 - d) * 1.5f;   /* soft, no edge */
+            if (f > 1) f = 1;
+            int c = (int)(f * 255 + 0.5f);
+            px[y * N + x] = 0xFF000000u | (DWORD)c * 0x010101u;
+        }
+    g_light_tex = make_texture(px, N, N);
+    free(px);
+    if (!g_light_tex) g_light_failed = TRUE;
+}
+
+static float flicker(float t, int k)
+{
+    return 0.82f + 0.18f * vnoise(t * 9.0f, (float)k * 3.1f, 0.5f) + 0.06f * (vnoise(t * 23.0f, (float)k * 1.7f, 4.5f) - 0.5f);
+}
+
+/* the lights of this frame's fire, drawn over the finished world before the HUD (fires near the ground are drawn
+ * between the map tiles, so a light drawn earlier would be covered); the light picture is hollow, the fire itself
+ * gets little of it */
+static void draw_lights(void)
+{
+    int n = g_nsrc;
+    const Light *src = g_src;
+    g_nsrc = 0;
+    if (!g_lights_on || !n) return;
+    if (!g_light_tex && !g_light_failed) make_light_tex();
+    if (!g_light_tex) return;
+    /* merge: a source inside an existing light's half radius joins it */
+    Light L[MAX_LIGHTS];
+    int nl = 0;
+    for (int i = 0; i < n; i++) {
+        const Light *s = &src[i];
+        int j;
+        for (j = 0; j < nl; j++) {
+            float dx = s->x - L[j].x, dy = s->y - L[j].y, rr = (L[j].r > s->r ? L[j].r : s->r) * 0.6f;
+            if (dx * dx + dy * dy < rr * rr) break;
+        }
+        if (j < nl) {
+            float wsum = L[j].i + s->i;
+            L[j].x = (L[j].x * L[j].i + s->x * s->i) / wsum;
+            L[j].y = (L[j].y * L[j].i + s->y * s->i) / wsum;
+            float hi = L[j].r > s->r ? L[j].r : s->r;
+            L[j].r = hi * 1.04f < hi + s->r * 0.15f ? hi * 1.04f : hi + s->r * 0.15f;
+            L[j].i = 1 - (1 - L[j].i) * (1 - s->i);  /* saturates towards 1 */
+            if (s->m > L[j].m) L[j].m = s->m;
+        } else if (nl < MAX_LIGHTS) {
+            L[nl++] = *s;
+        }
+    }
+    void *dev = device();
+    if (!dev) return;
+    save_state(dev);
+    set_ours(dev, g_light_tex, BL_LIGHT);
+    float t = GetTickCount() / 1000.0f;
+    for (int j = 0; j < nl; j++) {
+        Light *l = &L[j];
+        float rad = l->r * l->m;
+        float k = 0.8f * l->i * flicker(t, (int)(l->x / 64) * 31 + (int)(l->y / 64));
+        if (k > 1) k = 1;
+        int R = (int)(255 * k), G = (int)(150 * k), B = (int)(60 * k);   /* warm fire colour */
+        DWORD c = 0xFF000000u | (DWORD)R << 16 | (DWORD)G << 8 | (DWORD)B;
+        Vert v[4] = {
+            { l->x - rad, l->y - rad, 0, 1, c, 0, 0, 0 }, { l->x + rad, l->y - rad, 0, 1, c, 0, 1, 0 },
+            { l->x + rad, l->y + rad, 0, 1, c, 0, 1, 1 }, { l->x - rad, l->y + rad, 0, 1, c, 0, 0, 1 } };
+        draw_fan(dev, v);
+        g_st.lights++;
+    }
+    restore_state(dev);
+}
+
+static void __fastcall hud_hook(void *hud, void *edx)
+{
+    draw_lights();
+    ((ThisNoArgs)g_hud_next)(hud, edx);
+}
+
+/* ================================================================ sprites */
 
 /* when a sprite got its current frame */
 typedef struct { BYTE *spr; short id, num; DWORD start, last; } Phase;
@@ -83,9 +606,7 @@ static Phase *phase_of(BYTE *spr, short id, short num)
     return free_slot;
 }
 
-int explo_uploading(void) { return g_uploading; }
-
-/* one quad with the given flags and vertex colour; the vertices are put back afterwards (d3ddll may change them) */
+/* one quad through gbh_DrawQuad with the given flags and vertex colour; vertices put back afterwards */
 static void quad(Quad_t q, int flags, void *tex, Vert *v, const Vert *orig, DWORD diff, int upload_kind, int colour)
 {
     memcpy(v, orig, 4 * sizeof *v);
@@ -101,48 +622,106 @@ static DWORD grey(DWORD alpha, int w)   /* white scaled by w/256, for additive q
     return (alpha << 24) | c * 0x010101u;
 }
 
+/* our own quad: the sprite's corners, our picture in orientation o (0..7), colour diff */
+static void our_quad(void *dev, void *tex, const Vert *orig, int o, DWORD diff, int blend)
+{
+    Vert v[4];
+    memcpy(v, orig, sizeof v);
+    float umax = 0, vmax = 0;
+    for (int i = 0; i < 4; i++) { if (orig[i].u > umax) umax = orig[i].u; if (orig[i].v > vmax) vmax = orig[i].v; }
+    for (int i = 0; i < 4; i++) {
+        float u = umax > 0 && orig[i].u > umax / 2 ? 1.0f : 0.0f, w = vmax > 0 && orig[i].v > vmax / 2 ? 1.0f : 0.0f;
+        if (o & 1) u = 1 - u;
+        if (o & 2) w = 1 - w;
+        if (o & 4) { float s = u; u = w; w = s; }
+        v[i].u = u; v[i].v = w; v[i].diff = diff; v[i].spec = 0;
+        v[i].z = 0; v[i].w = 1;                     /* the game's z / w are its own (d3ddll makes depth and rhw from them) */
+    }
+    set_ours(dev, tex, blend);
+    draw_fan(dev, v);
+}
+
 void __stdcall explo_quad(int flags, void *tex, Vert *v, int colour)
 {
     Quad_t q = *(Quad_t *)VA_PDRAWQUAD;
     BYTE *spr = g_explo_spr;
     BYTE *defs = *(BYTE **)VA_OBJDEFS;
     if (!g_on || !spr || !tex || !v || !defs || *(int *)(spr + SPR_TYPE) != 8 || spr[SPR_ZOOM]) { q(flags, tex, v, colour); return; }
-    int num = *(short *)(spr + SPR_NUM), rel = num - *(short *)(defs + 0x8CA4), f;
-    if (rel >= 20 && rel <= 35) f = rel - 20;
-    else if (rel >= 56 && rel <= 71) f = rel - 56;
-    else { q(flags, tex, v, colour); return; }
+    int num = *(short *)(spr + SPR_NUM), rel = num - *(short *)(defs + 0x8CA4), f, set;
+    if (rel >= 20 && rel <= 35) { f = rel - 20; set = 0; }
+    else if (rel >= 56 && rel <= 71) { f = rel - 56; set = 1; }
+    else {                                          /* other fire: as before, and a light if it glows */
+        /* glowing (additive) particles: flash, flames of burning cars, molotov and flamethrower; the fire
+         * frames base+96.. are also drawn half-transparent (flags 0x100) for some fires */
+        if ((flags & DF_ADD) || (rel >= 96 && rel <= 110 && (flags & 0x100)))
+            add_source(v, rel == 37 ? 0.9f : 0.8f, rel == 37 ? 1.9f : 3.0f);   /* small flames reach further */
+        q(flags, tex, v, colour);
+        return;
+    }
     g_st.quads++;
+    add_source(v, f < 8 ? 0.75f : 0.75f * (16 - f) / 8, 1.9f);   /* the light reaches about 2 fireball sizes */
+    if (!g_queued) queue_pics(*(int *)(spr + SPR_TYPE), *(int *)(spr + SPR_PAL), *(short *)(spr + SPR_REMAP));
 
     Vert orig[4];
     memcpy(orig, v, sizeof orig);
-    int kind = f < 2 ? 2 : 1;                       /* texture: outline kept for the solid frames */
+    int kind = f < 2 ? 2 : 1;                       /* texup: outline kept for the solid frames */
     Phase *e = phase_of(spr, *(short *)(spr + SPR_ID), (short)num);
     int a = fps_draw_alpha();
-    if (!e || a < 0) { if (!e) g_st.misses++; quad(q, flags, tex, v, orig, 0, kind, colour); return; }
-
     int hold = (f < 6 || f > 10) ? 2 : 1;
-    long wl = ((long)(g_tick - e->start) * 256 + a) / hold;
-    int w = wl < 0 ? 0 : wl > 256 ? 256 : (int)wl;  /* how far into the next frame */
+    int w = 0;                                      /* how far into the next frame, 0..256 */
+    if (e && a >= 0) {
+        long wl = ((long)(g_tick - e->start) * 256 + a) / hold;
+        w = wl < 0 ? 0 : wl > 256 ? 256 : (int)wl;
+    } else if (!e) g_st.misses++;
+
+    /* ours: both pictures (this frame and, while fading, the next one) made */
+    void *mine = pic_tex(set, f), *mine_next = f < 15 && w > 0 ? pic_tex(set, f + 1) : NULL;
+    if (mine && (w == 0 || f == 15 || mine_next)) {
+        void *dev = device();
+        if (dev) {
+            int o = (unsigned)(*(short *)(spr + SPR_ID) * 2654435761u) >> 29;
+            save_state(dev);
+            BOOL add = (flags & DF_ADD) != 0, next_add = f + 1 >= 2;
+            if (add) {
+                our_quad(dev, mine, orig, o, grey(0xFF, 256 - w), BL_ADD);
+                if (mine_next && w) our_quad(dev, mine_next, orig, o, grey(0xFF, w), BL_ADD);
+            } else if (!w) {
+                our_quad(dev, mine, orig, o, 0xFFFFFFFFu, BL_ALPHA);
+            } else if (!next_add) {
+                our_quad(dev, mine, orig, o, 0xFFFFFFFFu, BL_ALPHA);
+                our_quad(dev, mine_next, orig, o, ((DWORD)(255 * w / 256) << 24) | 0xFFFFFF, BL_ALPHA);
+            } else {
+                our_quad(dev, mine, orig, o, ((DWORD)(255 * (256 - w) / 256) << 24) | 0xFFFFFF, BL_ALPHA);
+                our_quad(dev, mine_next, orig, o, grey(0xFF, w), BL_ADD);
+            }
+            restore_state(dev);
+            g_st.ours++;
+            if (w) g_st.faded++;
+            return;
+        }
+    }
+
+    /* the original pictures, with fades */
     void *next = NULL;
-    if (f < 15) {
+    if (f < 15 && w) {
         next = ((GetTex_t)VA_GETSPRTEX)(*(void **)VA_TEXCACHE, *(int *)(spr + SPR_TYPE), num + 1,
                                         *(int *)(spr + SPR_PAL), *(short *)(spr + SPR_REMAP));
         if (next && (*(WORD *)((BYTE *)next + TEX_W) != *(WORD *)((BYTE *)tex + TEX_W) ||
                      *(WORD *)((BYTE *)next + TEX_H) != *(WORD *)((BYTE *)tex + TEX_H))) next = NULL;
-        if (!next) w = 0;                           /* unknown next picture: as before */
+        if (!next) w = 0;
     }
     if (w == 0) { quad(q, flags, tex, v, orig, 0, kind, colour); return; }
     g_st.faded++;
     int other = flags & ~(DF_SOLID | DF_ALPHA | DF_ADD | DF_DIFFUSE);
     int next_kind = f + 1 < 2 ? 2 : 1;
-    if (flags & DF_ADD) {                           /* additive: the two pictures share the light */
+    if (flags & DF_ADD) {
         DWORD al = orig[0].diff & 0xFF000000u;
         quad(q, flags, tex, v, orig, grey(al >> 24, 256 - w), kind, colour);
         if (next) quad(q, other | DF_SOLID | DF_ADD | DF_DIFFUSE, next, v, orig, grey(al >> 24, w), next_kind, colour);
-    } else if (f + 1 < 2) {                         /* solid to solid: the next one over it, more opaque */
+    } else if (f + 1 < 2) {
         quad(q, flags, tex, v, orig, 0, kind, colour);
         quad(q, other | DF_SOLID | DF_ALPHA | DF_DIFFUSE, next, v, orig, ((DWORD)(255 * w / 256) << 24) | 0xFFFFFF, next_kind, colour);
-    } else {                                        /* solid to additive: the solid one fades out */
+    } else {
         quad(q, other | DF_SOLID | DF_ALPHA | DF_DIFFUSE, tex, v, orig, ((DWORD)(255 * (256 - w) / 256) << 24) | 0xFFFFFF, kind, colour);
         quad(q, other | DF_SOLID | DF_ADD | DF_DIFFUSE, next, v, orig, grey(0xFF, w), next_kind, colour);
     }
@@ -152,28 +731,69 @@ void __stdcall explo_quad(int flags, void *tex, Vert *v, int colour)
 __asm__(".text\n.globl _explo_stub\n_explo_stub:\n\tmovl %ebx, _g_explo_spr\n\tjmp _explo_quad@16\n");
 void explo_stub(void);
 
+/* ================================================================ ticks, setup */
+
+/* test mode: GTA2_TEST_SHOTS=<folder> asks testmode.c for screenshots at fixed times after each test explosion */
+static char g_shot_dir[MAX_PATH], g_shot_req[MAX_PATH];
+static DWORD g_last_boom;
+static int g_last_kind;
+
+static void test_shots(void)
+{
+    static const int at[] = { 3, 9, 16, 24, 34, 48, 66, 90, 130 };
+    if (!g_shot_dir[0] || !g_last_boom) return;
+    for (unsigned i = 0; i < sizeof at / sizeof at[0]; i++)
+        if (g_tick == g_last_boom + (DWORD)at[i]) {
+            HANDLE h = CreateFileA(g_shot_req, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+            if (h == INVALID_HANDLE_VALUE) return;
+            char path[MAX_PATH + 64];
+            int n = wsprintfA(path, "%s\\x%lu_k%d_t%03d.bmp", g_shot_dir, g_last_boom, g_last_kind, at[i]);
+            DWORD wr;
+            WriteFile(h, path, (DWORD)n, &wr, NULL);
+            CloseHandle(h);
+        }
+}
+
 static void before_tick(void)
 {
     g_tick++;
-    if (g_test_kind && g_tick >= 200 && g_tick % 200 == 0) {
+    test_shots();
+    if (g_test_n && g_tick >= 200 && g_tick % 200 == 0) {
         BYTE *game = *(BYTE **)VA_GAME, *pl = game ? *(BYTE **)(game + 4) : NULL;
         BYTE *ped = pl ? *(BYTE **)(pl + 0x2C4) : NULL;
         void *mgr = *(void **)VA_OBJ5C;
         if (ped && mgr) {
-            void *o = ((Explode_t)VA_EXPLODE)(mgr, *(LONG *)(ped + 0x1AC) + 3 * 0x4000, *(LONG *)(ped + 0x1B0), *(LONG *)(ped + 0x1B4),
-                                              0, g_test_kind, 0);
-            gl_log("explo test: explosion %d at tick %lu: %p", g_test_kind, g_tick, o);
+            int kind = g_test_kinds[g_test_i++ % g_test_n];
+            void *o = ((Explode_t)VA_EXPLODE)(mgr, *(LONG *)(ped + 0x1AC) + 2 * 0x4000, *(LONG *)(ped + 0x1B0), *(LONG *)(ped + 0x1B4),
+                                              0, kind, 0);
+            gl_log("explo test: explosion %d at tick %lu: %p", kind, g_tick, o);
+            g_last_boom = g_tick; g_last_kind = kind;
         }
     }
-    if (g_tick % 1800 == 0 && g_st.quads) {
-        gl_log("explo: %lu explosion quads drawn, %lu with a fade to the next frame, %lu untracked", g_st.quads, g_st.faded, g_st.misses);
+    if (g_tick % 1800 == 0 && (g_st.quads || g_st.lights)) {
+        gl_log("explo: %lu explosion quads (%lu with new pictures, %lu fading, %lu untracked), %lu fire light sources -> %lu lights",
+               g_st.quads, g_st.ours, g_st.faded, g_st.misses, g_st.srcs, g_st.lights);
         memset(&g_st, 0, sizeof g_st);
     }
 }
 
+static BOOL patch_call5(DWORD at, void *to, DWORD *old_target)
+{
+    BYTE *p = (BYTE *)(ULONG_PTR)at;
+    if (p[0] != 0xE8) return FALSE;
+    if (old_target) *old_target = at + 5 + *(LONG *)(p + 1);
+    LONG rel = (LONG)((DWORD)(ULONG_PTR)to - (at + 5));
+    DWORD old;
+    VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(p + 1, &rel, 4);
+    VirtualProtect(p, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, 5);
+    return TRUE;
+}
+
 void explo_init(void)
 {
-    char exe[MAX_PATH], v[16];
+    char exe[MAX_PATH], v[64];
     GetModuleFileNameA(NULL, exe, sizeof exe);
     const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
     if (_stricmp(base, "gta2.exe")) return;
@@ -182,10 +802,21 @@ void explo_init(void)
     if (memcmp(p, want, sizeof want)) { gl_log("explo: unknown gta2.exe (bytes at %x), explosions as they were", VA_QUAD_CALL); return; }
     BOOL env = GetEnvironmentVariableA("GTA2_EXPLO", v, sizeof v) && v[0];
     g_on = env ? v[0] != '0' : texup_wanted();
+    g_lights_on = g_on && !(GetEnvironmentVariableA("GTA2_FIRELIGHT", v, sizeof v) && v[0] == '0');
     if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_EXPLODE", v, sizeof v))
-        g_test_kind = atoi(v);
+        for (char *s = v; *s && g_test_n < 8; ) {
+            int k = atoi(s);
+            if (k > 0) g_test_kinds[g_test_n++] = k;
+            while (*s && *s != ',') s++;
+            if (*s == ',') s++;
+        }
+    if (g_test_n && GetEnvironmentVariableA("GTA2_TEST_SHOTS", g_shot_dir, sizeof g_shot_dir)) {
+        char d[MAX_PATH];
+        if (!GetEnvironmentVariableA("GTA2_TEST_DIR", d, sizeof d)) g_shot_dir[0] = 0;
+        else wsprintfA(g_shot_req, "%s\\gta2-test-%lu.shot", d, GetCurrentProcessId());
+    }
     if (!tick_add(before_tick, NULL)) return;
-    if (!g_on) { gl_log("explo: explosions as they were (%s)", env ? "GTA2_EXPLO=0" : "Smoother textures off"); if (!g_test_kind) return; }
+    if (!g_on) { gl_log("explo: explosions as they were (%s)", env ? "GTA2_EXPLO=0" : "Smoother textures off"); if (!g_test_n) return; }
     BYTE code[6] = { 0xE8, 0, 0, 0, 0, 0x90 };
     LONG rel = (LONG)((DWORD)(ULONG_PTR)explo_stub - (VA_QUAD_CALL + 5));
     memcpy(code + 1, &rel, 4);
@@ -194,5 +825,15 @@ void explo_init(void)
     memcpy(p, code, sizeof code);
     VirtualProtect(p, sizeof code, old, &old);
     FlushInstructionCache(GetCurrentProcess(), p, sizeof code);
-    gl_log("explo: smoother explosions (smooth frames, fades between frames)%s", g_test_kind ? ", test explosions" : "");
+    if (g_on) {
+        g_work_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
+        HANDLE th = g_work_ev ? CreateThread(NULL, 0, worker, NULL, 0, NULL) : NULL;
+        if (th) { SetThreadPriority(th, THREAD_PRIORITY_BELOW_NORMAL); CloseHandle(th); }
+        else g_queued = 1;                          /* no worker: the original pictures with fades */
+        if (g_lights_on && !patch_call5(VA_HUD_CALL, (void *)hud_hook, &g_hud_next)) {
+            g_lights_on = FALSE;
+            gl_log("explo: Hud::DrawGui call not found, no fire lights");
+        }
+    }
+    gl_log("explo: new fireballs, fades between frames%s%s", g_lights_on ? ", fire lights" : "", g_test_n ? ", test explosions" : "");
 }

@@ -414,6 +414,15 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       range and a chain of explosions. pools.c makes both 4x larger where they are built (0x4471B0, constructors
       0x4468C0 / 0x4468F0) and logs the fewest free per minute (test drive at zoom 2: 13.4k of 16k nodes free).
       Also confirmed by the same log: 60 draws/s at 30 ticks/s on the user's PC since 0.4.17
+- [x] Explosions still looked pixelly, and all fire should give light (0.4.28, the user; no ray tracing). explo.c
+      now draws its own fireballs: every original frame is redrawn once on a worker thread as a 512x512 32-bit
+      texture (Catmull-Rom upscale, light blur, domain-warped noise for flame detail, energy-neutral white-hot
+      core) and drawn with the same corners, fades and blending; until they are made, the 0.4.20 path is used.
+      Fire lights: every glowing type-8 sprite (explosions, car fires, molotov, flamethrower, flash) is a light
+      source; nearby sources merge (max 24), each drawn as a flickering warm spot with DESTCOLOR/ONE (multiplies
+      the scene, dark stays dark), before the first fire sprite of the next frame so the fire itself is not lit.
+      Drawing only. GTA2_FIRELIGHT=0 switches the light off; GTA2_TEST_SHOTS=<folder> saves frames after each
+      GTA2_TEST_EXPLODE explosion
 - [x] Smooth explosions (0.4.20, explo.c + texup.c; the user: explosions looked very low-res, keep their brightness
       and size): explosion particles are 16-frame sprites (type 8, object def 112 base +20..35 / +56..71, 32x32 and
       128x128, drawn 1.5-2x), flipping at 15-30 frames/s. The gbh_DrawQuad call in Sprite::Draw (0x4BE458, ebx = sprite)
