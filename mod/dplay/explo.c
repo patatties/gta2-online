@@ -538,9 +538,7 @@ static void make_light_tex(void)
     for (int y = 0; y < N; y++)
         for (int x = 0; x < N; x++) {
             float dx = (x + 0.5f) / N * 2 - 1, dy = (y + 0.5f) / N * 2 - 1, d = sqrtf(dx * dx + dy * dy);
-            float in = d < 0.15f ? 0 : d > 0.36f ? 1 : (d - 0.15f) / 0.21f;   /* little on the fire itself */
-            in = in * in * (3 - 2 * in);
-            float f = d >= 1 ? 0 : (0.15f + 0.85f * in) * (1 - d) * (1 - d) * 1.5f;   /* soft, no edge */
+            float f = d >= 1 ? 0 : (1 - d) * (1 - d) * 1.3f;   /* brightest at the fire, fading out softly, no edge */
             if (f > 1) f = 1;
             int c = (int)(f * 255 + 0.5f);
             px[y * N + x] = 0xFF000000u | (DWORD)c * 0x010101u;
@@ -573,8 +571,7 @@ static float flicker(float t, int k)
 }
 
 /* the lights of this frame's fire, drawn over the finished world before the HUD (fires near the ground are drawn
- * between the map tiles, so a light drawn earlier would be covered); the light picture is hollow, the fire itself
- * gets little of it */
+ * between the map tiles, so a light drawn earlier would be covered); the light is brightest at the fire and fades out */
 static void draw_lights(void)
 {
     int n = g_nsrc;

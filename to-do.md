@@ -495,6 +495,8 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       while the idle animation (ped sprites 211-222) shows it. Every frame it is drawn, explo.c adds a small soft red
       light (radius 7 texels, DESTCOLOR/ONE, about +45% red at the centre) drawn with the fire lights before the
       HUD, so the glow comes and goes exactly with the tip. Follows "Smoother textures" / GTA2_FIRELIGHT
+- [x] Fire light had a dark ring: no light in the middle, only around it (0.4.43, the user). The light picture
+      (explo.c make_light_tex) is now brightest at the fire and fades out softly
 - [x] Explosions still looked pixelly, and all fire should give light (0.4.28, the user; no ray tracing). explo.c
       now draws its own fireballs: every original frame is redrawn once on a worker thread as a 512x512 32-bit
       texture (Catmull-Rom upscale, light blur, domain-warped noise for flame detail, energy-neutral white-hot
