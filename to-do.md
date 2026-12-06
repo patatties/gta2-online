@@ -299,8 +299,13 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
 - [x] Police from afar (2026-12-06, mod/dplay/police.c): pursuit crews, SWAT, ambulances, fire engines and cop cars
       called by cops spawn 12 (8 for ambulance / fire) blocks outside every view instead of at its edge; patrol cop
       cars and roadblocks come from a second traffic pass 17 blocks out (the normal pass makes no police); police and
-      roadblock cars count as seen within 24 blocks; police search for threats in a 2x larger square
-- [ ] Army level: tanks / APCs still come from the normal traffic pass (5 blocks out)
+      roadblock cars count as seen within 24 blocks; police search for threats in a 2x larger square (0.4.6: 4/3, see below)
+- [x] Spawn & aggro inventory (2026-12-06, 0.4.6, police.c): chasing cars that fell behind are put back 8 blocks
+      out instead of just past the screen edge (SnapCarToGreenArrow); buses start at a stop just outside the picture
+      instead of one on screen; army tanks / APCs / jeeps only from the far traffic pass; police aggro view fixed to
+      1920x1080 at the original zoom (IsSpriteInView in the target search) for everyone. Checked and left alone:
+      weapon / object generators (no distance rule), trains (always kept), crime reports (only in view), 1-star decay.
+      Open: gang members summoning gang cars still spawn just off screen (Ped 0x43C87D / 0x43CA13)
 - [ ] Windowed mode stays 640x480 whatever resolution is chosen: gta2.exe calls Vid_SetMode(-2) with the
       window size, Dmavideo fails for anything but 640x480 and the game falls back to 640x480 (and to
       fullscreen when that fails too: that is how start_mode once flipped to 1). Find out why (Dmavideo

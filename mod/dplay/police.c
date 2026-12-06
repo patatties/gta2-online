@@ -25,9 +25,23 @@
  * - The same road search places ambulances (call at 0x4C5D8B), fire engines (0x450F89) and the cop car a cop on
  *   foot calls for (Ped::CallPoliceCar, 0x43D06A / 0x43D105): they come from EMS_ROUTE_MARGIN / COP_ROUTE_MARGIN
  *   blocks out too, so the player sees them drive in.
- * - Police see farther: Ped::FindBestTargetPed (0x437BE0) looks for threats in a square of max_x_check sprite grid
- *   cells (3 everywhere); for police, SWAT, FBI, army, guards and roadblock cops it is COP_SEARCH_SCALE times larger,
- *   to go with the wider view (they still need the player in sight: IsSpriteInView, widened by zoom.c).
+ * - Police aggro range = a 1920x1080 screen at the original zoom, the same for everyone. A cop only goes for a player
+ *   when the cop is "in view" of that player's game camera (Camera::IsSpriteInView 0x41F180, calls at 0x437940,
+ *   0x43795B, 0x437E22, 0x437E40 in FindBestTargetPed / IsTargetValid). zoom.c widens that test with the view
+ *   (network games x2.5 / y1.4), so cops reacted from far outside what a normal screen shows. During these calls the
+ *   test uses 16:9 at zoom 1.0 instead (4:3 width x 4/3, the same height). Ped::FindBestTargetPed (0x437BE0) looks
+ *   for threats in a square of max_x_check sprite grid cells (3); for police, SWAT, FBI, army, guards and roadblock
+ *   cops it is 4/3 larger to cover that width.
+ * - Chasing cars that fell more than 5 blocks behind every screen are put back on the road near the target every
+ *   100 ticks (Car::SnapCarToGreenArrow 0x4268C0, call at 0x42D4E6, via TrySnapCarToNearestDrivableRoad which uses
+ *   IsPointOnScreen): they popped up right past the edge of the picture. That search now uses SNAP_MARGIN blocks
+ *   (then half, then 0), so they drive in.
+ * - Buses: PublicTransport::BusesService (0x4B0F20) spawned the bus at the first bus stop that is ON screen
+ *   (GetBusStopOnScreen 0x4B0CF0, call at 0x4B0F69): the bus appeared next to a stop you were looking at. A stop just
+ *   outside the picture (within BUS_RING blocks) is now preferred, the original choice only when there is none.
+ * - Army level: every traffic car becomes an APC, tank or jeep (the crew type 6 switch after SelectTrafficCarModel),
+ *   right past the edge of the picture. The near (traffic) pass now sees crew type 3, and the far pass makes army
+ *   vehicles, COP_TRAFFIC_OFFSET blocks out.
  *
  * Lockstep: everything depends only on game state and the constants here, so every machine does the same.
  * GTA2_POLICEFAR=0 turns it off (tests; every machine of a network test must use the same value). */
@@ -38,7 +52,10 @@
 #define COP_TRAFFIC_OFFSET 17    /* blocks past the camera rectangle for patrol cop cars and roadblocks (game: 5) */
 #define COP_SEEN_MARGIN    24    /* blocks: police / roadblock cars count as seen this far outside (game: 5) */
 #define EMS_ROUTE_MARGIN   8     /* blocks: ambulances and fire engines */
-#define COP_SEARCH_SCALE   2     /* police look for threats this many times farther (game: 3 grid cells) */
+#define SNAP_MARGIN        8     /* blocks: chasing cars that fell behind are put back this far outside the picture */
+#define BUS_RING           10    /* blocks: buses start at a stop at most this far outside the picture */
+#define AGGRO_TWO          0x6000   /* IsSpriteInView "zoom * 2" for 16:9 at zoom 1.0: 2 / (4/3) = 1.5 */
+#define AGGRO_VERT         9216     /* its height factor: 0.75 * 3/4 = 0.5625 (same height as 4:3) */
 #define FIX(n) ((LONG)(n) << 14)
 
 /* gta2.exe 9.6f */
@@ -60,6 +77,15 @@
 #define VA_ON_SCREEN      0x45BC10   /* bool Game::IsPointOnScreen(Fix16 x, Fix16 y), thiscall, ret 8 */
 #define VA_IN_VIEW_BOUNDS 0x40CF60   /* bool Camera::IsPointInViewBounds(Fix16 x, Fix16 y), thiscall, ret 8 */
 #define VA_DESPAWN_MGR    0x424090   /* void Car::ManageDespawning(), thiscall */
+#define VA_IN_VIEW        0x41F180   /* bool Camera::IsSpriteInView(Sprite *, int wide), thiscall, ret 8 */
+#define VA_AGGRO_CALLS    { 0x437940, 0x43795B, 0x437E22, 0x437E40 }
+#define VA_SNAP_CALL      0x42D4E6   /* CarAI: call Car::SnapCarToGreenArrow */
+#define VA_SNAP           0x4268C0   /* bool __thiscall(Car*, Fix16 x, Fix16 y, Fix16 z), ret 0Ch */
+#define VA_BUS_STOP_CALL  0x4B0F69   /* BusesService: call PublicTransport::GetBusStopOnScreen */
+#define VA_BUS_STOP       0x4B0CF0   /* TrainStation *__thiscall(PublicTransport*) */
+#define G_SKIP_BUSES      (*(volatile BYTE *)0x5EAD54)
+#define G_STATION_COUNT   (*(volatile BYTE *)0x66BB49)
+#define POL_CREW_TYPE     0x65C      /* highest crew type in pursuit (3 police, 4 FBI, 6 army) */
 #define VA_SEEN_MARGIN    0x4240F0   /* mov eax,[0x5E4CB8] (Fix16 5) */
 #define VA_K_SEEN         0x5E4CB8
 #define G_POLICE          (*(BYTE *volatile *)0x66B7A0)
@@ -91,7 +117,8 @@ static LONG g_k_seen = FIX(5);             /* the game's own margin (checked at 
 static LONG g_screen_margin;               /* Fix16; while nonzero IsPointOnScreen looks at a larger rectangle */
 static enum { PASS_NONE, PASS_FAR, PASS_NEAR } g_pass;
 static BOOL g_rb_started;                  /* far pass: the roadblock was begun by the model hook */
-static DWORD g_far_cars, g_far_roadblocks, g_far_crews, g_near_crews;
+static DWORD g_far_cars, g_far_roadblocks, g_far_crews, g_near_crews, g_far_snaps, g_ring_buses;
+extern LONG g_vr_two, g_vr_vert;          /* zoom.c: IsSpriteInView width / height factors */
 
 /* ---------------------------------------------------------------- patching */
 
@@ -154,6 +181,10 @@ static int __fastcall sel_model_1(void *self, void *edx, void *player, void *zon
         BYTE *pol = G_POLICE;
         g_rb_started = pol && ((ThisBool_t)VA_ROADBLOCK)(pol, NULL);
         if (g_rb_started) { *category = 1; return 0; }
+        if (pol && pol[POL_CREW_TYPE] == 6) {   /* army: an ordinary traffic choice becomes an APC / tank / jeep */
+            int m = ((SelModel_t)VA_SEL_MODEL)(self, edx, player, zone, density, category);
+            if (*category == 1) return m;
+        }
         *category = 0;
         return 0;
     }
@@ -191,9 +222,12 @@ static BYTE __fastcall spawn_traffic(void *self, void *edx, int side, int arrow,
     if (pol && pol[0x664] && !rb_before) g_far_roadblocks++;
     if (!r) {
         BYTE skip = G_SKIP_POLICE;
+        BYTE crew = pol ? pol[POL_CREW_TYPE] : 0;
         g_pass = PASS_NEAR;
         G_SKIP_POLICE = 1;
+        if (crew == 6) pol[POL_CREW_TYPE] = 3;   /* army vehicles only in the far pass */
         r = g_spawn_orig(self, edx, side, arrow, blocked);
+        if (crew == 6) pol[POL_CREW_TYPE] = crew;
         G_SKIP_POLICE = skip;
     }
     g_pass = PASS_NONE;
@@ -242,14 +276,60 @@ static void *__fastcall crew_spawn(void *mgr, void *edx, int model, LONG x, LONG
     return car;
 }
 
-/* ---------------------------------------------------------------- police see farther */
+/* chasing cars that fell behind come back from SNAP_MARGIN blocks out */
+static BYTE __fastcall snap_car(void *car, void *edx, LONG x, LONG y, LONG z)
+{
+    const LONG margins[] = { FIX(SNAP_MARGIN), FIX(SNAP_MARGIN) / 2, 0 };
+    BYTE r = 0;
+    for (int i = 0; i < 3 && !r; i++) {
+        g_screen_margin = margins[i];
+        r = ((BYTE (__fastcall *)(void *, void *, LONG, LONG, LONG))VA_SNAP)(car, edx, x, y, z);
+        if (r && i == 0) g_far_snaps++;
+    }
+    g_screen_margin = 0;
+    return r;
+}
 
-/* police, SWAT, FBI, army, guards and roadblock cops search a larger square for threats (sprite grid spiral,
-   3 cells in the game): with the wide view they only noticed a player who was already close */
+/* ---------------------------------------------------------------- buses */
+
+/* replaces the call of GetBusStopOnScreen: a bus stop just outside the picture, else the original choice */
+static void *__fastcall bus_stop(BYTE *pt, void *edx)
+{
+    if (G_SKIP_BUSES) return NULL;
+    int n = G_STATION_COUNT;
+    BYTE *game = *(BYTE **)0x5EB4FC;
+    for (int i = 0; i < n && game; i++) {
+        BYTE *st = pt + i * 52;
+        BYTE *zone = *(BYTE **)(st + 0x10);
+        if (*(int *)st != 1 || !zone) continue;
+        LONG x = FIX(zone[1]), y = FIX(zone[2]);
+        if (on_screen(game, NULL, x, y)) continue;
+        g_screen_margin = FIX(BUS_RING);
+        BYTE close = on_screen(game, NULL, x, y);
+        g_screen_margin = 0;
+        if (close) { g_ring_buses++; return st; }
+    }
+    return ((void *(__fastcall *)(void *, void *))VA_BUS_STOP)(pt, edx);
+}
+
+/* ---------------------------------------------------------------- police aggro range */
+
+/* the four "is the cop in the player's view" tests of the target search: a 1920x1080 screen at the original zoom */
+static BYTE __fastcall aggro_in_view(void *cam, void *edx, void *sprite, int wide)
+{
+    LONG two = g_vr_two, vert = g_vr_vert;
+    if (zoom_dummy_limit_patched()) { g_vr_two = AGGRO_TWO; g_vr_vert = AGGRO_VERT; }
+    BYTE r = ((BYTE (__fastcall *)(void *, void *, void *, int))VA_IN_VIEW)(cam, edx, sprite, wide);
+    g_vr_two = two; g_vr_vert = vert;
+    return r;
+}
+
+/* police, SWAT, FBI, army, guards and roadblock cops search a square of sprite grid cells for threats (3 in the
+   game, sized for 4:3): 4/3 of it covers the 16:9 aggro view */
 static void *__fastcall find_target(BYTE *ped, void *edx, int max_x_check)
 {
     int occ = *(int *)(ped + 0x240);
-    if ((occ >= 24 && occ <= 27) || occ == 29 || occ == 30 || occ == 37) max_x_check *= COP_SEARCH_SCALE;
+    if ((occ >= 24 && occ <= 27) || occ == 29 || occ == 30 || occ == 37) max_x_check = (max_x_check * 4 + 2) / 3;
     return g_find_orig(ped, edx, max_x_check);
 }
 
@@ -284,10 +364,10 @@ static void police_tick(void)
         LONG five = *(LONG *)VA_K_FIVE;
         gl_log("police: game constants: traffic offset %.2f, seen margin %.2f", five / 16384.0, g_k_seen / 16384.0);
     }
-    if (++n % 900 == 0 && (g_far_cars != logged_far || g_far_roadblocks != logged_rb || g_far_crews + g_near_crews != logged_crew)) {
-        logged_far = g_far_cars; logged_rb = g_far_roadblocks; logged_crew = g_far_crews + g_near_crews;
-        gl_log("police: far patrol cars %lu, far roadblocks %lu, pursuit crews far %lu / nearer %lu",
-               g_far_cars, g_far_roadblocks, g_far_crews, g_near_crews);
+    if (++n % 900 == 0 && (g_far_cars != logged_far || g_far_roadblocks != logged_rb || g_far_crews + g_near_crews + g_far_snaps + g_ring_buses != logged_crew)) {
+        logged_far = g_far_cars; logged_rb = g_far_roadblocks; logged_crew = g_far_crews + g_near_crews + g_far_snaps + g_ring_buses;
+        gl_log("police: far patrol cars %lu, far roadblocks %lu, pursuit crews far %lu / nearer %lu, far chase snaps %lu, buses off screen %lu",
+               g_far_cars, g_far_roadblocks, g_far_crews, g_near_crews, g_far_snaps, g_ring_buses);
     }
 }
 
@@ -311,7 +391,9 @@ void police_init(void)
     struct { DWORD va, target; } calls[] = {
         { VA_SEL_MODEL_1, VA_SEL_MODEL }, { VA_SEL_MODEL_2, VA_SEL_MODEL }, { VA_ROADBLOCK_CALL, VA_ROADBLOCK },
         { VA_CREW_SPAWN, VA_SPAWN_ROAD_DIR }, { VA_CREW_SPAWN_EMS, VA_SPAWN_ROAD_DIR }, { VA_FIRE_SPAWN, VA_SPAWN_ROAD_DIR },
-        { VA_CALL_COPCAR_1, VA_SPAWN_ROAD_DIR }, { VA_CALL_COPCAR_2, VA_SPAWN_ROAD_DIR } };
+        { VA_CALL_COPCAR_1, VA_SPAWN_ROAD_DIR }, { VA_CALL_COPCAR_2, VA_SPAWN_ROAD_DIR },
+        { VA_SNAP_CALL, VA_SNAP }, { VA_BUS_STOP_CALL, VA_BUS_STOP },
+        { 0x437940, VA_IN_VIEW }, { 0x43795B, VA_IN_VIEW }, { 0x437E22, VA_IN_VIEW }, { 0x437E40, VA_IN_VIEW } };
     static const BYTE find_start[] = { 0x83, 0xEC, 0x1C, 0x55, 0x56, 0x57, 0x8B, 0xF9 };   /* sub esp,1Ch; push ebp,esi,edi; mov edi,ecx */
     BOOL ok = !memcmp((void *)VA_SPAWN_TRAFFIC, spawn_start, sizeof spawn_start) &&
               !memcmp((void *)VA_DESPAWN_MGR, despawn_start, sizeof despawn_start) &&
@@ -347,6 +429,10 @@ void police_init(void)
     patch_call(VA_FIRE_SPAWN, VA_SPAWN_ROAD_DIR, (void *)crew_spawn, "fire engine spawn");
     patch_call(VA_CALL_COPCAR_1, VA_SPAWN_ROAD_DIR, (void *)crew_spawn, "cop car called by a cop");
     patch_call(VA_CALL_COPCAR_2, VA_SPAWN_ROAD_DIR, (void *)crew_spawn, "cop car called by a cop");
+    patch_call(VA_SNAP_CALL, VA_SNAP, (void *)snap_car, "chase snap");
+    patch_call(VA_BUS_STOP_CALL, VA_BUS_STOP, (void *)bus_stop, "bus stop");
+    static const DWORD aggro[] = VA_AGGRO_CALLS;
+    for (int i = 0; i < 4; i++) patch_call(aggro[i], VA_IN_VIEW, (void *)aggro_in_view, "police aggro view");
     g_find_orig = (FindTarget_t)hook_entry(VA_FIND_TARGET, find_start, sizeof find_start, (void *)find_target, "police search range");
 
     g_despawn_orig = (ThisVoid_t)hook_entry(VA_DESPAWN_MGR, despawn_start, sizeof despawn_start, (void *)despawn_mgr, "despawn margin");

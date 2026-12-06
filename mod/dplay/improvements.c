@@ -52,7 +52,7 @@ static const Row g_rows[] = {
     { "Widescreen up to 21:9", "16:9 and 21:9 resolutions, and you see more of the city to the sides instead of a stretched picture. People and cars appear outside the picture, not at its edges.", st_widescreen },
     { "Zoom out", "Mouse wheel or PageUp/PageDown: see up to twice as much of the city around you.", NULL },
     { "A city that stays", "Wrecks, parked cars, people and bodies stay where you left them, also when you drive away and come back.", NULL },
-    { "Police from afar", "Cop cars, SWAT vans, roadblocks, ambulances and fire engines come from far away instead of popping up next to you, and cops spot you from farther.", NULL },
+    { "Police from afar", "Cops, SWAT, tanks, roadblocks, ambulances, fire engines and buses drive in from out of sight instead of popping up next to you.", NULL },
     { "2027 gameplay", "GTA2 the way you remember it: cars that slide and drift, guns that fire faster. Always on online. Switch: Video tab.", st_gameplay },
     { "Xbox controller", "Plug in a controller and play: walk where you push the stick, drive with the triggers, steer smoothly, feel every crash. Works in the menus too.", NULL },
     { "Runs on Windows 10 and 11", "Works on today's PCs and graphics cards, fullscreen or in a window.", st_dgvoodoo },
