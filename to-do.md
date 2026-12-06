@@ -410,6 +410,9 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
 - [x] FPS / tick counter (0.4.18, fpscounter.c): black box top right under the score and hearts, white 3x5 pixel
       font "FPS: 60" / "TICK: 30" (frames through Hud::DrawGui, ticks through tick.c, per second). Video tab
       "FPS counter" (setting FpsCounter, default off), GTA2_FPSCOUNTER=1/0
+- [x] FPS / tick counter smaller and in the bottom right corner (0.4.25, fpscounter.c; the user: it was very large
+      on a high-res ultrawide): one line "FPS: 60  TICK: 30", font pixel = screen height / 480 (min 1, was / 240),
+      light grey text in a half-transparent black box, bottom right
 - [x] Mission markers off their target (0.4.18, arrows.c): HUD arrows got their screen position per tick from the
       game camera; the world is drawn with the zoomed, blended view camera. Every drawn frame, right before the
       arrows draw (call 0x4CA4D8), the game's own 0x4C7FC0 places each shown arrow again with the view camera
