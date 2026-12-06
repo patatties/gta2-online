@@ -25,6 +25,7 @@
  * - The same road search places ambulances (call at 0x4C5D8B), fire engines (0x450F89) and the cop car a cop on
  *   foot calls for (Ped::CallPoliceCar, 0x43D06A / 0x43D105): they come from EMS_ROUTE_MARGIN / COP_ROUTE_MARGIN
  *   blocks out too, so the player sees them drive in.
+ * - Gang members who call their gang car (Ped, calls at 0x43C87D / 0x43CA13) get it from GANG_ROUTE_MARGIN blocks out.
  * - Police aggro range = a 1920x1080 screen at the original zoom, the same for everyone. A cop only goes for a player
  *   when the cop is "in view" of that player's game camera (Camera::IsSpriteInView 0x41F180, calls at 0x437940,
  *   0x43795B, 0x437E22, 0x437E40 in FindBestTargetPed / IsTargetValid). zoom.c widens that test with the view
@@ -52,6 +53,7 @@
 #define COP_TRAFFIC_OFFSET 17    /* blocks past the camera rectangle for patrol cop cars and roadblocks (game: 5) */
 #define COP_SEEN_MARGIN    24    /* blocks: police / roadblock cars count as seen this far outside (game: 5) */
 #define EMS_ROUTE_MARGIN   8     /* blocks: ambulances and fire engines */
+#define GANG_ROUTE_MARGIN  8     /* blocks: cars called by gang members */
 #define SNAP_MARGIN        8     /* blocks: chasing cars that fell behind are put back this far outside the picture */
 #define BUS_RING           10    /* blocks: buses start at a stop at most this far outside the picture */
 #define AGGRO_TWO          0x6000   /* IsSpriteInView "zoom * 2" for 16:9 at zoom 1.0: 2 / (4/3) = 1.5 */
@@ -72,6 +74,8 @@
 #define VA_FIRE_SPAWN     0x450F89   /* Firefighters: the same, fire engine (model 0x11) */
 #define VA_CALL_COPCAR_1  0x43D06A   /* Ped::CallPoliceCar: the same, a cop car for cops on foot */
 #define VA_CALL_COPCAR_2  0x43D105
+#define VA_GANG_CAR_1     0x43C87D   /* Ped: a gang member calls the gang car (SpawnCarAtRoadDirection) */
+#define VA_GANG_CAR_2     0x43CA13   /* the same, the second caller */
 #define VA_FIND_TARGET    0x437BE0   /* Ped *Ped::FindBestTargetPed(int max_x_check), thiscall, ret 4 */
 #define VA_SPAWN_ROAD_DIR 0x42A120   /* Car *__thiscall(CarManager*, int model, Fix16 x, Fix16 y, Fix16 z), ret 10h */
 #define VA_ON_SCREEN      0x45BC10   /* bool Game::IsPointOnScreen(Fix16 x, Fix16 y), thiscall, ret 8 */
@@ -261,10 +265,8 @@ static BYTE __fastcall on_screen(BYTE *game, void *edx, LONG x, LONG y)
     return 0;
 }
 
-static void *__fastcall crew_spawn(void *mgr, void *edx, int model, LONG x, LONG y, LONG z)
+static void *spawn_far(void *mgr, void *edx, int model, LONG x, LONG y, LONG z, LONG m)
 {
-    /* police and SWAT far out; ambulances and fire engines (they come for something near a player) less far */
-    LONG m = (model == 0x22 || model == 0x11) ? FIX(EMS_ROUTE_MARGIN) : FIX(COP_ROUTE_MARGIN);
     const LONG margins[] = { m, m / 2, 0 };
     void *car = NULL;
     for (int i = 0; i < 3 && !car; i++) {
@@ -274,6 +276,18 @@ static void *__fastcall crew_spawn(void *mgr, void *edx, int model, LONG x, LONG
     }
     g_screen_margin = 0;
     return car;
+}
+
+static void *__fastcall crew_spawn(void *mgr, void *edx, int model, LONG x, LONG y, LONG z)
+{
+    /* police and SWAT far out; ambulances and fire engines (they come for something near a player) less far */
+    return spawn_far(mgr, edx, model, x, y, z, (model == 0x22 || model == 0x11) ? FIX(EMS_ROUTE_MARGIN) : FIX(COP_ROUTE_MARGIN));
+}
+
+/* the car a gang member calls for: from out of sight, not just past the edge of the picture */
+static void *__fastcall gang_spawn(void *mgr, void *edx, int model, LONG x, LONG y, LONG z)
+{
+    return spawn_far(mgr, edx, model, x, y, z, FIX(GANG_ROUTE_MARGIN));
 }
 
 /* chasing cars that fell behind come back from SNAP_MARGIN blocks out */
@@ -392,6 +406,7 @@ void police_init(void)
         { VA_SEL_MODEL_1, VA_SEL_MODEL }, { VA_SEL_MODEL_2, VA_SEL_MODEL }, { VA_ROADBLOCK_CALL, VA_ROADBLOCK },
         { VA_CREW_SPAWN, VA_SPAWN_ROAD_DIR }, { VA_CREW_SPAWN_EMS, VA_SPAWN_ROAD_DIR }, { VA_FIRE_SPAWN, VA_SPAWN_ROAD_DIR },
         { VA_CALL_COPCAR_1, VA_SPAWN_ROAD_DIR }, { VA_CALL_COPCAR_2, VA_SPAWN_ROAD_DIR },
+        { VA_GANG_CAR_1, VA_SPAWN_ROAD_DIR }, { VA_GANG_CAR_2, VA_SPAWN_ROAD_DIR },
         { VA_SNAP_CALL, VA_SNAP }, { VA_BUS_STOP_CALL, VA_BUS_STOP },
         { 0x437940, VA_IN_VIEW }, { 0x43795B, VA_IN_VIEW }, { 0x437E22, VA_IN_VIEW }, { 0x437E40, VA_IN_VIEW } };
     static const BYTE find_start[] = { 0x83, 0xEC, 0x1C, 0x55, 0x56, 0x57, 0x8B, 0xF9 };   /* sub esp,1Ch; push ebp,esi,edi; mov edi,ecx */
@@ -429,6 +444,8 @@ void police_init(void)
     patch_call(VA_FIRE_SPAWN, VA_SPAWN_ROAD_DIR, (void *)crew_spawn, "fire engine spawn");
     patch_call(VA_CALL_COPCAR_1, VA_SPAWN_ROAD_DIR, (void *)crew_spawn, "cop car called by a cop");
     patch_call(VA_CALL_COPCAR_2, VA_SPAWN_ROAD_DIR, (void *)crew_spawn, "cop car called by a cop");
+    patch_call(VA_GANG_CAR_1, VA_SPAWN_ROAD_DIR, (void *)gang_spawn, "gang car");
+    patch_call(VA_GANG_CAR_2, VA_SPAWN_ROAD_DIR, (void *)gang_spawn, "gang car");
     patch_call(VA_SNAP_CALL, VA_SNAP, (void *)snap_car, "chase snap");
     patch_call(VA_BUS_STOP_CALL, VA_BUS_STOP, (void *)bus_stop, "bus stop");
     static const DWORD aggro[] = VA_AGGRO_CALLS;
