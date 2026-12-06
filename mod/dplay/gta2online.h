@@ -209,5 +209,12 @@ BOOL gameplay_wanted(void);
 BOOL gameplay_active(void);   /* 2027 gameplay applied for this tick */
 void pad_kbd_state(BYTE *keys, DWORD size);
 void pad_kbd_data(void *data, DWORD cb, DWORD *count, DWORD flags);
+/* chat.c: in-game chat for network games, beside the lockstep */
+void chat_init(void);
+void chat_show(const WCHAR *name, const WCHAR *text);
+HRESULT chat_get_data(HRESULT (WINAPI *real)(void *, DWORD, void *, DWORD *, DWORD), void *self, DWORD cb, void *data, DWORD *count, DWORD flags);
+BOOL chat_pad(WORD buttons, SHORT ly);
+BOOL chat_blocks_input(void);
+void ses_game_chat(const WCHAR *text);   /* session.c: send a chat line to every player */
 
 #endif

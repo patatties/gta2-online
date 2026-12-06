@@ -238,6 +238,7 @@ static DWORD pad_bits(void)
     if (!poll()) { g_prev_buttons = 0; return 0; }
     const XPad *p = &g_cur;
     WORD b = p->buttons;
+    if (chat_pad(b, p->ly)) { g_prev_buttons = b; g_steer_acc = 0; rumble_send(); return 0; }   /* chat.c: the pad types */
     DWORD out = 0;
     float lx, ly, lm, rx, ry, rm;
     stick(p->lx, p->ly, 0.24f, &lx, &ly, &lm);
@@ -314,6 +315,7 @@ static DWORD __fastcall get_input_hook(void *rec, void *edx)
     g_ingame_at = GetTickCount();
     int state = *(int *)((BYTE *)rec + REC_REPLAY);   /* 1 playback, 3 attract demo: as recorded */
     if (state == 1 || state == 3) return v;
+    if (chat_blocks_input()) { pad_bits(); return 0; }   /* chat.c: typing, no controls this tick */
     DWORD p = pad_bits();
     g_st.ticks++;
     if (p) g_st.active++;

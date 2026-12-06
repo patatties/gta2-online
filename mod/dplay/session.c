@@ -17,7 +17,8 @@
 enum { M_QUERY = 1, M_INFO, M_JOIN, M_JOIN_OK, M_JOIN_FAIL, M_ADD, M_DEL, M_DATA, M_NAME, M_SESS, M_GADD, M_GDEL,
        M_APP, M_CHAT, M_BYE, M_HANDOVER, M_SLOT,     /* M_SLOT: dynamic player slots, see "dynamic slots" */
        M_RECS, M_PROGRESS,                           /* drop-in: batched recording feed; the joiner's catch-up frame */
-       M_INPUT, M_PACE };                            /* host-paced lockstep: a client's input; the game's mode */
+       M_INPUT, M_PACE,                              /* host-paced lockstep: a client's input; the game's mode */
+       M_GCHAT };                                    /* in-game chat line (chat.c), never part of a frame */
 
 /* ---------------------------------------------------------------- state */
 
@@ -507,6 +508,12 @@ static void apply(BYTE type, RBuf *r, int from_peer)
             }
         }
         free(text);
+        break;
+    }
+    case M_GCHAT: {                           /* in-game chat (chat.c): sender name, text */
+        WCHAR *name = r_wstr(r), *text = r_wstr(r);
+        if (!r->bad) chat_show(name, text);
+        free(name); free(text);
         break;
     }
     case M_PACE:                              /* client: the host's mode for this game */
@@ -2289,6 +2296,24 @@ HRESULT ses_Send(DPID from, DPID to, DWORD flags, const void *data, DWORD size)
     return DP_OK;
 }
 
+/* chat.c: an in-game chat line from this machine's player to everyone. Its own message beside the lockstep (the
+ * host shows it and passes it on like any session message), never in a frame: it cannot change the game. */
+void ses_game_chat(const WCHAR *text)
+{
+    EnterCriticalSection(&S.lock);
+    if (S.open) {
+        const WCHAR *name = L"?";
+        for (int i = 0; i < S.nent; i++) {
+            Ent *e = S.ent[i];
+            if (e->local && !e->group && (e->id >> 16) == S.machine && e->shortn && e->shortn[0]) { name = e->shortn; break; }
+        }
+        WBuf b = w_begin(M_GCHAT); w_wstr(&b, name); w_wstr(&b, text);
+        RBuf r = { b.p, b.n, 5, FALSE };
+        apply(M_GCHAT, &r, -1);
+        send_out(&b, -1); free(b.p);
+    }
+    LeaveCriticalSection(&S.lock);
+}
 HRESULT ses_Chat(BOOL w, DPID from, DPID to, const DPCHAT *chat)
 {
     if (!chat) return DPERR_INVALIDPARAMS;

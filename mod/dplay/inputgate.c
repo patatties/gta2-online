@@ -122,7 +122,9 @@ static HRESULT WINAPI h_GetDeviceState(void *self, DWORD size, void *data)
 
 static HRESULT WINAPI h_GetDeviceData(void *self, DWORD cb, void *data, DWORD *count, DWORD flags)
 {
-    HRESULT r = ((GetData_t)vorig(self, DEV_GETDATA))(self, cb, data, count, flags);   /* drains the real buffer */
+    HRESULT r;
+    if (!blocked() && is_keyboard(self)) r = chat_get_data((GetData_t)vorig(self, DEV_GETDATA), self, cb, data, count, flags);   /* chat.c: typed keys */
+    else r = ((GetData_t)vorig(self, DEV_GETDATA))(self, cb, data, count, flags);   /* drains the real buffer */
     if (count && blocked()) *count = 0;
     else if (SUCCEEDED(r) && is_keyboard(self)) pad_kbd_data(data, cb, count, flags);
     return r;

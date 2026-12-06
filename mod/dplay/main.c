@@ -145,6 +145,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         police_init();
         gameplay_init();
         fpscounter_init();
+        chat_init();
         arrows_init();
         pools_init();
         explo_init();

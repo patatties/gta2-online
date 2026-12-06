@@ -428,3 +428,11 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
 - [ ] Left as is: quicksave / mission checkpoints (GTA2 saves only at churches, between missions; the save format
       has no mid-mission state), debris and sparks (more objects in the simulation take slots missions need), light
       glow (explosions and headlights already light the map)
+- [x] In-game chat (0.4.22, chat.c): T or F10 opens a line at the bottom left, Enter sends, Esc cancels; lines show
+      10 s with the sender's name (last 5). Controller: left stick click, d-pad up/down picks a quick message, A sends,
+      B cancels. GTA2's own F10 chat sends typed keys inside the lockstep word and the text vanishes on Enter; ours is
+      its own session message (M_GCHAT, via the host), never in a frame. While typing, chat.c eats the keyboard
+      events (after a release for every key the game thinks is held) and the control word is 0; F10 never reaches
+      the game in network games. Drawn with the game's chat font after DrawChatMessages (call 0x4CA504). LAN test:
+      lines both ways, pad quick message, Esc without quit prompt, -Sync in sync. GTA2_CHAT=0 turns it off
+- [ ] Test point for the user (0.4.22): chat in a Steam game; a key bound to T in GTA2 Manager would open the chat

@@ -62,6 +62,7 @@ static const Row g_rows[] = {
     { "Steam multiplayer", "Play over the internet with Steam: no port forwarding, no IP addresses. Needs the Steam client running.", st_steam },
     { "Lobby browser", "See every public game and your friends' games in one list, and join with a click.", st_steam },
     { "Join games in progress", "Jump into a game that already started: you take over a free slot and play on.", st_dropin },
+    { "In-game chat", "Talk to the other players while you play: press T, type, Enter. With a controller: click the left stick for quick messages.", NULL },
     { "Password-protected games", "Set a password and only your friends get in.", NULL },
     { "LAN parties", "Games on the local network show up by themselves.", NULL },
     { "Start with any number of players", "No waiting for a full map: start with whoever is there.", NULL },
