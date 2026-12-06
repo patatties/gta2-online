@@ -14,7 +14,8 @@
  * player); pistol (call at 0x4CE0F5), dual pistols (0x4CE2E3) and shotgun (0x4CDDF2) shoot straight along
  * Ped::GetRotation (0x4361B0). Those calls go to aim_angle: a player on foot gets the SMG's aim, but only when it
  * is within AIM_MAX of where he faces (a gentle pull, never a snap to someone behind him); everyone else, and a
- * player in a car, keeps GetRotation.
+ * player in a car, keeps GetRotation. Single player only: network games keep the original aim (as the user wants:
+ * no stronger aim assist online; G_NETGAME is the same on every machine, so lockstep stays exact).
  *
  * When it is on, right before every game tick (tick.c), from game state only:
  * - single player: the setting, but never during demo / replay playback (input recorder 0x5ECAC8 +0x38: 1 playback, 3 attract demo):
@@ -55,7 +56,7 @@ static int g_test_aim;                 /* test mode: GTA2_TEST_AIM=<weapon kind 
 static SHORT *__thiscall aim_angle(void *ped, SHORT *out)
 {
     SHORT rot = *((AngFn_t)VA_GETROTATION)(ped, out);
-    if (*(int *)((BYTE *)ped + PED_TYPE) == 2 && *(void **)((BYTE *)ped + PED_CHAR)) {
+    if (!G_NETGAME && *(int *)((BYTE *)ped + PED_TYPE) == 2 && *(void **)((BYTE *)ped + PED_CHAR)) {   /* single player only */
         SHORT a, aim = *((AngFn_t)VA_AIMANGLE)(ped, &a);
         int d = ((aim - rot) % 1440 + 1440 + 720) % 1440 - 720;
         if (g_test_aim) gl_log("gameplay test: aim: cone %d, facing %d, target %d, shot %d", *(SHORT *)0x5E5F18, rot, aim, d >= -AIM_MAX && d <= AIM_MAX ? aim : rot);
