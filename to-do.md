@@ -1,4 +1,4 @@
-﻿# GTA2 â€“ to-do
+# GTA2 â€“ to-do
 
 Goal: see `goal.md`. Portable folder on Windows 11, multiplayer over **LAN** and **Steam** in the game's
 own screens. Rules: only files inside the game folder, no registry, Rockstar files never in git.
@@ -267,6 +267,11 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
 ## To do – other
 
 - [ ] Fullscreen widescreen: user to try (1920x1080, 3440x1440); HUD/view OK?
+- [x] Peds and cars popped in and out at the edges on ultrawide / zoomed out: spawning and removal follow the game
+      camera's 4:3 rectangle. That rectangle (and the scripts' on-screen check) now grows with the view, the ped
+      limits with its area (mod/dplay/zoom.c, simulation range); network games use one fixed size (x 2.5, y 1.4),
+      LAN sync test in sync. User to check on 3440x1440, single player and network
+- [ ] Traffic density on wide views: car limits were not scaled with the larger range (check if streets look empty)
 - [ ] Windowed mode stays 640x480 whatever resolution is chosen: gta2.exe calls Vid_SetMode(-2) with the
       window size, Dmavideo fails for anything but 640x480 and the game falls back to 640x480 (and to
       fullscreen when that fails too: that is how start_mode once flipped to 1). Find out why (Dmavideo

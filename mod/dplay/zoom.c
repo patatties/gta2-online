@@ -25,6 +25,21 @@
  *   shadows stood apart from the peds and they seemed to float. The offset now uses ui_scale times
  *   the zoom factor applied here (patch at 0x4BE380), so it keeps the original size relative to the
  *   sprites.
+ *
+ * Simulation range: the game camera decides where peds and traffic appear and disappear (just outside its
+ * view rectangle), so with Hor+ and the zoom-out they popped in and out inside the picture, worst on
+ * 21:9. The rectangle is made larger by changing the constants Camera::UpdateBoundaries (0x41E7A0)
+ * reads: its half width (Fix16 0.5, push at 0x41E7EF) and the height factor (0.75, push at 0x41E8E3)
+ * now come from variables here, and so do the same two numbers in Camera::IsSpriteInView (0x41F180:
+ * zoom * 2 at 0x41F1B7, 0.75 at 0x41F1FE; scripts' "on screen" and police target checks). A wider
+ * rectangle with the same ped limits would make the streets emptier, so the per-screen ped limit
+ * (zone density / 25 against the peds in view, 0x441049) and the dummy ped limit (PedManager+0,
+ * 50, read at 0x4415F4) grow with its area, the dummy limit to at most VR_MAX_DUMMIES (ped pool: 200).
+ * - Single player: factors from this screen's shape and the current zoom-out (plus a margin), so
+ *   4:3 at the original zoom is the original game.
+ * - Network games (lockstep, 0x673E2C set): every machine simulates every player's game camera, so
+ *   the factors must be the same everywhere whatever the screens: fixed VR_NET_* values (21:9 at the
+ *   start zoom, 16:9 a bit further out). Set before every tick (tick.c), never from local state.
  */
 #include "gta2online.h"
 #include <stdio.h>
@@ -66,6 +81,31 @@ static volatile LONG g_wheel;      /* WM_MOUSEWHEEL units not yet used */
 static HHOOK g_msg_hook;
 static int g_last_aspect;
 static LONG g_shadow_scale = FIX_ONE;   /* Fix16 read by the patched shadow offset: ui_scale * zoom factor */
+
+/* simulation range (see the top): addresses of the game's own constants and the values read instead */
+#define VA_BND_HALF_PUSH  0x41E7EF   /* UpdateBoundaries: push offset Fix16 0.5 (half width) */
+#define VA_BND_VERT_PUSH  0x41E8E3   /* UpdateBoundaries: push offset Fix16 0.75 (height / width) */
+#define VA_VIEW_TWO_PUSH  0x41F1B7   /* IsSpriteInView: push offset Fix16 2 (zoom * 2) */
+#define VA_VIEW_VERT_PUSH 0x41F1FE   /* IsSpriteInView: push offset Fix16 0.75 */
+#define VA_K_HALF         0x5E3F54
+#define VA_K_VERT         0x5E3F34
+#define VA_K_TWO          0x5E3E44
+#define VA_K_VIEW_VERT    0x5E4008
+#define VA_PED_CAP        0x441049   /* SpawnDummies: edx = zone ped density / 25 (sar/mov/xor/shr/add, 12 bytes) */
+#define VA_MAX_DUMMIES    0x4415F4   /* Dummies: mov ax,[eax] (max dummy peds); cmp edx,3 (6 bytes) */
+#define G_NETGAME         (*(volatile int *)0x673E2C)
+#define VR_MARGIN         1.10       /* single player: beyond the picture (spawn and removal margins are fixed) */
+#define VR_MAX_DUMMIES    100
+/* network games: x 2.5 / y 1.4 (21:9 at zoom-out 1.25 with the margin: 2.46 / 1.38) as exact Fix16 */
+#define VR_NET_HALF       0x5000     /* 0.5 * 2.5 */
+#define VR_NET_VERT       6881       /* 0.75 * 1.4 / 2.5 = 0.42 */
+#define VR_NET_TWO        13107      /* 2 / 2.5 = 0.8 */
+#define VR_NET_AREA       896        /* 2.5 * 1.4 in 1/256 */
+
+LONG g_vr_half = 0x2000, g_vr_vert = 0x3000, g_vr_two = 0x8000, g_vr_area = 256;   /* read by the patched code */
+static LONG g_sp_half = 0x2000, g_sp_vert = 0x3000, g_sp_two = 0x8000, g_sp_area = 256;   /* single player wish */
+static int g_vr_state;               /* 0 off, 1 patched (constants not checked yet), 2 on, -1 constants differ */
+static int g_vr_was_net = -1;
 
 /* ---------------------------------------------------------------- patching */
 
@@ -135,6 +175,129 @@ static double read_input(void)
     return notches;
 }
 
+/* ---------------------------------------------------------------- simulation range */
+
+/* the values the patched code reads: fixed in network games, this screen's wish in single player */
+static void vr_refresh(void)
+{
+    if (g_vr_state == 1) {           /* first use: the game's constants are initialised by now */
+        LONG h = *(LONG *)VA_K_HALF, v = *(LONG *)VA_K_VERT, t = *(LONG *)VA_K_TWO, w = *(LONG *)VA_K_VIEW_VERT;
+        if (h == 0x2000 && v == 0x3000 && t == 0x8000 && w == 0x3000) g_vr_state = 2;
+        else {
+            g_vr_state = -1;
+            gl_log("zoom: simulation range off (constants %lx %lx %lx %lx, expected 2000 3000 8000 3000)", h, v, t, w);
+        }
+    }
+    if (g_vr_state != 2) {           /* the original numbers */
+        g_vr_half = 0x2000; g_vr_vert = 0x3000; g_vr_two = 0x8000; g_vr_area = 256;
+        return;
+    }
+    int net = G_NETGAME != 0;
+    if (net) { g_vr_half = VR_NET_HALF; g_vr_vert = VR_NET_VERT; g_vr_two = VR_NET_TWO; g_vr_area = VR_NET_AREA; }
+    else { g_vr_half = g_sp_half; g_vr_vert = g_sp_vert; g_vr_two = g_sp_two; g_vr_area = g_sp_area; }
+    static LONG logged_half;
+    if (net != g_vr_was_net || (!net && labs(g_vr_half - logged_half) >= 0x800)) {   /* single player: steps of 0.25 */
+        g_vr_was_net = net;
+        logged_half = g_vr_half;
+        gl_log("zoom: simulation range %s: x %.2f, y %.2f", net ? "network (fixed)" : "single player",
+               g_vr_half / (double)0x2000, g_vr_vert * (g_vr_half / (double)0x2000) / 0x3000);
+    }
+}
+
+/* single player: the range this screen and zoom-out need (w x h screen, zoom-out z) */
+static void vr_wish(int w, int h, double z)
+{
+    double fx = z, fy = z;
+    if (w > 0 && h > 0 && w * 3 > h * 4) fx *= 0.75 * w / h;
+    fx = fx > 1.001 ? fx * VR_MARGIN : 1.0;
+    fy = fy > 1.001 ? fy * VR_MARGIN : 1.0;
+    g_sp_half = (LONG)(0x2000 * fx + 0.5);
+    g_sp_vert = (LONG)(0x3000 * fy / fx + 0.5);
+    g_sp_two = (LONG)(0x8000 / fx + 0.5);
+    g_sp_area = (LONG)(256 * fx * fy + 0.5);
+}
+
+static void vr_before_tick(void) { vr_refresh(); }
+
+/* replaces "sar edx,3; mov eax,edx; xor ecx,ecx; shr eax,1Fh; add edx,eax" (edx = density / 25) at 0x441049:
+   the same, then times the area factor */
+__attribute__((naked)) static void vr_ped_cap(void)
+{
+    __asm__ volatile(
+        "sarl $3, %edx\n\t"
+        "movl %edx, %eax\n\t"
+        "shrl $31, %eax\n\t"
+        "addl %eax, %edx\n\t"
+        "imull _g_vr_area, %edx\n\t"
+        "sarl $8, %edx\n\t"
+        "xorl %ecx, %ecx\n\t"
+        "ret\n\t");
+}
+
+/* replaces "mov ax,[eax]; cmp edx,3" at 0x4415F4: max dummy peds times the area factor, at most
+   VR_MAX_DUMMIES (never below the game's own number), flags of cmp edx,3 for the jle that follows */
+__attribute__((naked)) static void vr_max_dummies(void)
+{
+    __asm__ volatile(
+        "movswl (%eax), %eax\n\t"
+        "pushl %ecx\n\t"
+        "movl %eax, %ecx\n\t"
+        "imull _g_vr_area, %eax\n\t"
+        "sarl $8, %eax\n\t"
+        "cmpl $" STR(VR_MAX_DUMMIES) ", %eax\n\t"
+        "jle 1f\n\t"
+        "movl $" STR(VR_MAX_DUMMIES) ", %eax\n\t"
+        "cmpl %ecx, %eax\n\t"
+        "jge 1f\n\t"
+        "movl %ecx, %eax\n"
+        "1:\n\t"
+        "popl %ecx\n\t"
+        "cmpl $3, %edx\n\t"
+        "ret\n\t");
+}
+
+static BOOL patch_push(DWORD va, DWORD orig_ptr, LONG *var, const char *why)
+{
+    BYTE orig[5] = { 0x68 }, repl[5] = { 0x68 };
+    DWORD p = (DWORD)(ULONG_PTR)var;
+    memcpy(orig + 1, &orig_ptr, 4);
+    memcpy(repl + 1, &p, 4);
+    return write_code(va, orig, repl, 5, why);
+}
+
+static void vr_install(void)
+{
+    static const BYTE cap_orig[] = { 0xC1, 0xFA, 0x03, 0x8B, 0xC2, 0x33, 0xC9, 0xC1, 0xE8, 0x1F, 0x03, 0xD0 };
+    static const BYTE max_orig[] = { 0x66, 0x8B, 0x00, 0x83, 0xFA, 0x03 };
+    static const BYTE pushes[4][5] = {
+        { 0x68, 0x54, 0x3F, 0x5E, 0x00 }, { 0x68, 0x34, 0x3F, 0x5E, 0x00 },
+        { 0x68, 0x44, 0x3E, 0x5E, 0x00 }, { 0x68, 0x08, 0x40, 0x5E, 0x00 } };
+    static const DWORD at[4] = { VA_BND_HALF_PUSH, VA_BND_VERT_PUSH, VA_VIEW_TWO_PUSH, VA_VIEW_VERT_PUSH };
+    for (int i = 0; i < 4; i++) if (memcmp((void *)(ULONG_PTR)at[i], pushes[i], 5)) goto unknown;
+    if (memcmp((void *)VA_PED_CAP, cap_orig, sizeof cap_orig) || memcmp((void *)VA_MAX_DUMMIES, max_orig, sizeof max_orig)) goto unknown;
+    if (!tick_add(vr_before_tick, NULL)) goto unknown;   /* never without the per-tick network values */
+
+    BYTE cap_new[sizeof cap_orig], max_new[sizeof max_orig];
+    memset(cap_new, 0x90, sizeof cap_new);
+    memset(max_new, 0x90, sizeof max_new);
+    DWORD rel = (DWORD)(ULONG_PTR)vr_ped_cap - (VA_PED_CAP + 5);
+    cap_new[0] = 0xE8; memcpy(cap_new + 1, &rel, 4);
+    rel = (DWORD)(ULONG_PTR)vr_max_dummies - (VA_MAX_DUMMIES + 5);
+    max_new[0] = 0xE8; memcpy(max_new + 1, &rel, 4);
+
+    g_vr_state = 1;   /* the variables hold the original numbers until vr_refresh checked the game's */
+    patch_push(VA_BND_HALF_PUSH, VA_K_HALF, &g_vr_half, "simulation range: width");
+    patch_push(VA_BND_VERT_PUSH, VA_K_VERT, &g_vr_vert, "simulation range: height");
+    patch_push(VA_VIEW_TWO_PUSH, VA_K_TWO, &g_vr_two, "simulation range: in view width");
+    patch_push(VA_VIEW_VERT_PUSH, VA_K_VIEW_VERT, &g_vr_vert, "simulation range: in view height");
+    write_code(VA_PED_CAP, cap_orig, cap_new, sizeof cap_orig, "simulation range: peds per screen");
+    write_code(VA_MAX_DUMMIES, max_orig, max_new, sizeof max_orig, "simulation range: dummy peds");
+    gl_log("zoom: simulation range follows the view (network games: fixed x 2.5, y 1.4)");
+    return;
+unknown:
+    gl_log("zoom: simulation range not installed (unknown gta2.exe)");
+}
+
 /* ---------------------------------------------------------------- per frame */
 
 static void update_factor(void)
@@ -166,6 +329,10 @@ static void __fastcall service_hook(BYTE *player, void *edx)
         int zoom = *(int *)(cam + CAM_ZOOM), w = *(int *)(cam + CAM_WIDTH), h = *(int *)(cam + CAM_HEIGHT);
         if (zoom > 0) {
             update_factor();
+            if (g_vr_state > 0 && (*(BYTE **)(ULONG_PTR)VA_VIEW_CAMERA == cam || !*(BYTE **)(ULONG_PTR)VA_VIEW_CAMERA)) {
+                vr_wish(w, h, g_cur);   /* single player only: vr_refresh uses fixed values in network games */
+                vr_refresh();
+            }
             double k = 1.0 / g_cur;
             if (w > 0 && h > 0 && w * 3 > h * 4) k *= (4.0 / 3.0) * h / w;   /* Hor+ */
             int z = (int)(zoom * k + 0.5);
@@ -256,6 +423,8 @@ void zoom_init(void)
     if (patch_rel32(VA_SERVICE_CALL, call_orig, 0xE8, (void *)service_hook, "view camera zoom"))
         gl_log("zoom: view camera zoom on (start %.2f, max %.2f%s)", g_cur, ZOOM_MAX, g_test ? ", test mode: no mouse/keys" : "");
     else return;
+    if (GetEnvironmentVariableA("GTA2_SIMRANGE", v, sizeof v) && v[0] == '0') gl_log("zoom: simulation range off (GTA2_SIMRANGE=0)");
+    else vr_install();
 
     /* shadow offset: "mov ecx,[view camera] / mov [esp+1C],5 / add ecx,0A8h" becomes
        "mov ecx,offset g_shadow_scale; nop / mov [esp+1C],5 / 6 nops"; Fix16 * 5 at 0x401BD0 follows */

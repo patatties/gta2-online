@@ -48,7 +48,7 @@ static const Row g_rows[] = {
     { NULL, "Looks and plays better" },
     { "60 fps", "Twice the original frame rate: buttery smooth driving and shooting, in single player and online. Switch: Video tab.", st_fps },
     { "Sharper textures", "Cars, people, streets and the HUD upscaled 4x: crisp edges, same classic look. Switch: Video tab.", st_textures },
-    { "Widescreen up to 21:9", "16:9 and 21:9 resolutions, and you see more of the city to the sides instead of a stretched picture.", st_widescreen },
+    { "Widescreen up to 21:9", "16:9 and 21:9 resolutions, and you see more of the city to the sides instead of a stretched picture. People and cars appear outside the picture, not at its edges.", st_widescreen },
     { "Zoom out", "Mouse wheel or PageUp/PageDown: see up to twice as much of the city around you.", NULL },
     { "Runs on Windows 10 and 11", "Works on today's PCs and graphics cards, fullscreen or in a window.", st_dgvoodoo },
 
