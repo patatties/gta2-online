@@ -86,6 +86,7 @@ static float g_rumble_l, g_rumble_r;   /* 0..1 */
 static DWORD g_rumble_until, g_rumble_sent;
 static WORD g_prev_buttons;
 static int g_esc_pending;              /* 1 = press to deliver, 2 = release to deliver */
+static BYTE g_key = 0x01;              /* the key g_esc_pending delivers: Escape (Start), F1 / F2 (d-pad: radio) */
 static struct { DWORD ticks, active, pulses; } g_st;
 
 /* ---------------------------------------------------------------- reading the pad */
@@ -288,7 +289,12 @@ static DWORD pad_bits(void)
             }
         }
     }
-    if ((b & XB_START) && !(g_prev_buttons & XB_START) && !g_esc_pending) g_esc_pending = 1;
+    if (!g_esc_pending) {   /* one key press and release at a time */
+        WORD pressed = b & ~g_prev_buttons;
+        if (pressed & XB_START) { g_key = 0x01; g_esc_pending = 1; }        /* Escape: pause */
+        else if (pressed & XB_RIGHT) { g_key = 0x3B; g_esc_pending = 1; }   /* F1: next radio station */
+        else if (pressed & XB_LEFT) { g_key = 0x3C; g_esc_pending = 1; }    /* F2: previous radio station */
+    }
     g_prev_buttons = b;
     if (ped) watch_damage(ped);
     if (g_test && chr && (g_st.ticks % 5) == 0 && (lm > 0 || rm > 0))
@@ -341,13 +347,13 @@ void pad_kbd_state(BYTE *keys, DWORD size)
     if (b & (XB_B | XB_BACK)) keys[DIK_ESCAPE] = 0x80;
 }
 
-/* buffered keyboard data (in game): Start becomes one Escape press and release */
+/* buffered keyboard data (in game): Start becomes one Escape press and release, d-pad right / left F1 / F2 (radio) */
 void pad_kbd_data(void *data, DWORD cb, DWORD *count, DWORD flags)
 {
     if (!g_on || !data || !count || *count || flags || cb < 8 || !g_esc_pending) return;
     DWORD *ev = (DWORD *)data;
     memset(data, 0, cb);
-    ev[0] = DIK_ESCAPE;
+    ev[0] = g_key;
     ev[1] = g_esc_pending == 1 ? 0x80 : 0;
     if (cb >= 12) ev[2] = GetTickCount();
     *count = 1;
