@@ -192,4 +192,9 @@ void testmode_input_device(void *dev);   /* called by inputgate.c for every Dire
 void inputgate_init(void);
 void inputgate_block(BOOL block);
 
+/* pad.c: Xbox controller (XInput) mapped onto the game's control bits, rumble; keys for the menus */
+void pad_init(void);
+void pad_kbd_state(BYTE *keys, DWORD size);
+void pad_kbd_data(void *data, DWORD cb, DWORD *count, DWORD flags);
+
 #endif

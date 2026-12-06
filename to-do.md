@@ -318,3 +318,30 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
       gta2.exe will have (60 fps from GTA2_FPS, drop-in from GTA2_DROPIN, Steam running, single exe or folder,
       widescreen patches); a selected line shows a short explanation. Read-only. Tested on the hidden desktop:
       folder build and GTA2.exe, other tabs unchanged, Quit and GTA2 work from the new tab
+
+## 2027 edition (2026-12-06): GTA2 as you remember it
+
+Looks like GTA2, plays smooth, big and great. Research of the whole game logic (decompilation, 9.6f addresses) gave
+this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phase 2 changes the simulation, behind one
+"2027 gameplay" switch (off in demo replays; network games must use the host's value on every machine).
+
+- [x] Xbox controller (XInput, mod/dplay/pad.c): ORed into get_input_bits 0x45FD10 (entry detour), so single player
+      and network games get it as normal control bits. On foot the ped walks where the left stick points (turns
+      towards it without overshoot, then walks), right stick aims; in a car RT/LT gas/brake, analog steering pulsed
+      through the digital bit. Rumble on damage, crashes, explosion. Menus: d-pad/stick = arrows, A = Enter,
+      B = Escape (keyboard state injected in inputgate.c); Start = Escape in game. Tested with the test pad file
+      (menus, walking 4 directions, aiming). To test with a real pad: driving feel, rumble strength, Start/pause
+- [ ] Sound: output is already 22 kHz stereo (OpenDigitalDriver always opens 2 channels; the "mono" flag is a
+      Miles preference only); pan table clamps to 10..117: full pan is a small gain, low priority
+- [ ] Camera: extra zoom-out with speed, longer look-ahead, short shake on crashes/explosions (view camera only;
+      in zoom.c, after the persistence work there is released)
+- [ ] HUD, exploding scores, arrows interpolated per draw (they move at 30/25 Hz now)
+- [ ] Light glow: headlights and explosions (gbh_AddLight through LightGrid::SubmitLightsInArea 0x461400)
+- [ ] Lower input lag: read input right before each tick
+- [ ] Phase 2 (switch "2027 gameplay"): handling (lateral damping 0.90/0.97/0.88 in StabilizeVelocityAtSpeed
+      0x49EA70, handbrake ramp 128 ticks, arrow snap 0x4A17C0, wall restitution 0.25), aim assist for every gun
+      (only the SMG uses ComputeAimAngle 0x43E3A0) and faster pistol (20) / shotgun (40), wanted level that
+      fades out of sight for 2+ stars, cops that shoot back (2-cop rule, one shooter), denser crowds and street
+      panic, gangs keep fighting with cops around, per-player gang weapons in multiplayer, traffic: no handbrake
+      stop at amber, drive on after a bump, lights not all in phase
+- [ ] Phase 3: minimap, quicksave / mission checkpoint, radio station picker, debris and sparks

@@ -98,9 +98,20 @@ void inputgate_block(BOOL block)
         gl_log("inputgate: local input %s", block ? "blocked" : "free again");
 }
 
+/* keyboard devices (GUID_SysKeyboard): pad.c adds controller buttons to them as keys */
+static const GUID g_sys_keyboard = { 0x6F1D2B61, 0xD5A0, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } };
+static void *volatile g_kbd[4];
+
+static BOOL is_keyboard(void *dev)
+{
+    for (int i = 0; i < 4; i++) if (g_kbd[i] == dev) return TRUE;
+    return FALSE;
+}
+
 static HRESULT WINAPI h_GetDeviceState(void *self, DWORD size, void *data)
 {
     HRESULT r = ((GetState_t)vorig(self, DEV_GETSTATE))(self, size, data);
+    if (data && SUCCEEDED(r) && !blocked() && is_keyboard(self)) pad_kbd_state((BYTE *)data, size);
     if (data && blocked()) {
         memset(data, 0, size);                     /* keyboard (256 bytes), mouse (DIMOUSESTATE/2): nothing */
         if (size == 80 || size == 272)             /* DIJOYSTATE/2: axes 0 (the game's range is -1000..1000), POVs centred */
@@ -113,6 +124,7 @@ static HRESULT WINAPI h_GetDeviceData(void *self, DWORD cb, void *data, DWORD *c
 {
     HRESULT r = ((GetData_t)vorig(self, DEV_GETDATA))(self, cb, data, count, flags);   /* drains the real buffer */
     if (count && blocked()) *count = 0;
+    else if (SUCCEEDED(r) && is_keyboard(self)) pad_kbd_data(data, cb, count, flags);
     return r;
 }
 
@@ -121,6 +133,8 @@ static HRESULT WINAPI h_CreateDevice(void *self, REFGUID g, void **out, void *ou
     HRESULT r = ((CreateDevice_t)vorig(self, DI_CREATEDEVICE))(self, g, out, outer);
     if (SUCCEEDED(r) && out && *out) {
         testmode_input_device(*out);               /* scripted keys first: the gate goes around them */
+        if (IsEqualGUID(g, &g_sys_keyboard))
+            for (int i = 0; i < 4; i++) if (!g_kbd[i]) { g_kbd[i] = *out; break; }
         vpatch(*out, DEV_GETSTATE, (void *)h_GetDeviceState);
         vpatch(*out, DEV_GETDATA, (void *)h_GetDeviceData);
     }

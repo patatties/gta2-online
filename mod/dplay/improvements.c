@@ -52,6 +52,7 @@ static const Row g_rows[] = {
     { "Zoom out", "Mouse wheel or PageUp/PageDown: see up to twice as much of the city around you.", NULL },
     { "A city that stays", "Wrecks, parked cars, people and bodies stay where you left them, also when you drive away and come back.", NULL },
     { "Police from afar", "Cop cars, SWAT vans, roadblocks, ambulances and fire engines come from far away instead of popping up next to you, and cops spot you from farther.", NULL },
+    { "Xbox controller", "Plug in a controller and play: walk where you push the stick, drive with the triggers, steer smoothly, feel every crash. Works in the menus too.", NULL },
     { "Runs on Windows 10 and 11", "Works on today's PCs and graphics cards, fullscreen or in a window.", st_dgvoodoo },
 
     { NULL, "Online multiplayer" },
