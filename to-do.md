@@ -374,6 +374,19 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       0x461971), decides on the drawing time without it and paces draws by their start; back to the full cost for
       10 s when ticks fall a whole tick behind. GTA2_TEST_VSYNC=<Hz> (test mode) fakes the wait: 60 and 144 Hz now
       60 draws/s at 30 ticks/s (was 31 draws/s). The fps stats line logs flip wait and both costs
+- [x] Mission markers far too big at a high resolution (0.4.21, the user on 3440x1440: "the proportion with the
+      original is lost"). The arrow sprite was drawn at screen width / 640, while the world shrinks with the
+      zoom-out and Hor+. arrows.c gives the arrow draw (and its placement offsets) the drawn world's scale
+      (zoom.c zoom_world_scale), so markers keep their original size next to cars and peds; the log says
+      "arrows: marker size". Checked: zoom 2 -> x0.50, original view -> x1.00; LAN sync unchanged
+- [x] All pools that can run empty (0.4.21, the user: look for more lists that can fill up). Every unchecked
+      free-list pop in gta2.exe (pattern "mov r,[ecx]; mov x,[r+next]; mov [ecx],x"): 25 pop functions, 19 pools
+      (peds 200, ped objects, cars 306, car parts x2, sprites 5031, grid nodes / cells, objects and smaller ones).
+      pools.c samples them all once a second (read only, nodes checked to lie in the pool's own block) and logs
+      the fewest free per minute. Stress test at the user's shape (GTA2_TEST_ASPECT=3440x1440, zoom 2, 6 stars,
+      rockets into traffic, 5 min): only peds came close (15 free); now 32 kept free from dummies (zoom.c) and
+      40 by persist.c's evictions, so police, drivers and missions always find room. Others: grid nodes 13.4k of
+      16k, sprites 3.4k of 5k, cars 177 of 306 free
 - [x] Crash after a car bomb set off several cars (0.4.19, the user's log: FAULT at 0x447352, sprite grid node pool
       pop 0x447350 from 0x4479D0 / 0x447BA0, called from the explosion code): the sprite grid pools (0x5E6684, 4096
       8-byte nodes; 0x5E6688, 6000 12-byte cells; never checked by the game) ran empty with kept wrecks, the wide

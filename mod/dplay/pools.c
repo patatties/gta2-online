@@ -7,8 +7,13 @@
  *
  * Both pools are made POOL_SCALE times larger where the game builds them (SpriteGrid init 0x4471B0): the size
  * pushed for the allocation, the free list loop count and the end-of-list offset in their constructors
- * (0x4468C0, 0x4468F0, used only there). Same on every machine: lockstep-safe. A log line every minute in game
- * says how many are free. */
+ * (0x4468C0, 0x4468F0, used only there). Same on every machine: lockstep-safe.
+ *
+ * Monitor: every pool of this kind in gta2.exe (found by the unchecked pop "mov r,[ecx]; mov x,[r+next];
+ * mov [ecx],x") is sampled once a second, read only, and a log line every minute gives per pool the fewest free
+ * places and the most seen. Stress test (3440x1440 shape, zoom 2, 6 stars, rockets into traffic, 5 minutes):
+ * only the peds (200) came close, 15 free (persist.c and zoom.c keep room for them); grid nodes 13.4k of 16k
+ * free, sprites 3.4k of 5k, cars 177 of 306, the rest well clear. */
 #include "gta2online.h"
 #include <string.h>
 
@@ -27,27 +32,53 @@ static const struct { DWORD at; DWORD orig; DWORD repl; } g_patch[] = {
     { 0x44690F, 0x11940, 12 * CELLS * POOL_SCALE },
 };
 
-static int free_count(BYTE *pool, int next_ofs, int max)
+
+/* every fixed free-list pool whose pop the game never checks (found by the pop pattern "mov r,[ecx];
+   mov x,[r+next]; mov [ecx],x"): the global holding the pool, the offset of an element's next pointer */
+static const struct { const char *name; DWORD global; int next; DWORD size; } g_mon[] = {
+    { "grid nodes", 0x5E6684, 0x04, 8 * NODES * POOL_SCALE + 4 }, { "grid cells", 0x5E6688, 0x08, 12 * CELLS * POOL_SCALE + 4 },
+    { "peds", 0x5E5BBC, 0x160, 0x203AC }, { "ped objects", 0x66A3B4, 0x78, 0x11944 },
+    { "cars", 0x5E4CA0, 0x4C, 0xE0C4 },   { "car 508c", 0x5E508C, 0x0C, 0x8F74 }, { "car ab7c", 0x66AB7C, 0x0C, 0xD264 },
+    { "sprites", 0x66FF1C, 0x0C, 0x49B28 }, { "ff20", 0x66FF20, 0x2C, 0x5D598 }, { "6702bc", 0x6702BC, 0x04, 0x1C24 },
+    { "669e70", 0x669E70, 0x3C, 0x947C }, { "665784", 0x665784, 0x00, 0x29178 }, { "665780", 0x665780, 0x08, 0x5A40 },
+    { "66577c", 0x66577C, 0x00, 0x226C }, { "673944", 0x673944, 0x18, 0x2FDC }, { "5e580c", 0x5E580C, 0x04, 0x324 },
+    { "5e5fbc", 0x5E5FBC, 0x04, 0x324 },  { "5e9374", 0x5E9374, 0x0C, 0x2C4 },  { "5d7e58", 0x5D7E58, 0x04, 0xA4 },
+};
+#define MON (int)(sizeof g_mon / sizeof *g_mon)
+
+/* the free list of a pool whose nodes all lie in its own block [pool, pool + size); -1 if one does not */
+static int free_count_in(BYTE *pool, int next_ofs, DWORD size)
 {
     int n = 0;
-    for (BYTE *p = pool ? *(BYTE **)pool : NULL; p && n < max; p = *(BYTE **)(p + next_ofs)) n++;
+    BYTE *end = pool + size;
+    for (BYTE *p = *(BYTE **)pool; p; p = *(BYTE **)(p + next_ofs)) {
+        if (p < pool || p + next_ofs + 4 > end || ++n > 200000) return -1;
+    }
     return n;
 }
 
 static void pools_tick(void)
 {
     static DWORD n;
-    static int low_nodes = 1 << 30, low_cells = 1 << 30;
-    if (!G_NODES || !G_CELLS) return;
-    if (n % 30 == 0) {   /* the lowest free counts, sampled once a second */
-        int a = free_count(G_NODES, 4, NODES * POOL_SCALE), b = free_count(G_CELLS, 8, CELLS * POOL_SCALE);
-        if (a < low_nodes) low_nodes = a;
-        if (b < low_cells) low_cells = b;
-    }
+    static int low[MON], high[MON], init;
+    if (!init) { for (int i = 0; i < MON; i++) low[i] = 1 << 30; init = 1; }
+    if (n % 30 == 0)   /* free counts, sampled once a second: the fewest and the most (about the size) */
+        for (int i = 0; i < MON; i++) {
+            BYTE *pool = *(BYTE **)(ULONG_PTR)g_mon[i].global;
+            if (!pool) continue;
+            int f = free_count_in(pool, g_mon[i].next, g_mon[i].size);
+            if (f < 0) continue;   /* a node outside the pool's own block: not a pool of this shape */
+            if (f < low[i]) low[i] = f;
+            if (f > high[i]) high[i] = f;
+        }
     if (++n % 1800 == 0) {
-        gl_log("pools: sprite grid, fewest free in the last minute: nodes %d of %d, cells %d of %d",
-               low_nodes, NODES * POOL_SCALE, low_cells, CELLS * POOL_SCALE);
-        low_nodes = low_cells = 1 << 30;
+        char line[1024];
+        int k = 0;
+        for (int i = 0; i < MON && k < (int)sizeof line - 48; i++)
+            if (low[i] != 1 << 30) k += wsprintfA(line + k, "%s%s %d/%d", k ? ", " : "", g_mon[i].name, low[i], high[i]);
+        line[k] = 0;
+        gl_log("pools: fewest free in the last minute / most free seen: %s", line);
+        for (int i = 0; i < MON; i++) low[i] = 1 << 30;
     }
 }
 

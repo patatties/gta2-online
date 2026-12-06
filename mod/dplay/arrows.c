@@ -9,7 +9,14 @@
  * Hud::DrawGui at 0x4CA4D8), each shown arrow's position is computed again by the game's own 0x4C7FC0, with its
  * camera call (0x4C813C) answered by the view camera the frame is drawn with. Only the screen position and
  * direction (+0, +4, +8) are kept; everything else the function touches in the arrow (its own easing state) is
- * put back, so arrows animate as before. Local drawing only: nothing of the simulation changes. */
+ * put back, so arrows animate as before. Local drawing only: nothing of the simulation changes.
+ *
+ * Size: the arrow sprite is drawn (0x4C82C0) at the camera's ui scale (+0xA8, screen width / 640), so on a wide,
+ * high resolution screen with the zoom-out it was far bigger than the world around it (the user: "gigantic at a
+ * higher resolution"). Its two camera calls (0x4C8327, 0x4C838F, which only read +0xA8) now get a camera whose
+ * scale is the drawn world's (zoom.c: ui scale x zoom-out x Hor+), so markers keep their original size relative
+ * to cars and peds. The placement's screen offsets (64 x the scale) get the world's scale too while it runs.
+ */
 #include "gta2online.h"
 #include <string.h>
 
@@ -20,6 +27,9 @@
 #define VA_PLAYER_CAM       0x434900
 #define VA_ARROW_HIDDEN     0x4C6F80   /* thiscall(arrow) -> al: not in use */
 #define VA_VIEW_CAMERA      0x5E3CC4   /* camera the world is drawn with (this frame) */
+#define VA_SIZE_CAM_CALL1   0x4C8327   /* arrow sprite draw 0x4C82C0: call Player camera, then reads only +0xA8 */
+#define VA_SIZE_CAM_CALL2   0x4C838F
+#define CAM_UI_SCALE        0xA8
 #define ARROWS              17
 #define ARROW_SIZE          0x7C
 #define ARROW_SHOWN         0x2D       /* set by the tick update: on screen / in range */
@@ -38,9 +48,28 @@ static void *__fastcall pos_camera(void *player, void *edx)
     return ((ThisPtr)VA_PLAYER_CAM)(player, edx);
 }
 
+/* the camera for the arrow sprite size: a copy of the scale field only, the world's scale */
+static void *__fastcall size_camera(void *player, void *edx)
+{
+    static BYTE fake[CAM_UI_SCALE + 4];
+    BYTE *cam = ((ThisPtr)VA_PLAYER_CAM)(player, edx);
+    LONG s = zoom_world_scale();
+    if (!cam || s <= 0) return cam;
+    *(LONG *)(fake + CAM_UI_SCALE) = s;
+    static LONG logged_s;
+    if (s != logged_s && (!logged_s || s * 10 < logged_s * 9 || s * 9 > logged_s * 10)) {   /* changes of 10% or more */
+        logged_s = s;
+        gl_log("arrows: marker size x%.2f (screen width / 640: x%.2f)", s / 16384.0, *(LONG *)(cam + CAM_UI_SCALE) / 16384.0);
+    }
+    return fake;
+}
+
 static void __fastcall arrows_draw(BYTE *mgr, void *edx)
 {
-    if (*(void **)VA_VIEW_CAMERA) {
+    BYTE *view = *(BYTE **)VA_VIEW_CAMERA;
+    if (view) {
+        LONG s = zoom_world_scale(), ui = *(LONG *)(view + CAM_UI_SCALE);   /* the placement's offsets: world scale too */
+        if (s > 0) *(LONG *)(view + CAM_UI_SCALE) = s;
         g_in_draw = TRUE;
         for (int i = 0; i < ARROWS; i++) {
             BYTE *a = mgr + i * ARROW_SIZE, save[ARROW_SIZE];
@@ -56,6 +85,7 @@ static void __fastcall arrows_draw(BYTE *mgr, void *edx)
             }
         }
         g_in_draw = FALSE;
+        *(LONG *)(view + CAM_UI_SCALE) = ui;
     }
     ((ThisNoArgs)VA_ARROWS_DRAW)(mgr, edx);
 }
@@ -90,5 +120,9 @@ void arrows_init(void)
     }
     set_call(VA_POS_CAM_CALL, (void *)pos_camera);
     set_call(VA_ARROWS_DRAW_CALL, (void *)arrows_draw);
+    if (call_is(VA_SIZE_CAM_CALL1, VA_PLAYER_CAM) && call_is(VA_SIZE_CAM_CALL2, VA_PLAYER_CAM)) {
+        set_call(VA_SIZE_CAM_CALL1, (void *)size_camera);
+        set_call(VA_SIZE_CAM_CALL2, (void *)size_camera);
+    }
     gl_log("arrows: placed with the drawn camera every frame");
 }

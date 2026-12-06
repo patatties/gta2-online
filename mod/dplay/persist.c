@@ -34,7 +34,7 @@
 #define KEEP_CARS_MAX   80      /* kept cars (car pool: 306) */
 #define KEEP_PED_TICKS  35      /* off-screen counter of a kept ped (game: 40, 100, 200) */
 #define PED_POOL        200
-#define POOL_SPARE      24      /* free ped places kept for spawns, police, drivers */
+#define POOL_SPARE      40      /* free ped places kept for spawns, police, drivers */
 #define KIND_KEPT       3       /* car kinds nothing in the game uses or counts */
 #define KIND_EVICT      11
 

@@ -81,6 +81,8 @@ static volatile LONG g_wheel;      /* WM_MOUSEWHEEL units not yet used */
 static HHOOK g_msg_hook;
 static int g_last_aspect;
 static LONG g_shadow_scale = FIX_ONE;   /* Fix16 read by the patched shadow offset: ui_scale * zoom factor */
+static BOOL g_shadow_set;   /* g_shadow_scale computed for the drawn camera at least once */
+LONG zoom_world_scale(void) { return g_shadow_set ? g_shadow_scale : 0; }   /* also the size of the HUD target arrows (arrows.c) */
 
 /* simulation range (see the top): addresses of the game's own constants and the values read instead */
 #define VA_BND_HALF_PUSH  0x41E7EF   /* UpdateBoundaries: push offset Fix16 0.5 (half width) */
@@ -208,9 +210,11 @@ static void vr_refresh(void)
 }
 
 /* single player: the range this screen and zoom-out need (w x h screen, zoom-out z) */
+static int g_test_aspect_w, g_test_aspect_h;   /* test mode: GTA2_TEST_ASPECT=<w>x<h> simulates that screen shape */
 static void vr_wish(int w, int h, double z)
 {
     double fx = z, fy = z;
+    if (g_test_aspect_w > 0 && g_test_aspect_h > 0) { w = g_test_aspect_w; h = g_test_aspect_h; }
     if (w > 0 && h > 0 && w * 3 > h * 4) fx *= 0.75 * w / h;
     fx = fx > 1.001 ? fx * VR_MARGIN : 1.0;
     fy = fy > 1.001 ? fy * VR_MARGIN : 1.0;
@@ -270,7 +274,7 @@ __attribute__((naked)) static void vr_max_dummies(void)
 #define VA_SPAWN_DUMMY_CALL 0x441144
 #define VA_SPAWN_DUMMY      0x4404F0
 #define VA_PEDPOOL          0x5E5BBC
-#define DUMMY_SPARE         16
+#define DUMMY_SPARE         32
 typedef void *(__stdcall *SpawnDummy_t)(int, int, int, int);
 static DWORD g_dummies_skipped;
 
@@ -379,6 +383,7 @@ static void __fastcall service_hook(BYTE *player, void *edx)
             if (*(BYTE **)(ULONG_PTR)VA_VIEW_CAMERA == cam || !*(BYTE **)(ULONG_PTR)VA_VIEW_CAMERA) {   /* drawn camera */
                 LONG s = (LONG)(*(LONG *)(cam + CAM_UI_SCALE) * (zoom > 0 ? (double)*(int *)(cam + CAM_ZOOM) / zoom : 1.0) + 0.5);
                 g_shadow_scale = s > 0 ? s : 1;
+                g_shadow_set = TRUE;
             }
             if (w > 0 && h > 0 && *(BYTE **)(ULONG_PTR)VA_VIEW_CAMERA == cam) {   /* drawn camera only; block rows: height/width of the screen (0.75 at 4:3, as the original) */
                 int aspect = w * 3 == h * 4 ? 0x3000 : (int)((double)h * FIX_ONE / w + 0.5);
@@ -450,6 +455,7 @@ void zoom_init(void)
     if (g_test) {
         g_target = g_cur = 1.0;
         if (GetEnvironmentVariableA("GTA2_TEST_ZOOM", v, sizeof v)) g_target = g_cur = atof(v);
+        if (GetEnvironmentVariableA("GTA2_TEST_ASPECT", v, sizeof v)) sscanf(v, "%dx%d", &g_test_aspect_w, &g_test_aspect_h);
         if (g_cur < 1.0) g_target = g_cur = 1.0;
         if (g_cur > ZOOM_MAX) g_target = g_cur = ZOOM_MAX;
     }
