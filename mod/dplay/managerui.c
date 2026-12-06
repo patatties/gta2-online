@@ -337,7 +337,7 @@ void managerui_update_progress(int pct)
         }
     } else update_button_refresh();              /* no bar: "Downloading 45%" on the button */
     char text[64];
-    snprintf(text, sizeof text, "Downloading update: %d%%", pct);
+    snprintf(text, sizeof text, "Downloading %d%%", pct);
     if (g_version && IsWindow(g_version))
         SendMessageTimeoutA(g_version, WM_SETTEXT, 0, (LPARAM)text, SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, NULL);
 }
@@ -347,7 +347,7 @@ void managerui_update_close(void)
 {
     if (!g_sheet || !IsWindow(g_sheet)) return;
     if (g_version && IsWindow(g_version))
-        SendMessageTimeoutA(g_version, WM_SETTEXT, 0, (LPARAM)"Starting the new version...", SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, NULL);
+        SendMessageTimeoutA(g_version, WM_SETTEXT, 0, (LPARAM)"Starting update...", SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, NULL);
     HWND quit = GetDlgItem(g_sheet, IDCANCEL);
     if (quit) PostMessageA(g_sheet, WM_COMMAND, MAKEWPARAM(IDCANCEL, BN_CLICKED), (LPARAM)quit);
     else PostMessageA(g_sheet, WM_CLOSE, 0, 0);
