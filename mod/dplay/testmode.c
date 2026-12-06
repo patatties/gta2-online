@@ -630,6 +630,8 @@ void testmode_init(void)
             portreg_override_dword("Screen", "window_height", (DWORD)wh);
         }
     }
+    if (GetEnvironmentVariableA("GTA2_TEST_LIGHTING", v, sizeof v) && (v[0] == '0' || v[0] == '1'))   /* 1 Dusk, 0 Noon */
+        portreg_override_dword("Screen", "lighting", (DWORD)(v[0] - '0'));
     if (!GetEnvironmentVariableA("GTA2_TEST_MOVIE", v, sizeof v))   /* GTA2_TEST_MOVIE=1: with the intro movie */
         portreg_override_dword("Screen", "do_play_movie", 0);   /* the intro movie crashed (binkw32), see to-do.md */
 

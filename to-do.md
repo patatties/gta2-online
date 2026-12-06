@@ -436,7 +436,7 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       (GTA2_TEST_CAR=<model + 1>, test mode), no fault, 60 draws/s. Needs the user's log if it happens again
 - [ ] HUD, exploding scores, arrows interpolated per draw. Low value: arrows are placed per tick relative to the
       player (Hud_Arrow::UpdateScreenPos 0x5D0850), and the player stays at the same screen spot between ticks too
-- [ ] Light glow: headlights and explosions (gbh_AddLight through LightGrid::SubmitLightsInArea 0x461400)
+- [x] Light glow: headlights and explosions (explo.c draws both: fire lights, headlight beams)
 - [x] Lower input lag (single player, fps.c): the pending input step runs right before ExecuteGame instead of right
       after the draw (same calls, same order), so a key pressed while waiting for the tick counts a tick sooner
 - [x] "2027 gameplay" switch (mod/dplay/gameplay.c, GTA2 Manager Video tab, setting Gameplay2027, default on): cars
@@ -498,9 +498,12 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
 - [x] Mission markers jittered while moving, and the purple "you are under a roof" arrow was still too big
       (0.4.26). The targets' and the player's positions are now blended like the sprites in 60 fps frames
       (arrows.c), and the roof arrow is placed every frame with the drawn camera at the world's scale
-- [ ] Headlights of a stolen car stay off (the user). In GTA2 they go on when the engine starts (Car
-      0x441520 in 10.5 terms); the glowing pass is only drawn with Dusk lighting (gLighting), with Noon only
-      the lamp graphic. Asked the user which lighting he plays with; possible: a faint glow in Noon too
+- [x] Headlights of a stolen car stayed off (the user: Noon and Dusk may differ, but never fully off). In GTA2 they
+      go on when the engine starts (Car+0xA4 bit 1); the glow is only the lamp pixels in a second pass with Dusk
+      lighting (0x595011), with Noon only the lamp graphic. explo.c now draws a cone of light ahead of each front
+      lamp of every car with its headlights on, right after the car (roofs drawn later cover it): full with Dusk,
+      soft with Noon, none from a smashed front corner, sized by the car (a bus by its width). GTA2_HEADLIGHTS=0
+      turns it off; test: GTA2_TEST_HEADLIGHTS=1 lights every car, GTA2_TEST_LIGHTING=0/1, GTA2_TEST_CAR_ANG
 - [x] Mission markers far too big at a high resolution (0.4.21, the user on 3440x1440: "the proportion with the
       original is lost"). The arrow sprite was drawn at screen width / 640, while the world shrinks with the
       zoom-out and Hor+. arrows.c gives the arrow draw (and its placement offsets) the drawn world's scale

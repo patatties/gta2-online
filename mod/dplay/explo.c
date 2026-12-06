@@ -26,6 +26,8 @@
  *      dark, lit surfaces glow orange), flickering a little. No ray tracing: a few quads a frame.
  *   4. The glowing tip of the idling player's cigarette (a 1x1 red sprite, base+3) casts a small dim red light on the
  *      ground around it, in every frame the tip is drawn: the glow comes and goes with the tip.
+ *   5. Headlights: a cone of light ahead of each front lamp of a car with its lights on, Dusk full, Noon soft (see
+ *      "headlights" below). On even with "Smoother textures" off; GTA2_HEADLIGHTS=0 turns it off.
  * How: the call of gbh_DrawQuad (d3ddll, stdcall) in Sprite::Draw at 0x4BE458 (ebx = the Sprite) goes to our stub.
  * Explosion frames with a new picture ready are drawn by us through d3ddll's own Direct3D device (IDirect3DDevice3
  * at [[d3ddll+0x485E0]+0x28], DrawPrimitive of the same transformed vertices), every render state and the texture we
@@ -678,6 +680,125 @@ static void draw_lights(void)
     restore_state(dev);
 }
 
+/* ================================================================ headlights */
+
+/* A car with its headlights on (Car+0xA4 bit 1, set when the engine starts) gets a cone of light ahead of each front
+ * lamp, drawn right after the car itself (roofs and bridges drawn later cover it, as they cover the car). The original only makes the lamps glow with Dusk lighting (a
+ * second, unlit pass of the lamp pixels) and shows nothing but a lamp graphic at Noon, so a stolen car seemed to drive
+ * with its lights off. Dusk: a full beam (brightens what it falls on, plus a little added light so dark asphalt shows
+ * it too). Noon: the same beam, soft. A front corner that is smashed (damage deltas 2 / 3, the game's own rule for its
+ * lamp graphics) has no light. Drawing only: what the car is and does is untouched. GTA2_HEADLIGHTS=0 turns it off. */
+#define VA_LIGHTING  0x595011    /* u8: 1 Dusk (lit world, lamps drawn in a second pass), 0 Noon (9.6f; gLighting_626A09) */
+#define CAR_DAMAGE   0x08        /* Car: u32 delta bits (damage and lamp graphics) */
+#define CAR_LIGHTS   0xA4        /* Car: u8 light flags, bit 1 headlights */
+#define MAX_HL       64
+typedef struct { float x, y, dx, dy, len; } Lamp;   /* screen position of the lamp, unit direction, size (car length, at most 1.8 widths) */
+static Lamp g_hl[MAX_HL];
+static int g_nhl;
+static BOOL g_head_on, g_head_test, g_head_back;
+static void *g_cone_tex;
+static BOOL g_cone_failed;
+static DWORD g_hl_frames;
+
+static void car_lamps(BYTE *spr, const Vert *v)
+{
+    BYTE *car = *(BYTE **)(spr + SPR_OBJ);
+    if (!car) return;
+    if (!(car[CAR_LIGHTS] & 2) && !g_head_test) return;
+    DWORD dmg = *(DWORD *)(car + CAR_DAMAGE);
+    float vmax = 0;
+    for (int i = 0; i < 4; i++) if (v[i].v > vmax) vmax = v[i].v;
+    if (vmax <= 0) return;
+    /* the front: the sprite's top edge (texture v = 0), lamps a quarter in from each corner */
+    int f[2], b[2], nf = 0, nb = 0;
+    for (int i = 0; i < 4; i++) {
+        BOOL top = v[i].v < vmax / 2;
+        if (g_head_back) top = !top;
+        if (top && nf < 2) f[nf++] = i; else if (!top && nb < 2) b[nb++] = i;
+    }
+    if (nf != 2 || nb != 2) return;
+    /* f[0] / f[1] in the order left (u = 0) .. right */
+    if (v[f[0]].u > v[f[1]].u) { int t = f[0]; f[0] = f[1]; f[1] = t; }
+    float fx = (v[f[0]].x + v[f[1]].x) / 2, fy = (v[f[0]].y + v[f[1]].y) / 2;
+    float bx = (v[b[0]].x + v[b[1]].x) / 2, by = (v[b[0]].y + v[b[1]].y) / 2;
+    float dx = fx - bx, dy = fy - by, len = sqrtf(dx * dx + dy * dy);
+    float wx = v[f[1]].x - v[f[0]].x, wy = v[f[1]].y - v[f[0]].y, wid = sqrtf(wx * wx + wy * wy);
+    if (len < 4) return;
+    dx /= len; dy /= len;
+    for (int s = 0; s < 2 && g_nhl < MAX_HL; s++) {
+        if (dmg & (s == 0 ? 0x8u : 0x4u)) continue;    /* that front corner smashed */
+        float t = 0.25f, ax = v[f[s]].x, ay = v[f[s]].y, ox = v[f[1 - s]].x, oy = v[f[1 - s]].y;
+        Lamp *l = &g_hl[g_nhl++];
+        l->x = ax + (ox - ax) * t; l->y = ay + (oy - ay) * t;
+        l->dx = dx; l->dy = dy; l->len = wid * 1.8f < len ? wid * 1.8f : len;   /* a bus or truck: the light of a car its width */
+    }
+}
+
+static void make_cone_tex(void)
+{
+    enum { N = 128 };                               /* u across the beam (-1..1), v along it (0 at the lamp .. 1) */
+    DWORD *px = malloc(N * N * sizeof *px);
+    if (!px) { g_cone_failed = TRUE; return; }
+    for (int y = 0; y < N; y++)
+        for (int x = 0; x < N; x++) {
+            float t = (y + 0.5f) / N, s = (x + 0.5f) / N * 2 - 1;
+            float w = 0.12f + 0.88f * t;            /* the cone widens away from the lamp */
+            float a = fabsf(s) / w;
+            float across = a >= 1 ? 0 : (1 - a * a) * (1 - a * a);
+            float along = (1 - t) * (1 - t) * (t * 10 < 1 ? t * 10 : 1);   /* soft start at the lamp, fading out */
+            float fl = across * along * 1.6f;
+            if (fl > 1) fl = 1;
+            int c = (int)(fl * 255 + 0.5f);
+            px[y * N + x] = 0xFF000000u | (DWORD)c * 0x010101u;
+        }
+    g_cone_tex = make_texture(px, N, N);
+    free(px);
+    if (!g_cone_tex) g_cone_failed = TRUE;
+}
+
+static void draw_headlights(void)
+{
+    int n = g_nhl;
+    g_nhl = 0;
+    if (!g_head_on || !n) return;
+    if (!g_cone_tex && !g_cone_failed) make_cone_tex();
+    if (!g_light_tex && !g_light_failed) make_light_tex();
+    if (!g_cone_tex) return;
+    void *dev = device();
+    if (!dev) return;
+    BOOL dusk = *(BYTE *)VA_LIGHTING != 0;
+    g_hl_frames++;
+    save_state(dev);
+    /* pass 0: the beam brightens what it falls on; pass 1: a little added light (shows on dark asphalt and,
+     * at Noon, on a light street); pass 2: the lamp itself, a small additive glow */
+    for (int pass = 0; pass < 3; pass++) {
+        if (pass == 2 && !g_light_tex) break;
+        float k = pass == 0 ? (dusk ? 1.0f : 0.35f) : pass == 1 ? (dusk ? 0.18f : 0.10f) : (dusk ? 0.8f : 0.4f);
+        set_ours(dev, pass < 2 ? g_cone_tex : g_light_tex, pass == 0 ? BL_LIGHT : BL_ADD);
+        DWORD c = 0xFF000000u | (DWORD)(255 * k) << 16 | (DWORD)(240 * k) << 8 | (DWORD)(205 * k);
+        for (int i = 0; i < n; i++) {
+            const Lamp *l = &g_hl[i];
+            float px_ = -l->dy, py_ = l->dx;        /* across the beam */
+            if (pass < 2) {
+                float L = l->len * 1.7f, W = l->len * 0.8f;    /* reach and half width at the far end */
+                float x0 = l->x - l->dx * l->len * 0.05f, y0 = l->y - l->dy * l->len * 0.05f;
+                float x1 = x0 + l->dx * L, y1 = y0 + l->dy * L;
+                Vert v[4] = {
+                    { x0 - px_ * W, y0 - py_ * W, 0, 1, c, 0, 0, 0 }, { x0 + px_ * W, y0 + py_ * W, 0, 1, c, 0, 1, 0 },
+                    { x1 + px_ * W, y1 + py_ * W, 0, 1, c, 0, 1, 1 }, { x1 - px_ * W, y1 - py_ * W, 0, 1, c, 0, 0, 1 } };
+                draw_fan(dev, v);
+            } else {
+                float r = l->len * 0.09f;
+                Vert v[4] = {
+                    { l->x - r, l->y - r, 0, 1, c, 0, 0, 0 }, { l->x + r, l->y - r, 0, 1, c, 0, 1, 0 },
+                    { l->x + r, l->y + r, 0, 1, c, 0, 1, 1 }, { l->x - r, l->y + r, 0, 1, c, 0, 0, 1 } };
+                draw_fan(dev, v);
+            }
+        }
+    }
+    restore_state(dev);
+}
+
 static void __fastcall hud_hook(void *hud, void *edx)
 {
     draw_lights();
@@ -781,6 +902,14 @@ void __stdcall explo_quad(int flags, void *tex, Vert *v, int colour)
     Quad_t q = *(Quad_t *)VA_PDRAWQUAD;
     BYTE *spr = g_explo_spr;
     if (g_sprlog && v) sprlog(spr, flags, tex, v);
+    if (g_head_on && spr && v && *(int *)(spr + SPR_TYPE) == 2) {
+        /* a car: drawn, then the light of its headlights right over it (so roofs drawn later cover the beam) */
+        g_nhl = 0;
+        car_lamps(spr, v);
+        q(flags, tex, v, colour);
+        if (g_nhl) draw_headlights();
+        return;
+    }
     BYTE *defs = *(BYTE **)VA_OBJDEFS;
     if (g_on && spr && tex && v && *(int *)(spr + SPR_TYPE) == 4) {
         /* the flames on a burning person: a fire object (model 197) attached to the ped's sprite, a code_obj1 sprite
@@ -932,6 +1061,7 @@ static void before_tick(void)
         if (ped) { ((ThisNoArgs)VA_SETONFIRE)(ped, NULL); gl_log("explo test: player set on fire at tick %lu", g_tick); }
     }
     if (g_tick % 1800 == 0 && g_st.embers) gl_log("explo: cigarette glow in %lu frames", g_st.embers);
+    if (g_tick % 1800 == 0 && g_hl_frames) { gl_log("explo: headlight beams in %lu frames (%s)", g_hl_frames, *(BYTE *)VA_LIGHTING ? "Dusk" : "Noon"); g_hl_frames = 0; }
     if (g_tick % 1800 == 0 && g_st.burning) gl_log("explo: burning ped light in %lu frames", g_st.burning);
     if (g_tick % 1800 == 0 && (g_st.quads || g_st.lights)) {
         gl_log("explo: %lu explosion quads (%lu with new pictures, %lu fading, %lu untracked), %lu fire light sources -> %lu lights",
@@ -983,8 +1113,13 @@ void explo_init(void)
         if (!GetEnvironmentVariableA("GTA2_TEST_DIR", d, sizeof d)) g_shot_dir[0] = 0;
         else wsprintfA(g_shot_req, "%s\\gta2-test-%lu.shot", d, GetCurrentProcessId());
     }
+    g_head_on = !(GetEnvironmentVariableA("GTA2_HEADLIGHTS", v, sizeof v) && v[0] == '0');
+    if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1') {
+        if (GetEnvironmentVariableA("GTA2_TEST_HEADLIGHTS", v, sizeof v) && v[0] == '1') g_head_test = TRUE;   /* every car lit */
+        if (GetEnvironmentVariableA("GTA2_TEST_HEADBACK", v, sizeof v) && v[0] == '1') g_head_back = TRUE;     /* front = other edge */
+    }
     if (!tick_add(before_tick, NULL)) return;
-    if (!g_on) { gl_log("explo: explosions as they were (%s)", env ? "GTA2_EXPLO=0" : "Smoother textures off"); if (!g_test_n && !g_sprlog) return; }
+    if (!g_on) { gl_log("explo: explosions as they were (%s)", env ? "GTA2_EXPLO=0" : "Smoother textures off"); if (!g_test_n && !g_sprlog && !g_head_on) return; }
     BYTE code[6] = { 0xE8, 0, 0, 0, 0, 0x90 };
     LONG rel = (LONG)((DWORD)(ULONG_PTR)explo_stub - (VA_QUAD_CALL + 5));
     memcpy(code + 1, &rel, 4);
@@ -998,10 +1133,12 @@ void explo_init(void)
         HANDLE th = g_work_ev ? CreateThread(NULL, 0, worker, NULL, 0, NULL) : NULL;
         if (th) { SetThreadPriority(th, THREAD_PRIORITY_BELOW_NORMAL); CloseHandle(th); }
         else g_queued = 1;                          /* no worker: the original pictures with fades */
-        if (g_lights_on && !patch_call5(VA_HUD_CALL, (void *)hud_hook, &g_hud_next)) {
-            g_lights_on = FALSE;
-            gl_log("explo: Hud::DrawGui call not found, no fire lights");
-        }
     }
+    if (g_lights_on && !patch_call5(VA_HUD_CALL, (void *)hud_hook, &g_hud_next)) {
+        g_lights_on = FALSE;
+        gl_log("explo: Hud::DrawGui call not found, no fire lights");
+    }
+    if (g_head_on) gl_log("explo: headlight beams on");
+    if (!g_on) return;
     gl_log("explo: new fireballs, fades between frames%s%s", g_lights_on ? ", fire lights" : "", g_test_n ? ", test explosions" : "");
 }
