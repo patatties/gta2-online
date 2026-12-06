@@ -105,10 +105,13 @@ static void apply(BOOL on)
 }
 
 /* Wanted level that fades: GTA2 only lets 1 star go (900 ticks unseen, Police::UpdatePursuitTargets 0x4AA030);
- * from 2 stars on it stays until a respray, a bribe or death. Now, while no police crew chases a player
- * (Police::IsBeingPursued 0x4A9590: crews and an active pursuit), every FADE_TICKS one star goes (the wanted
- * points drop to just below that star's threshold); the last star goes the game's own way. From game state only,
- * players in index order. */
+ * from 2 stars on it stays until a respray, a bribe or death. Now one star goes after a calm spell that grows with
+ * the level: 30 s per star (1 star 30 s, 2 stars 60 s, ... 5 stars 150 s, 6 stars 180 s). Calm means no police crew
+ * chases the player (Police::IsBeingPursued 0x4A9590: crews and an active pursuit) and his wanted points did not
+ * rise (a new crime restarts the count). Then the wanted points drop to just below that star's threshold (to 0 for
+ * the last star) and the next, shorter count starts. Seconds are game ticks: 30 per second in single player, 25 in
+ * network games (40 ms frames; G_NETGAME is the same on every machine, so lockstep stays exact). From game state
+ * only, players in index order. The game's own 900-tick rule for the last star still runs as well. */
 #define G_GAME        (*(BYTE *volatile *)0x5EB4FC)
 #define G_POLICE      (*(BYTE *volatile *)0x66B7A0)
 #define VA_PURSUED    0x4A9590         /* bool __thiscall Police::IsBeingPursued(Police*, Ped*), ret 4 */
@@ -117,28 +120,30 @@ static void apply(BOOL on)
 #define PL_IN_USE     0x8E
 #define PL_PED        0x2C4
 #define PED_WANTED    0x20A            /* s16 wanted points */
-#define FADE_TICKS    600              /* 20 s at 30 ticks/s (24 s in network games) per star */
+#define FADE_SECONDS  30               /* per star of the current level */
 typedef BYTE (__thiscall *Pursued_t)(void *, void *);
 static const SHORT g_star_at[7] = { 0, 600, 1600, 3000, 5000, 8000, 12000 };
-static struct { void *ped; int ticks; } g_fade[6];
+static struct { void *ped; int ticks, pts; } g_fade[6];
 
 static void wanted_fade(void)
 {
     BYTE *game = G_GAME, *police = G_POLICE;
     if (!game || !police) return;
-    int np = game[GAME_NPLAYERS];
+    int np = game[GAME_NPLAYERS], per_s = G_NETGAME ? 25 : 30;
     for (int i = 0; i < np && i < 6; i++) {
         BYTE *pl = *(BYTE **)(game + GAME_PLAYERS + 4 * i);
         BYTE *ped = pl && pl[PL_IN_USE] ? *(BYTE **)(pl + PL_PED) : NULL;
-        if (ped != g_fade[i].ped) { g_fade[i].ped = ped; g_fade[i].ticks = 0; }
+        if (ped != g_fade[i].ped) { g_fade[i].ped = ped; g_fade[i].ticks = 0; g_fade[i].pts = 0; }
         if (!ped) continue;
-        int pts = *(SHORT *)(ped + PED_WANTED), stars = 0;
+        int pts = *(SHORT *)(ped + PED_WANTED), stars = 0, rose = pts > g_fade[i].pts;
+        g_fade[i].pts = pts;
         while (stars < 6 && pts >= g_star_at[stars + 1]) stars++;
-        if (stars < 2 || ((Pursued_t)VA_PURSUED)(police, ped)) { g_fade[i].ticks = 0; continue; }
-        if (++g_fade[i].ticks < FADE_TICKS) continue;
+        if (stars < 1 || rose || ((Pursued_t)VA_PURSUED)(police, ped)) { g_fade[i].ticks = 0; continue; }
+        if (++g_fade[i].ticks < stars * FADE_SECONDS * per_s) continue;
         g_fade[i].ticks = 0;
-        *(SHORT *)(ped + PED_WANTED) = (SHORT)(g_star_at[stars] - 1);
-        gl_log("gameplay: player %d out of sight: wanted level %d -> %d stars", i, stars, stars - 1);
+        g_fade[i].pts = stars > 1 ? g_star_at[stars] - 1 : 0;
+        *(SHORT *)(ped + PED_WANTED) = (SHORT)g_fade[i].pts;
+        gl_log("gameplay: player %d calm for %d s: wanted level %d -> %d stars", i, stars * FADE_SECONDS, stars, stars - 1);
     }
 }
 
