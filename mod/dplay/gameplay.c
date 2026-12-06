@@ -42,6 +42,7 @@ static const BytePatch g_byte[] = {
 
 static int g_ok;                       /* ticks seen (first one logged) */
 static BOOL g_setting, g_env_off, g_applied;
+static int g_test_wanted;               /* test mode: GTA2_TEST_FADE=<points> for player 0 at tick 150 */
 
 static void write_mem(DWORD at, const void *src, size_t n)
 {
@@ -64,12 +65,59 @@ static void apply(BOOL on)
     gl_log("gameplay: 2027 gameplay %s%s", on ? "on" : "off", G_NETGAME ? " (network game)" : "");
 }
 
+/* Wanted level that fades: GTA2 only lets 1 star go (900 ticks unseen, Police::UpdatePursuitTargets 0x4AA030);
+ * from 2 stars on it stays until a respray, a bribe or death. Now, while no police crew chases a player
+ * (Police::IsBeingPursued 0x4A9590: crews and an active pursuit), every FADE_TICKS one star goes (the wanted
+ * points drop to just below that star's threshold); the last star goes the game's own way. From game state only,
+ * players in index order. */
+#define G_GAME        (*(BYTE *volatile *)0x5EB4FC)
+#define G_POLICE      (*(BYTE *volatile *)0x66B7A0)
+#define VA_PURSUED    0x4A9590         /* bool __thiscall Police::IsBeingPursued(Police*, Ped*), ret 4 */
+#define GAME_PLAYERS  0x04
+#define GAME_NPLAYERS 0x23
+#define PL_IN_USE     0x8E
+#define PL_PED        0x2C4
+#define PED_WANTED    0x20A            /* s16 wanted points */
+#define FADE_TICKS    600              /* 20 s at 30 ticks/s (24 s in network games) per star */
+typedef BYTE (__thiscall *Pursued_t)(void *, void *);
+static const SHORT g_star_at[7] = { 0, 600, 1600, 3000, 5000, 8000, 12000 };
+static struct { void *ped; int ticks; } g_fade[6];
+
+static void wanted_fade(void)
+{
+    BYTE *game = G_GAME, *police = G_POLICE;
+    if (!game || !police) return;
+    int np = game[GAME_NPLAYERS];
+    for (int i = 0; i < np && i < 6; i++) {
+        BYTE *pl = *(BYTE **)(game + GAME_PLAYERS + 4 * i);
+        BYTE *ped = pl && pl[PL_IN_USE] ? *(BYTE **)(pl + PL_PED) : NULL;
+        if (ped != g_fade[i].ped) { g_fade[i].ped = ped; g_fade[i].ticks = 0; }
+        if (!ped) continue;
+        int pts = *(SHORT *)(ped + PED_WANTED), stars = 0;
+        while (stars < 6 && pts >= g_star_at[stars + 1]) stars++;
+        if (stars < 2 || ((Pursued_t)VA_PURSUED)(police, ped)) { g_fade[i].ticks = 0; continue; }
+        if (++g_fade[i].ticks < FADE_TICKS) continue;
+        g_fade[i].ticks = 0;
+        *(SHORT *)(ped + PED_WANTED) = (SHORT)(g_star_at[stars] - 1);
+        gl_log("gameplay: player %d out of sight: wanted level %d -> %d stars", i, stars, stars - 1);
+    }
+}
+
 static void before_tick(void)
 {
     int rec = REC_REPLAY;              /* 0 live, 1 playback, 2 not recording, 3 attract demo */
     BOOL on = !g_env_off && (G_NETGAME ? TRUE : (g_setting && rec != 1 && rec != 3));
     if (!g_ok++) gl_log("gameplay: first tick: network %d, recorder state %d", G_NETGAME, rec);
     apply(on);
+    if (on && g_test_wanted && g_ok == 150 && G_GAME && *(BYTE **)(G_GAME + GAME_PLAYERS)) {   /* test: give player 0 stars */
+        BYTE *ped = *(BYTE **)(*(BYTE **)(G_GAME + GAME_PLAYERS) + PL_PED);
+        if (ped) *(SHORT *)(ped + PED_WANTED) = (SHORT)g_test_wanted;
+    }
+    if (on) wanted_fade();
+    if (g_test_wanted && g_ok % 150 == 0 && G_GAME && *(BYTE **)(G_GAME + GAME_PLAYERS)) {
+        BYTE *ped = *(BYTE **)(*(BYTE **)(G_GAME + GAME_PLAYERS) + PL_PED);
+        if (ped) gl_log("gameplay test: tick %d, player 0 wanted points %d", g_ok, *(SHORT *)(ped + PED_WANTED));
+    }
 }
 
 BOOL gameplay_wanted(void) { return portreg_get_own("Gameplay2027", 1) != 0; }
@@ -90,6 +138,8 @@ void gameplay_init(void)
         }
     g_env_off = GetEnvironmentVariableA("GTA2_GAMEPLAY2027", v, sizeof v) && v[0] == '0';
     g_setting = gameplay_wanted();
+    if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_FADE", v, sizeof v))
+        g_test_wanted = atoi(v);
     if (!tick_add(before_tick, NULL)) return;
     gl_log("gameplay: 2027 gameplay %s in single player%s", g_setting ? "on" : "off (original)",
            g_env_off ? "; off everywhere (GTA2_GAMEPLAY2027=0)" : "; always on in network games");

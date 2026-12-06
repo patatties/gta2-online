@@ -347,6 +347,9 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       slide longer (ground damping sideways 0.90 -> 0.94, spin 0.88 -> 0.91, via the pushes in 0x49EA70), player
       pistol 20 -> 13, dual pistols 10 -> 7, shotgun 40 -> 28 ticks. Single player: the setting, off in demo replays;
       network games: always on (same mod version everywhere). LAN 2-instance test in sync. User to judge the feel
+- [x] 2027 gameplay: wanted level fades out of sight, one star per 600 ticks while no crew chases the player
+      (Police::IsBeingPursued 0x4A9590), the last star the game's own way (900 ticks). Tested 4 -> 1 star
+      (GTA2_TEST_FADE=<points> in test mode); LAN test in sync
 - [ ] Phase 2, next: handling (lateral damping 0.90/0.97/0.88 in StabilizeVelocityAtSpeed
       0x49EA70, handbrake ramp 128 ticks, arrow snap 0x4A17C0, wall restitution 0.25), aim assist for every gun
       (only the SMG uses ComputeAimAngle 0x43E3A0) and faster pistol (20) / shotgun (40), wanted level that
