@@ -366,4 +366,14 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
 - [ ] Cops that shoot sooner: left as is. Police on foot only shoot with 2+ cops close (Ped::ChooseAttackWeapon
       0x434E60), one at a time; a lone cop arrests you. That arrest is part of the game, and police behaviour belongs
       to the police work (police.c)
+- [ ] Test points for the user (2027 edition, 0.4.12): (1) driving: do cars slide/drift nicely, or too much?
+      (2) camera in a car: looks ahead in the driving direction, too much or too little? (3) crash: short shake,
+      not annoying? (4) pistol/shotgun: do shots pull a little to the nearest target? (5) busier streets: more
+      people, no slowdown? (6) stars fade one per 20 s out of sight (from 2 stars up)? (7) controls feel more
+      direct? (8) Xbox pad: walking, driving, rumble, menus, Start = pause. (9) GTA2 Manager Video tab
+      "2027 gameplay" off = the original game
+- [ ] Left as is, with reasons: traffic lights all switch together (one global phase that every car reads;
+      staggering would confuse traffic); traffic braking with the handbrake and freezing after a bump (AI changes
+      that can't be judged without play); road arrow steer assist (CarPhysics::ApplyArrowSteerAssist 0x4A17C0,
+      snaps a car with gas and no steering to the lane within 25 degrees: helps keyboard players); HUD 60 fps
 - [ ] Phase 3: minimap, quicksave / mission checkpoint, radio station picker, debris and sparks
