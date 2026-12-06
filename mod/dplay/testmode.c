@@ -448,11 +448,34 @@ static HWND WINAPI h_FindWindowExA(HWND parent, HWND after, LPCSTR cls, LPCSTR t
 /* safety net: a test instance never goes fullscreen (it would take the user's screen). gta2.exe gets the
    renderer's Vid_SetMode through GetProcAddress; mode -2 is a window, anything else is fullscreen. */
 static int (WINAPI *real_Vid_SetMode)(void *, HWND, int);
+/* GTA2_TEST_WINDOW larger than the screen (3440x1440 on a 1920x1080 laptop): Windows caps a window at the
+   screen's size through WM_GETMINMAXINFO; the test window answers it with no cap */
+static WNDPROC g_big_prev;
+static LRESULT CALLBACK big_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    LRESULT r = CallWindowProcA(g_big_prev, h, m, wp, lp);
+    if (m == WM_GETMINMAXINFO) {
+        MINMAXINFO *mm = (MINMAXINFO *)lp;
+        mm->ptMaxTrackSize.x = mm->ptMaxSize.x = 8192;
+        mm->ptMaxTrackSize.y = mm->ptMaxSize.y = 8192;
+        r = 0;
+    }
+    return r;
+}
 static int WINAPI h_Vid_SetMode(void *dev, HWND w, int mode)
 {
     if (mode != -2) {
         gl_log("test: the game asked for fullscreen (mode %d): test stopped to keep the user's screen free", mode);
         TerminateProcess(GetCurrentProcess(), 3);
+    }
+    char v[32];
+    int ww = 0, wh = 0;
+    if (GetEnvironmentVariableA("GTA2_TEST_WINDOW", v, sizeof v) && sscanf(v, "%dx%d", &ww, &wh) == 2 && ww > 0 && wh > 0
+        && (ww >= GetSystemMetrics(SM_CXSCREEN) || wh >= GetSystemMetrics(SM_CYSCREEN))) {
+        if (!g_big_prev) g_big_prev = (WNDPROC)SetWindowLongPtrA(w, GWLP_WNDPROC, (LONG_PTR)big_wndproc);
+        RECT want = { 0, 0, ww, wh };
+        AdjustWindowRectEx(&want, (DWORD)GetWindowLongA(w, GWL_STYLE), FALSE, (DWORD)GetWindowLongA(w, GWL_EXSTYLE));
+        SetWindowPos(w, NULL, 0, 0, want.right - want.left, want.bottom - want.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
     int r = real_Vid_SetMode(dev, w, mode);
     RECT rc = { 0 };

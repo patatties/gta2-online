@@ -284,7 +284,7 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
 
 ## To do – other
 
-- [ ] Fullscreen widescreen: user to try (1920x1080, 3440x1440); HUD/view OK?
+- [ ] Fullscreen widescreen: user to try (1920x1080, 3440x1440); HUD/view OK? (HUD: height / 480 since 0.4.26/0.4.30)
 - [x] Peds and cars popped in and out at the edges on ultrawide / zoomed out: spawning and removal follow the game
       camera's 4:3 rectangle. That rectangle (and the scripts' on-screen check) now grows with the view, the ped
       limits with its area (mod/dplay/zoom.c, simulation range); network games use one fixed size (x 2.5, y 1.4),
@@ -389,6 +389,14 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       edge, the centre or the right edge (texts by their own centre). Checked in a 1720x720 window with
       GTA2_TEST_BRIEF=nespray (face and text at the bottom left, as on 4:3); GTA2_WIDEHUD=0 for A/B;
       GTA2_TEST_WINDOW=<w>x<h> sets the test window size
+- [x] The area name sign ("JESUS SAVES") fell apart in three on wide screens (0.4.30, the user: left end, gap,
+      name, gap, right end). widehud.c anchored every sprite by its own x, so the sign's ends went to the screen
+      edges. The pieces of the area name sign (0x4C9890) and of the centred message box (0x4C94F0) and their texts
+      now all share the centre anchor (by call site). Checked the rest of the HUD at a real 3440x1440 (test
+      windows may now be larger than the screen): gang respect bars, wanted heads, multiplier, lives, hearts,
+      score, weapon icon + ammo, briefing face and text, multiplayer scores and timer box: original proportions
+      at height / 480, anchored to their edge; 640x480 pixel-identical with and without; LAN 2-instance test in
+      sync. Log line "wide hud: WxH, HUD scale ..."; GTA2_HUDSCALE=0 works like GTA2_WIDEHUD=0
 - [x] Mission markers jittered while moving, and the purple "you are under a roof" arrow was still too big
       (0.4.26). The targets' and the player's positions are now blended like the sprites in 60 fps frames
       (arrows.c), and the roof arrow is placed every frame with the drawn camera at the world's scale

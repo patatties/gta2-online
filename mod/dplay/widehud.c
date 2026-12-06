@@ -13,7 +13,7 @@
  *   its own centre (width from the game's 0x4CB0C0), so centred texts stay centred.
  * 4:3 (and narrower) screens keep the original. Drawing only: nothing of the simulation changes. The player
  * names above peds (0x4C78A0, positions from the world) keep the original primitive.
- * GTA2_WIDEHUD=0 turns it off (A/B tests).
+ * GTA2_WIDEHUD=0 (or GTA2_HUDSCALE=0) turns it off (A/B tests).
  */
 #include "gta2online.h"
 #include <string.h>
@@ -50,7 +50,14 @@ static BOOL scales(LONG *sx, LONG *sy, LONG *w)
     BYTE *cam = *(BYTE **)VA_VIEW_CAMERA;
     if (!cam) return FALSE;
     int cw = *(int *)(cam + CAM_WIDTH), ch = *(int *)(cam + CAM_HEIGHT);
-    if (cw <= 0 || ch <= 0 || cw * 3 <= ch * 4) return FALSE;
+    if (cw <= 0 || ch <= 0) return FALSE;
+    static int logged_w, logged_h;   /* one log line per screen size */
+    if (cw != logged_w || ch != logged_h) {
+        logged_w = cw; logged_h = ch;
+        if (cw * 3 <= ch * 4) gl_log("wide hud: %dx%d is not wider than 4:3, HUD as the original (width / 640)", cw, ch);
+        else gl_log("wide hud: %dx%d, HUD scale %d/1000 (height / 480; the game's width / 640 = %d/1000)", cw, ch, ch * 1000 / 480, cw * 1000 / 640);
+    }
+    if (cw * 3 <= ch * 4) return FALSE;
     *sx = *(LONG *)(cam + CAM_UI_SCALE);
     *sy = (LONG)((long long)ch * ONE / 480);
     *w = cw * ONE;
@@ -65,11 +72,21 @@ static LONG map_x(LONG x, int centre, LONG sy, LONG w)
     return w / 2 + mul(x - 320 * ONE, sy);
 }
 
+/* HUD panels made of several sprites around the screen's centre (x = 320 +- half the width): every piece is
+ * anchored to the centre, else a wide panel's ends went to the screen edges and it fell apart in three.
+ * 0x4C9890: the area name sign ("JESUS SAVES", pieces at x 155..485); 0x4C94F0: the centred message box
+ * (ends + middle, width follows the text). Their texts are centred too. */
+static BOOL centred_group(DWORD ra)
+{
+    return (ra >= 0x4C9890 && ra < 0x4C9A3C) || (ra >= 0x4C94F0 && ra < 0x4C9680);
+}
+
 static void __stdcall figure(DWORD type, DWORD id, LONG x, LONG y, DWORD rot, DWORD a6, DWORD a7, DWORD a8, DWORD a9)
 {
     LONG sx, sy, w;
     if (!scales(&sx, &sy, &w)) { ((Figure_t)VA_FIGURE)(type, id, x, y, rot, a6, a7, a8, a9); return; }
-    ((Sprite_t)VA_DRAW_SPRITE)(type, id, map_x(x, x >> 14, sy, w), mul(y, sy), rot, sy, a6, a7, a8, a9, 0);
+    int anchor = centred_group((DWORD)(ULONG_PTR)__builtin_return_address(0)) ? 320 : x >> 14;
+    ((Sprite_t)VA_DRAW_SPRITE)(type, id, map_x(x, anchor, sy, w), mul(y, sy), rot, sy, a6, a7, a8, a9, 0);
 }
 
 void __stdcall widehud_text(DWORD str, LONG x, LONG y, DWORD font, DWORD a5, DWORD a6, DWORD a7, DWORD a8)
@@ -79,7 +96,8 @@ void __stdcall widehud_text(DWORD str, LONG x, LONG y, DWORD font, DWORD a5, DWO
     int width = ((Width_t)VA_TEXT_WIDTH)(str, font), left = x >> 14, anchor;
     if (width < 0 || width > 4 * 640) width = 0;
     int centre = left + width / 2;
-    if (centre >= 320 - 16 && centre <= 320 + 16) anchor = 320;           /* centred text */
+    if ((centre >= 320 - 16 && centre <= 320 + 16)                        /* centred text */
+        || centred_group((DWORD)(ULONG_PTR)__builtin_return_address(0))) anchor = 320;
     else if (left < 640 / 3) anchor = 0;                                   /* starts on the left: the briefing at 64 */
     else if (left > 640 * 2 / 3) anchor = 640;
     else anchor = centre < 320 ? 0 : 640;
@@ -129,7 +147,10 @@ void widehud_init(void)
     GetModuleFileNameA(NULL, exe, sizeof exe);
     const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
     if (_stricmp(base, "gta2.exe")) return;
-    if (GetEnvironmentVariableA("GTA2_WIDEHUD", v, sizeof v) && v[0] == '0') { gl_log("wide hud: off (GTA2_WIDEHUD=0)"); return; }
+    if ((GetEnvironmentVariableA("GTA2_WIDEHUD", v, sizeof v) && v[0] == '0') || (GetEnvironmentVariableA("GTA2_HUDSCALE", v, sizeof v) && v[0] == '0')) {
+        gl_log("wide hud: off (GTA2_WIDEHUD=0 / GTA2_HUDSCALE=0)");
+        return;
+    }
     static const BYTE fig_head[] = { 0x51, 0x56, 0x8B, 0x35, 0xC4, 0x3C, 0x5E, 0x00, 0x81, 0xC6, 0xA8, 0x00, 0x00, 0x00 };
     static const BYTE txt_head[] = { 0x51, 0x56, 0x8B, 0x35, 0xC4, 0x3C, 0x5E, 0x00, 0x81, 0xC6, 0xA8, 0x00, 0x00, 0x00 };
     if (memcmp((void *)VA_FIGURE, fig_head, sizeof fig_head) || memcmp((void *)VA_TEXT, txt_head, sizeof txt_head)) {
