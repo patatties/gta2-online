@@ -40,6 +40,12 @@
  * - Network games (lockstep, 0x673E2C set): every machine simulates every player's game camera, so
  *   the factors must be the same everywhere whatever the screens: fixed VR_NET_* values (21:9 at the
  *   start zoom, 16:9 a bit further out). Set before every tick (tick.c), never from local state.
+ * - Traffic: the game keeps at most 16 traffic cars (CarManager +0x28 recycled + +0x40 proto-recycled) for
+ *   all players together, so in the larger range traffic was thin and racing into a new area meant waiting
+ *   for it. That limit grows with the area too (16 x area, at most VR_TRAFFIC_MAX): the immediates of the
+ *   four checks (CanAllocateCarOfKind 0x420D3D and ...WithSpare 0x420C9D, SpawnTrafficCar 0x4B34FC,
+ *   MakeTrafficForCurrCamera 0x4B4A86) are rewritten when the limit changes, and the two "count == 16"
+ *   tests (je at 0x4B3514 and 0x4B4A89) become "count >= limit", so a limit that shrinks (zoom in) is safe.
  */
 #include "gta2online.h"
 #include <stdio.h>
@@ -98,6 +104,13 @@ LONG zoom_world_scale(void) { return g_shadow_set ? g_shadow_scale : 0; }   /* a
 #define G_NETGAME         (*(volatile int *)0x673E2C)
 #define VR_MARGIN         1.10       /* single player: beyond the picture (spawn and removal margins are fixed) */
 #define VR_MAX_DUMMIES    100
+#define VR_TRAFFIC_MAX    40         /* traffic cars (game: 16); car pool 306, persist.c keeps up to 80 more */
+#define VA_TRAFFIC_SPARE  0x420C9D   /* CanAllocateCarOfKindWithSpare: cmp ecx,0Fh */
+#define VA_TRAFFIC_ALLOC  0x420D3D   /* CanAllocateCarOfKind: cmp ecx,10h */
+#define VA_TRAFFIC_SPAWN  0x4B34FC   /* SpawnTrafficCar: cmp ecx,10h (je at 0x4B3514) */
+#define VA_TRAFFIC_MAKE   0x4B4A86   /* MakeTrafficForCurrCamera: cmp ecx,10h; je (0F 84) */
+#define VA_TRAFFIC_JE1    0x4B3514
+#define VA_TRAFFIC_JE2    0x4B4A89
 /* network games: x 2.5 / y 1.4 (21:9 at zoom-out 1.25 with the margin: 2.46 / 1.38) as exact Fix16 */
 #define VR_NET_HALF       0x5000     /* 0.5 * 2.5 */
 #define VR_NET_VERT       6881       /* 0.75 * 1.4 / 2.5 = 0.42 */
@@ -110,6 +123,7 @@ LONG g_vr_peds = 256;               /* ped limits: area x crowd (2027 gameplay: 
 static LONG g_sp_half = 0x2000, g_sp_vert = 0x3000, g_sp_two = 0x8000, g_sp_area = 256;   /* single player wish */
 static int g_vr_state;               /* 0 off, 1 patched (constants not checked yet), 2 on, -1 constants differ */
 static int g_vr_was_net = -1;
+static int g_traffic_ok, g_traffic_cap = 16;   /* traffic limit patched / the limit written into the code now */
 
 /* ---------------------------------------------------------------- patching */
 
@@ -181,6 +195,22 @@ static double read_input(void)
 
 /* ---------------------------------------------------------------- simulation range */
 
+/* writes the traffic limit into the four checks (game thread: before a tick or in Player::Service) */
+static void vr_set_traffic(int cap)
+{
+    if (!g_traffic_ok || cap == g_traffic_cap) return;
+    static const DWORD at[4] = { VA_TRAFFIC_SPARE, VA_TRAFFIC_ALLOC, VA_TRAFFIC_SPAWN, VA_TRAFFIC_MAKE };
+    for (int i = 0; i < 4; i++) {
+        BYTE *imm = (BYTE *)(ULONG_PTR)(at[i] + 2);
+        DWORD old;
+        VirtualProtect(imm, 1, PAGE_EXECUTE_READWRITE, &old);
+        *imm = (BYTE)(i == 0 ? cap - 1 : cap);
+        VirtualProtect(imm, 1, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), imm, 1);
+    }
+    g_traffic_cap = cap;
+}
+
 /* the values the patched code reads: fixed in network games, this screen's wish in single player */
 static void vr_refresh(void)
 {
@@ -194,18 +224,21 @@ static void vr_refresh(void)
     }
     if (g_vr_state != 2) {           /* the original numbers */
         g_vr_half = 0x2000; g_vr_vert = 0x3000; g_vr_two = 0x8000; g_vr_area = 256; g_vr_peds = 256;
+        vr_set_traffic(16);
         return;
     }
     int net = G_NETGAME != 0;
     if (net) { g_vr_half = VR_NET_HALF; g_vr_vert = VR_NET_VERT; g_vr_two = VR_NET_TWO; g_vr_area = VR_NET_AREA; }
     else { g_vr_half = g_sp_half; g_vr_vert = g_sp_vert; g_vr_two = g_sp_two; g_vr_area = g_sp_area; }
     g_vr_peds = gameplay_active() ? (LONG)(g_vr_area * CROWD + 0.5) : g_vr_area;   /* same on every machine: network games always on */
+    int cap = (int)((16 * g_vr_area + 128) >> 8);   /* integers only: the same on every machine */
+    vr_set_traffic(cap < 16 ? 16 : cap > VR_TRAFFIC_MAX ? VR_TRAFFIC_MAX : cap);
     static LONG logged_half;
     if (net != g_vr_was_net || (!net && labs(g_vr_half - logged_half) >= 0x800)) {   /* single player: steps of 0.25 */
         g_vr_was_net = net;
         logged_half = g_vr_half;
-        gl_log("zoom: simulation range %s: x %.2f, y %.2f", net ? "network (fixed)" : "single player",
-               g_vr_half / (double)0x2000, g_vr_vert * (g_vr_half / (double)0x2000) / 0x3000);
+        gl_log("zoom: simulation range %s: x %.2f, y %.2f, traffic %d cars", net ? "network (fixed)" : "single player",
+               g_vr_half / (double)0x2000, g_vr_vert * (g_vr_half / (double)0x2000) / 0x3000, g_traffic_cap);
     }
 }
 
@@ -224,7 +257,15 @@ static void vr_wish(int w, int h, double z)
     g_sp_area = (LONG)(256 * fx * fy + 0.5);
 }
 
-static void vr_before_tick(void) { vr_refresh(); }
+static void vr_before_tick(void)
+{
+    vr_refresh();
+    static DWORD n;
+    if (g_test && g_traffic_ok && ++n % 250 == 0) {   /* test mode: how full the traffic limit is */
+        BYTE *cm = *(BYTE **)(ULONG_PTR)0x5E4CA4;     /* CarManager */
+        if (cm) gl_log("zoom: traffic cars %ld of %d", *(LONG *)(cm + 0x28) + *(LONG *)(cm + 0x40), g_traffic_cap);
+    }
+}
 
 /* replaces "sar edx,3; mov eax,edx; xor ecx,ecx; shr eax,1Fh; add edx,eax" (edx = density / 25) at 0x441049:
    the same, then times the area factor */
@@ -334,6 +375,15 @@ static void vr_install(void)
     patch_push(VA_VIEW_VERT_PUSH, VA_K_VIEW_VERT, &g_vr_vert, "simulation range: in view height");
     write_code(VA_PED_CAP, cap_orig, cap_new, sizeof cap_orig, "simulation range: peds per screen");
     write_code(VA_MAX_DUMMIES, max_orig, max_new, sizeof max_orig, "simulation range: dummy peds");
+    static const BYTE t_spare[] = { 0x83, 0xF9, 0x0F }, t_cmp[] = { 0x83, 0xF9, 0x10 };
+    static const BYTE je1[] = { 0x74, 0x19 }, jge1[] = { 0x7D, 0x19 };
+    static const BYTE je2[] = { 0x0F, 0x84, 0x8F, 0x03, 0x00, 0x00 }, jge2[] = { 0x0F, 0x8D, 0x8F, 0x03, 0x00, 0x00 };
+    if (!memcmp((void *)VA_TRAFFIC_SPARE, t_spare, 3) && !memcmp((void *)VA_TRAFFIC_ALLOC, t_cmp, 3) && !memcmp((void *)VA_TRAFFIC_SPAWN, t_cmp, 3) &&
+        !memcmp((void *)VA_TRAFFIC_MAKE, t_cmp, 3) && !memcmp((void *)VA_TRAFFIC_JE1, je1, 2) && !memcmp((void *)VA_TRAFFIC_JE2, je2, 6)) {
+        write_code(VA_TRAFFIC_JE1, je1, jge1, 2, "traffic limit: >= in SpawnTrafficCar");
+        write_code(VA_TRAFFIC_JE2, je2, jge2, 6, "traffic limit: >= in MakeTrafficForCurrCamera");
+        g_traffic_ok = 1;
+    } else gl_log("zoom: traffic limit not patched (bytes differ)");
     gl_log("zoom: simulation range follows the view (network games: fixed x 2.5, y 1.4)");
     return;
 unknown:

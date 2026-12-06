@@ -289,7 +289,9 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
       camera's 4:3 rectangle. That rectangle (and the scripts' on-screen check) now grows with the view, the ped
       limits with its area (mod/dplay/zoom.c, simulation range); network games use one fixed size (x 2.5, y 1.4),
       LAN sync test in sync. User to check on 3440x1440, single player and network
-- [ ] Traffic density on wide views: car limits were not scaled with the larger range (check if streets look empty)
+- [x] Traffic density on wide views: the 16-car traffic limit (all players together) now grows with the range
+      (16 x area, at most 40; network games 40), zoom.c. Peter saw empty streets after racing into a new area.
+      Single player 21:9: 27-40 traffic cars instead of 16; LAN test in sync. User to check traffic after a fast drive
 - [x] A city that stays (2026-12-06, mod/dplay/persist.c): cars the game would remove off screen (traffic, empty
       cars, wrecks) become an uncounted car kind and are kept, up to 80, the farthest goes first; pedestrians and
       bodies on foot keep their off-screen counter below the game's limit and no longer count against the
