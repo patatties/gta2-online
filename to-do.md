@@ -478,3 +478,17 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       Video tab is hidden: the boxes need the room (the FPS counter switch was already under it)
 - [ ] Test point for the user (0.4.23): set the log folder on your own PC to a OneDrive folder, start a game, and
       check that gta2-online.log shows up there
+- [x] Weapon pickups that never come back (the user, 0.4.29): not reproduced. Every respawning pickup is a script
+      generator (GeneratorPool 0x5EBB30, 120 x 0x2C; Generator::Service 0x45E240); a new pickup is only made when
+      no sprite touches the spot. Background test on Downtown with every mod on: player 1 walked onto each of the
+      5 machine gun generators (type 201, mode 2), collected it and went 3 blocks away; all 5 spawned again after
+      452-454 ticks (15 s), 0 failed tries, limited objects 0/360. A machine gun dropped by a killed ped or given
+      by a mission never comes back, in the original too. pickups.c now logs (read only, lockstep-safe) the
+      generator list, every failed spawn of an empty generator with what stands there, every respawn after a gap,
+      generators the script switches off, and a minute summary. Test: GTA2_TEST_PICKUP=<s>,
+      GTA2_TEST_PICKUP_TYPE=201, GTA2_TEST_PICKUP_WALK=1. tick.c: room for 16 tick functions (normal play now has
+      9 before-functions; the 9th was silently dropped, which would have switched persist.c off)
+- [ ] Test point for the user (0.4.29): if a weapon does not come back, send gta2-online.log; the "pickups:" lines
+      show whether that spot is a generator and why it failed
+- [ ] Network map (LAN test, 112 generators): generator 30 (type 231 at 55.5,204.5,5) never spawns, nothing of
+      ours stands there (blocked from tick 4 on, probably a map object; check against the original)

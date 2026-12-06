@@ -58,6 +58,8 @@ void police_init(void);
 
 /* persist.c: cars, wrecks, peds and bodies outside the view are kept until the room is needed (gta2.exe 9.6f) */
 void persist_init(void);
+/* pickups.c: read-only monitor of the respawning pickups (script generators) */
+void pickups_init(void);
 extern LONG g_persist_extra_dummies;
 BOOL zoom_dummy_limit_patched(void);   /* zoom.c: the pedestrian limit patch that adds g_persist_extra_dummies */
 

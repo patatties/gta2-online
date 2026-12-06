@@ -10,7 +10,7 @@
 
 #define A_CALL_GAME_EXEC 0x461937      /* call Game::ExecuteGame in ExecuteGame 0x461930 */
 #define A_GAME_EXEC      0x45C3B0      /* bool __thiscall Game::ExecuteGame(Game*) */
-#define MAX_FN 8
+#define MAX_FN 16                      /* normal play registers 9 before-functions (0.4.29) */
 
 typedef BYTE (__thiscall *GameExec_t)(void *);
 
@@ -50,7 +50,11 @@ static BOOL install(void)
 BOOL tick_add(TickFn before, TickFn after)
 {
     if (!install()) return FALSE;
-    if (before && g_nbefore < MAX_FN) g_before[g_nbefore++] = before;
-    if (after && g_nafter < MAX_FN) g_after[g_nafter++] = after;
+    if ((before && g_nbefore >= MAX_FN) || (after && g_nafter >= MAX_FN)) {
+        gl_log("tick: no room for another tick function (MAX_FN %d)", MAX_FN);
+        return FALSE;
+    }
+    if (before) g_before[g_nbefore++] = before;
+    if (after) g_after[g_nafter++] = after;
     return TRUE;
 }
