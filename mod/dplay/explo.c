@@ -19,7 +19,8 @@
  *   3. Fire lights its surroundings: every fire sprite (explosion particles and flash, burning cars, molotov flames,
  *      flamethrower; type 8 drawn additive) is a light source, and so are the flames on a burning person (a fire
  *      object, model 197, attached to the ped: a type-4 sprite drawn half-transparent), so someone set alight runs
- *      through the street like a small torch for the seconds it burns. After the world is drawn and before
+ *      through the street like a bright torch for the seconds it burns (its own light: the fire light twice at
+ *      full strength plus an additive orange halo, so it also shows on light surfaces by day). After the world is drawn and before
  *      the HUD, the sources of this frame are merged into at most MAX_LIGHTS lights and each is drawn as a soft
  *      round light that brightens what is under it in proportion to its own colour (blend DESTCOLOR/ONE: dark stays
  *      dark, lit surfaces glow orange), flickering a little. No ray tracing: a few quads a frame.
@@ -483,7 +484,8 @@ static void *pic_tex(int set, int f)
 #define MAX_SRC     256
 #define MAX_LIGHTS  24
 typedef struct { float x, y, r, i, m; int ember; } Light;   /* centre, fire size, strength, reach in fire sizes;
-                                                             * ember: a cigarette tip (small steady red glow) */
+                                                             * ember: 1 a cigarette tip (small steady red glow),
+                                                             * 2 a burning person (a bright torch) */
 static Light g_src[MAX_SRC];                     /* this frame's fire */
 static int g_nsrc;
 static void *g_light_tex, *g_ember_tex;
@@ -581,14 +583,15 @@ static void draw_lights(void)
     if (!g_lights_on || !n) return;
     if (!g_light_tex && !g_light_failed) make_light_tex();
     if (!g_light_tex) return;
-    BOOL embers = FALSE;
+    BOOL embers = FALSE, burning = FALSE;
     /* merge: a source inside an existing light's half radius joins it */
     Light L[MAX_LIGHTS];
     int nl = 0;
     for (int i = 0; i < n; i++) {
         const Light *s = &src[i];
         int j;
-        if (s->ember) { embers = TRUE; continue; }  /* drawn on their own, after the fire */
+        if (s->ember == 1) { embers = TRUE; continue; }  /* drawn on their own, after the fire */
+        if (s->ember == 2) { burning = TRUE; continue; }
         for (j = 0; j < nl; j++) {
             float dx = s->x - L[j].x, dy = s->y - L[j].y, rr = (L[j].r > s->r ? L[j].r : s->r) * 0.6f;
             if (dx * dx + dy * dy < rr * rr) break;
@@ -623,12 +626,49 @@ static void draw_lights(void)
         draw_fan(dev, v);
         g_st.lights++;
     }
-    if (embers && !g_ember_tex && !g_ember_failed) make_ember_tex();
+    if ((embers || burning) && !g_ember_tex && !g_ember_failed) make_ember_tex();
+    if (burning) {
+        /* a burning person: a bright torch, also in daylight. Twice the fire light at full strength (what is under
+         * it gets up to about 3x brighter, warm), then an additive orange halo that shows on light surfaces too
+         * (multiplying a nearly white street changes little). Several pieces of one burning person: one light each,
+         * close ones merge first so a person does not get brighter for having more flame sprites */
+        Light B[MAX_LIGHTS];
+        int nb = 0;
+        for (int i = 0; i < n; i++) {
+            const Light *s = &src[i];
+            if (s->ember != 2) continue;
+            int j;
+            for (j = 0; j < nb; j++) {
+                float dx = s->x - B[j].x, dy = s->y - B[j].y, rr = (B[j].r > s->r ? B[j].r : s->r);
+                if (dx * dx + dy * dy < rr * rr) break;
+            }
+            if (j < nb) { if (s->r > B[j].r) B[j].r = s->r; }
+            else if (nb < MAX_LIGHTS) B[nb++] = *s;
+        }
+        for (int pass = 0; pass < 3; pass++) {
+            if (pass == 2 && !g_ember_tex) break;
+            set_ours(dev, pass < 2 ? g_light_tex : g_ember_tex, pass < 2 ? BL_LIGHT : BL_ADD);
+            for (int j = 0; j < nb; j++) {
+                Light *l = &B[j];
+                float fl = flicker(t, (int)(l->x / 64) * 31 + (int)(l->y / 64) + 7);
+                float rad = pass < 2 ? l->r * l->m : l->r * 2.6f;
+                float k = pass < 2 ? fl : 0.55f * fl;
+                if (k > 1) k = 1;
+                int R = (int)(255 * k), G = (int)((pass < 2 ? 150 : 120) * k), B_ = (int)((pass < 2 ? 60 : 35) * k);
+                DWORD c = 0xFF000000u | (DWORD)R << 16 | (DWORD)G << 8 | (DWORD)B_;
+                Vert v[4] = {
+                    { l->x - rad, l->y - rad, 0, 1, c, 0, 0, 0 }, { l->x + rad, l->y - rad, 0, 1, c, 0, 1, 0 },
+                    { l->x + rad, l->y + rad, 0, 1, c, 0, 1, 1 }, { l->x - rad, l->y + rad, 0, 1, c, 0, 0, 1 } };
+                draw_fan(dev, v);
+                if (pass == 0) g_st.lights++;
+            }
+        }
+    }
     if (embers && g_ember_tex) {
         set_ours(dev, g_ember_tex, BL_LIGHT);
         for (int i = 0; i < n; i++) {
             const Light *l = &src[i];
-            if (!l->ember) continue;
+            if (l->ember != 1) continue;
             float rad = l->r;
             /* dim red: what is under it gets at most about 45% redder, little green/blue (a warm, not orange glow) */
             DWORD c = 0xFF000000u | 115u << 16 | 18u << 8 | 8u;
@@ -749,7 +789,11 @@ void __stdcall explo_quad(int flags, void *tex, Vert *v, int colour)
         /* the flames on a burning person: a fire object (model 197) attached to the ped's sprite, a code_obj1 sprite
          * (type 4) drawn half-transparent, not additive; the person lights the street around it like a small torch */
         BYTE *obj = *(BYTE **)(spr + SPR_OBJ);
-        if (obj && *(int *)(obj + OBJ_MODEL) == OBJ_FIRE) { add_source(v, 1.25f, 4.5f); g_st.burning++; }
+        if (obj && *(int *)(obj + OBJ_MODEL) == OBJ_FIRE && g_nsrc < MAX_SRC) {
+            add_source(v, 1, 4.5f);
+            if (g_nsrc && g_src[g_nsrc - 1].ember == 0) g_src[g_nsrc - 1].ember = 2;
+            g_st.burning++;
+        }
         q(flags, tex, v, colour);
         return;
     }
