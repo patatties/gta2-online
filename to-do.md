@@ -508,7 +508,8 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       every failed spawn with what stands there, respawns after a gap, generators switched off, the one-off pickups
       and when one is taken. Tests: GTA2_TEST_PICKUP=<s>, _TYPE=201, _WALK=1 (generator), _LOOSE=1 (one-off).
       tick.c: room for 16 tick functions (0.4.29: normal play has 9 before-functions, the 9th was dropped silently)
-- [ ] Idea (not asked): one-off weapon pickups in single player could come back after a while (a 2027 option)
+- [x] Idea (not asked): one-off weapon pickups in single player could come back after a while (a 2027 option).
+      Declined by the user (2026-12-06): keep the original behaviour (they come back only on level start / loading a save)
 - [ ] Test point for the user (0.4.29): if a weapon does not come back, send gta2-online.log; the "pickups:" lines
       show whether that spot is a generator and why it failed
 - [ ] Network map (LAN test, 112 generators): generator 30 (type 231 at 55.5,204.5,5) never spawns, nothing of
