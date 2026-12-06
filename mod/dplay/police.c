@@ -245,6 +245,8 @@ static BOOL seen_by_any(LONG x, LONG y, LONG m)
     return FALSE;
 }
 
+BOOL police_seen_by_any(LONG x, LONG y, LONG m) { return seen_by_any(x, y, m); }
+
 /* each player's camera centre over the last HIST ticks (taken before every tick: game state only): which way they go */
 #define HIST 32
 #define MAX_PL 8

@@ -19,6 +19,9 @@
  *   nothing counts, so traffic around the players goes on as before; its unseen counter is held below 130.
  *   At most KEEP_CARS_MAX kept cars: above that the one farthest from every player gets kind KIND_EVICT and
  *   the game removes it its own way (it never despawns while someone sees it).
+ * - Empty cars and wrecks are not kept: once they are GONE_MARGIN blocks outside every player's largest picture
+ *   (police.c: the widest screen at the furthest zoom in a network game) they get KIND_EVICT and the game removes
+ *   them, as the original did at 5 blocks past its smaller camera bounds; nothing disappears in anyone's picture.
  * - Pedestrians and bodies on foot that would be removed have their off-screen counter held at KEEP_PED_TICKS.
  *   They no longer count against the pedestrian limit (g_persist_extra_dummies, added by zoom.c), so the
  *   streets around the players fill as before. When the ped pool (200) has fewer than POOL_SPARE free
@@ -32,6 +35,7 @@
 
 #define KEEP_CAR_TICKS  100     /* unseen ticks after which a car the game would remove is kept (game: 130) */
 #define KEEP_CARS_MAX   80      /* kept cars (car pool: 306) */
+#define GONE_MARGIN     5       /* blocks: empty cars and wrecks go once this far outside every largest picture (game: 5 past the bounds) */
 #define KEEP_PED_TICKS  35      /* off-screen counter of a kept ped (game: 40, 100, 200) */
 #define PED_POOL        200
 #define POOL_SPARE      40      /* free ped places kept for spawns, police, drivers */
@@ -75,7 +79,7 @@ typedef void (__fastcall *KindFn_t)(void *self, void *edx, int kind);
 
 LONG g_persist_extra_dummies;      /* read by zoom.c's dummy limit patch */
 static short g_ped_limit = 40;     /* the game's own dummy off-screen time (read at the first tick) */
-static DWORD g_evicted_cars, g_evicted_peds;
+static DWORD g_evicted_cars, g_evicted_peds, g_gone_cars, g_gone_seen;
 
 /* distance in whole blocks (Chebyshev) from (x, y) to the nearest player's camera rectangle; 0 inside */
 static LONG far_from_players(LONG x, LONG y)
@@ -130,6 +134,10 @@ static void persist_tick(void)
     LONG far_d = -1, far_d_people = -1;
     int guard = 0;
     for (BYTE *c = *(BYTE **)(carpool + POOL_FIRST); c && guard < LIST_MAX; c = *(BYTE **)(c + CAR_NEXT), guard++) {
+        if (*(int *)(c + CAR_DESPAWN) == 5 && *(int *)(c + CAR_KIND) == KIND_EVICT && *(BYTE **)(c + CAR_SPRITE)) {
+            BYTE *s = *(BYTE **)(c + CAR_SPRITE);   /* test check: removed this tick, must be out of every picture */
+            if (police_seen_by_any(*(LONG *)(s + SPR_X), *(LONG *)(s + SPR_X + 4), 0)) g_gone_seen++;
+        }
         if (*(int *)(c + CAR_DESPAWN) != 1) continue;
         int kind = *(int *)(c + CAR_KIND);
         if (kind == KIND_EVICT) continue;
@@ -140,9 +148,16 @@ static void persist_tick(void)
             ((KindFn_t)VA_DEC_KIND)(carmgr, NULL, kind);
             ((KindFn_t)VA_INC_KIND)(c, NULL, KIND_KEPT);
         }
+        BYTE *spr = *(BYTE **)(c + CAR_SPRITE);
+        /* empty cars and wrecks go as in the original game, but only out of everyone's render range */
+        if (spr && !car_has_people(c) && !police_seen_by_any(*(LONG *)(spr + SPR_X), *(LONG *)(spr + SPR_X + 4), GONE_MARGIN << 14)) {
+            *(int *)(c + CAR_KIND) = KIND_EVICT;
+            *unseen = 129;                  /* the game marks it next tick and removes it unseen */
+            g_gone_cars++;
+            continue;
+        }
         if (*unseen > KEEP_CAR_TICKS) *unseen = KEEP_CAR_TICKS;
         kept_cars++;
-        BYTE *spr = *(BYTE **)(c + CAR_SPRITE);
         if (!spr) continue;
         LONG d = far_from_players(*(LONG *)(spr + SPR_X), *(LONG *)(spr + SPR_X + 4));
         if (d > far_d) { far_d = d; far_car = c; }
@@ -192,8 +207,8 @@ static void persist_tick(void)
 
     static DWORD n;
     if (++n % 1800 == 0)
-        gl_log("persist: kept cars %d, kept peds %d, peds %d/%d, removed for room: cars %lu, peds %lu",
-               kept_cars, extra, peds, PED_POOL, g_evicted_cars, g_evicted_peds);
+        gl_log("persist: kept cars %d, kept peds %d, peds %d/%d, removed for room: cars %lu, peds %lu, empty cars and wrecks gone out of sight %lu (in sight %lu)",
+               kept_cars, extra, peds, PED_POOL, g_evicted_cars, g_evicted_peds, g_gone_cars, g_gone_seen);
 }
 
 void persist_init(void)

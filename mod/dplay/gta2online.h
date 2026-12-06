@@ -55,6 +55,7 @@ void __stdcall widehud_text(DWORD str, LONG x, LONG y, DWORD font, DWORD a5, DWO
 
 /* police.c: cop cars, pursuit crews and roadblocks appear far outside the picture (gta2.exe 9.6f) */
 void police_init(void);
+BOOL police_seen_by_any(LONG x, LONG y, LONG m);   /* could any player see (x, y): largest picture plus m (Fix16) */
 
 /* persist.c: cars, wrecks, peds and bodies outside the view are kept until the room is needed (gta2.exe 9.6f) */
 void persist_init(void);
