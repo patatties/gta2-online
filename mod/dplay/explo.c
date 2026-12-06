@@ -16,8 +16,10 @@
  *      picture in one of 8 orientations (from its sprite id), so the cloud no longer repeats one blob.
  *   2. Between two frames the next one fades in while the current one fades out (weights adding up to one), in
  *      every drawn frame (60 per second with fps.c). The last frame fades out instead of vanishing.
- *   3. Fire lights its surroundings: every fire sprite (explosion particles and flash, burning cars and people,
- *      molotov flames, flamethrower; type 8 drawn additive) is a light source. After the world is drawn and before
+ *   3. Fire lights its surroundings: every fire sprite (explosion particles and flash, burning cars, molotov flames,
+ *      flamethrower; type 8 drawn additive) is a light source, and so are the flames on a burning person (a fire
+ *      object, model 197, attached to the ped: a type-4 sprite drawn half-transparent), so someone set alight runs
+ *      through the street like a small torch for the seconds it burns. After the world is drawn and before
  *      the HUD, the sources of this frame are merged into at most MAX_LIGHTS lights and each is drawn as a soft
  *      round light that brightens what is under it in proportion to its own colour (blend DESTCOLOR/ONE: dark stays
  *      dark, lit surfaces glow orange), flickering a little. No ray tracing: a few quads a frame.
@@ -33,7 +35,9 @@
  * On with GTA2 Manager > Video > "Smoother textures" (the same switch as the textures); GTA2_EXPLO=0 / 1 overrides it
  * for A/B tests, GTA2_FIRELIGHT=0 turns the lights off. Test mode: GTA2_TEST_EXPLODE=<type>[,<type>...] (19 item,
  * 20 large, 18 small, 5 molotov fire, 4 car fire) sets one off 2 blocks east of player 0 at tick 200 and every 200
- * ticks after it, the types in turn; GTA2_TEST_SHOTS=<folder> adds screenshots at fixed times after each. */
+ * ticks after it, the types in turn (GTA2_TEST_EXPLODE_DX=<blocks> moves it, 0 = on the player); GTA2_TEST_SHOTS=<folder>
+ * adds screenshots at fixed times after each. GTA2_TEST_BURN=<ticks> sets player 0 on fire (Ped::SetOnFire) every
+ * <ticks> from tick 300. */
 #include "gta2online.h"
 #include <math.h>
 #include <string.h>
@@ -48,7 +52,11 @@
 #define VA_OBJ5C      0x665788   /* Object_5C*: object manager */
 #define VA_EXPLODE    0x485540   /* Object* __thiscall Object_5C::CreateExplosion(x, y, z, Ang16, kind, ped id) */
 #define VA_GAME       0x5EB4FC
+#define VA_SETONFIRE  0x435E90   /* void __thiscall Ped::SetOnFire(): bOnFire, attaches a fire object (197) to the Char */
 
+#define SPR_OBJ    0x08          /* Object* for object sprites (type 1, 4, 5) */
+#define OBJ_MODEL  0x18          /* Object: s32 model (object definition) */
+#define OBJ_FIRE   197           /* the fire attached to a burning person (Char::DrawFlamesAndStartScreamTimer) */
 #define SPR_ID     0x20          /* s16 instance id */
 #define SPR_NUM    0x22          /* s16 sprite number within its type */
 #define SPR_REMAP  0x24
@@ -81,9 +89,9 @@ BYTE *g_explo_spr;               /* the sprite Sprite::Draw is drawing (set by t
 static BOOL g_on, g_lights_on;
 static int g_uploading;
 static volatile DWORD g_tick;
-static int g_test_kinds[8], g_test_n, g_test_i;
+static int g_test_kinds[8], g_test_n, g_test_i, g_test_dx = 2, g_test_burn;
 static DWORD g_hud_next;         /* what the Hud::DrawGui call went to before us */
-static struct { DWORD quads, faded, ours, misses, lights, srcs, embers; } g_st;
+static struct { DWORD quads, faded, ours, misses, lights, srcs, embers, burning; } g_st;
 
 int explo_uploading(void) { return g_uploading; }
 
@@ -737,6 +745,14 @@ void __stdcall explo_quad(int flags, void *tex, Vert *v, int colour)
     BYTE *spr = g_explo_spr;
     if (g_sprlog && v) sprlog(spr, flags, tex, v);
     BYTE *defs = *(BYTE **)VA_OBJDEFS;
+    if (g_on && spr && tex && v && *(int *)(spr + SPR_TYPE) == 4) {
+        /* the flames on a burning person: a fire object (model 197) attached to the ped's sprite, a code_obj1 sprite
+         * (type 4) drawn half-transparent, not additive; the person lights the street around it like a small torch */
+        BYTE *obj = *(BYTE **)(spr + SPR_OBJ);
+        if (obj && *(int *)(obj + OBJ_MODEL) == OBJ_FIRE) { add_source(v, 1.25f, 4.5f); g_st.burning++; }
+        q(flags, tex, v, colour);
+        return;
+    }
     if (!g_on || !spr || !tex || !v || !defs || *(int *)(spr + SPR_TYPE) != 8 || spr[SPR_ZOOM]) { q(flags, tex, v, colour); return; }
     int num = *(short *)(spr + SPR_NUM), rel = num - *(short *)(defs + 0x8CA4), f, set;
     if (rel >= 20 && rel <= 35) { f = rel - 20; set = 0; }
@@ -862,13 +878,19 @@ static void before_tick(void)
         void *mgr = *(void **)VA_OBJ5C;
         if (ped && mgr) {
             int kind = g_test_kinds[g_test_i++ % g_test_n];
-            void *o = ((Explode_t)VA_EXPLODE)(mgr, *(LONG *)(ped + 0x1AC) + 2 * 0x4000, *(LONG *)(ped + 0x1B0), *(LONG *)(ped + 0x1B4),
+            void *o = ((Explode_t)VA_EXPLODE)(mgr, *(LONG *)(ped + 0x1AC) + g_test_dx * 0x4000, *(LONG *)(ped + 0x1B0), *(LONG *)(ped + 0x1B4),
                                               0, kind, 0);
             gl_log("explo test: explosion %d at tick %lu: %p", kind, g_tick, o);
             g_last_boom = g_tick; g_last_kind = kind;
         }
     }
+    if (g_test_burn && g_tick >= 300 && g_tick % g_test_burn == 0) {   /* test: player 0 catches fire */
+        BYTE *game = *(BYTE **)VA_GAME, *pl = game ? *(BYTE **)(game + 4) : NULL;
+        BYTE *ped = pl ? *(BYTE **)(pl + 0x2C4) : NULL;
+        if (ped) { ((ThisNoArgs)VA_SETONFIRE)(ped, NULL); gl_log("explo test: player set on fire at tick %lu", g_tick); }
+    }
     if (g_tick % 1800 == 0 && g_st.embers) gl_log("explo: cigarette glow in %lu frames", g_st.embers);
+    if (g_tick % 1800 == 0 && g_st.burning) gl_log("explo: burning ped light in %lu frames", g_st.burning);
     if (g_tick % 1800 == 0 && (g_st.quads || g_st.lights)) {
         gl_log("explo: %lu explosion quads (%lu with new pictures, %lu fading, %lu untracked), %lu fire light sources -> %lu lights",
                g_st.quads, g_st.ours, g_st.faded, g_st.misses, g_st.srcs, g_st.lights);
@@ -909,6 +931,9 @@ void explo_init(void)
             while (*s && *s != ',') s++;
             if (*s == ',') s++;
         }
+    if (g_test_n && GetEnvironmentVariableA("GTA2_TEST_EXPLODE_DX", v, sizeof v)) g_test_dx = atoi(v);
+    if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_BURN", v, sizeof v))
+        g_test_burn = atoi(v);                      /* every N ticks */
     if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_SPRLOG", v, sizeof v) && v[0] == '1')
         g_sprlog = TRUE;
     if (g_test_n && GetEnvironmentVariableA("GTA2_TEST_SHOTS", g_shot_dir, sizeof g_shot_dir)) {

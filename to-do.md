@@ -427,6 +427,14 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       range and a chain of explosions. pools.c makes both 4x larger where they are built (0x4471B0, constructors
       0x4468C0 / 0x4468F0) and logs the fewest free per minute (test drive at zoom 2: 13.4k of 16k nodes free).
       Also confirmed by the same log: 60 draws/s at 30 ticks/s on the user's PC since 0.4.17
+- [x] Someone set alight (flamethrower, molotov) should give off light for the seconds they still run (0.4.34, the
+      user). The flames on a burning person are not a type-8 fire sprite: Ped::SetOnFire (0x435E90) makes a fire
+      object (model 197) and attaches it to the ped's sprite; it is drawn as a type-4 (code_obj1) sprite, half
+      transparent (flags 0x2180), so the fire lights skipped it. explo.c now adds a light source for every sprite
+      whose object (Sprite+0x08) is model 197: warm flickering light, about 2 blocks around the person, drawn with
+      the other fire lights, so a running burning ped lights the street like a small torch. Drawing only. Follows
+      "Smoother textures" / GTA2_FIRELIGHT. Test: GTA2_TEST_BURN=<ticks> sets player 0 on fire (log "explo: burning
+      ped light in N frames"); GTA2_TEST_EXPLODE_DX moves the test explosion
 - [x] The cigarette of the idling player should cast a little red light on the ground, with the glowing tip
       (0.4.33, the user). Found with the test probe GTA2_TEST_SPRLOG=1 (explo.c logs every sprite first drawn after
       tick 300): the tip is a 1x1 red type-8 sprite, object definition 112 base +3, drawn solid next to the head
