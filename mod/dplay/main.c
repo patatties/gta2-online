@@ -34,6 +34,46 @@ void gl_log(const char *fmt, ...)
     LeaveCriticalSection(&g_log_lock);
 }
 
+/* The log normally sits next to the settings (Documents\My Games\GTA2, or the game folder). GTA2 Manager can
+ * point it to another folder (setting LogFolder, e.g. a OneDrive folder so a developer can read it). */
+static char g_log_dir[MAX_PATH];
+
+const char *gl_log_default_dir(void) { return g_log_dir; }
+
+static void log_trim(const char *path)       /* keep the log small */
+{
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (GetFileAttributesExA(path, GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 2u << 20) DeleteFileA(path);
+}
+
+void gl_log_folder_apply(void)
+{
+    char dir[MAX_PATH], path[MAX_PATH];
+    portreg_get_own_str("LogFolder", dir, sizeof dir);
+    char t[4];                                   /* test runs keep their log in the test folder */
+    if (GetEnvironmentVariableA("GTA2_TEST", t, sizeof t) && t[0] == '1' &&
+        !(GetEnvironmentVariableA("GTA2_TEST_LOGFOLDER", t, sizeof t) && t[0] == '1')) dir[0] = 0;
+    size_t n = strlen(dir);
+    while (n > 3 && (dir[n - 1] == '\\' || dir[n - 1] == '/')) dir[--n] = 0;
+    if (n) CreateDirectoryA(dir, NULL);          /* fine if it already exists */
+    DWORD at = n ? GetFileAttributesA(dir) : INVALID_FILE_ATTRIBUTES;
+    if (n && at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY))
+        snprintf(path, sizeof path, "%s%sgta2-online.log", dir, dir[n - 1] == '\\' ? "" : "\\");
+    else {
+        if (n) gl_log("log folder %s not usable, log stays here", dir);
+        snprintf(path, sizeof path, "%s\\gta2-online.log", g_log_dir);
+    }
+    EnterCriticalSection(&g_log_lock);
+    BOOL moved = _stricmp(path, g_log) != 0;
+    LeaveCriticalSection(&g_log_lock);
+    if (!moved) return;
+    gl_log("log continues in %s", path);
+    log_trim(path);
+    EnterCriticalSection(&g_log_lock);
+    lstrcpynA(g_log, path, sizeof g_log);
+    LeaveCriticalSection(&g_log_lock);
+}
+
 /* ---------------------------------------------------------------- COM: DirectPlay objects */
 
 static const GUID CLSID_DirectPlay_ = { 0xD1EB6D20, 0x8923, 0x11D0, { 0x9D, 0x97, 0x00, 0xA0, 0xC9, 0x0A, 0x43, 0xCB } };
@@ -115,19 +155,20 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         char *slash = strrchr(g_game_dir, '\\');
         if (slash) *slash = 0;
         const char *saves = vfs_saves_dir();      /* single exe: log and settings in Documents\My Games\GTA2 */
-        snprintf(g_log, sizeof g_log, "%s\\gta2-online.log", saves ? saves : g_game_dir);
+        lstrcpynA(g_log_dir, saves ? saves : g_game_dir, sizeof g_log_dir);
+        snprintf(g_log, sizeof g_log, "%s\\gta2-online.log", g_log_dir);
         char exe[MAX_PATH];
         GetModuleFileNameA(NULL, exe, sizeof exe);
         const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
         lstrcpynA(g_proc, base, sizeof g_proc);
-        WIN32_FILE_ATTRIBUTE_DATA fa;              /* keep the log small */
-        if (GetFileAttributesExA(g_log, GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 2u << 20) DeleteFileA(g_log);
-        gl_log("gta2-online %s loaded, game folder %s", GTA2_VERSION, g_game_dir);
+        log_trim(g_log);
 
         AddVectoredExceptionHandler(1, fault_logger);
         ses_init();
         vfs_init();
         portreg_init(saves ? saves : g_game_dir);
+        gl_log_folder_apply();          /* the settings are read now: the log may go to the chosen folder */
+        gl_log("gta2-online %s loaded, game folder %s", GTA2_VERSION, g_game_dir);
         unlock_levels(saves ? saves : g_game_dir);
         real_CoCreateInstance = hooks_original("ole32.dll", "CoCreateInstance");
         static const HookDef com[] = { { "ole32.dll", "CoCreateInstance", (void *)h_CoCreateInstance } };

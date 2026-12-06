@@ -436,3 +436,11 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       the game in network games. Drawn with the game's chat font after DrawChatMessages (call 0x4CA504). LAN test:
       lines both ways, pad quick message, Esc without quit prompt, -Sync in sync. GTA2_CHAT=0 turns it off
 - [ ] Test point for the user (0.4.22): chat in a Steam game; a key bound to T in GTA2 Manager would open the chat
+- [x] Log folder setting (0.4.23, the user: so the development laptop can read his logs through OneDrive). GTA2
+      Manager > Video > "Log file": Change... picks a folder (Windows folder picker), Default goes back. Saved as
+      LogFolder (text) in our key of the settings file, so it stays across updates; the manager and every game start
+      log there (main.c gl_log_folder_apply, right after portreg_init). A folder that cannot be made keeps the log in
+      the default place. Test runs ignore it unless GTA2_TEST_LOGFOLDER=1. The GTA2 picture at the bottom of the
+      Video tab is hidden: the boxes need the room (the FPS counter switch was already under it)
+- [ ] Test point for the user (0.4.23): set the log folder on your own PC to a OneDrive folder, start a game, and
+      check that gta2-online.log shows up there

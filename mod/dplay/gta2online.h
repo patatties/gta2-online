@@ -20,6 +20,8 @@
 extern char g_game_dir[MAX_PATH];
 extern HMODULE g_self;
 void gl_log(const char *fmt, ...);
+void gl_log_folder_apply(void);         /* main.c: log to the LogFolder setting (GTA2 Manager), else the default */
+const char *gl_log_default_dir(void);
 
 /* hooks.c: import-table hooks, applied to the game's own modules (exe + DLLs in the game folder) */
 typedef struct HookDef { const char *dll; const char *func; void *hook; int dgvoodoo; } HookDef;   /* dgvoodoo: also patch dgVoodoo's DLLs */
@@ -34,6 +36,8 @@ void portreg_override_dword(const char *key, const char *name, DWORD value);
 void portreg_set_volatile(void);
 DWORD portreg_get_own(const char *name, DWORD def);   /* gta2-online switches: Smooth60fps, SmoothTextures */
 void portreg_set_own(const char *name, DWORD value);
+void portreg_get_own_str(const char *name, char *out, size_t cap);   /* LogFolder */
+void portreg_set_own_str(const char *name, const char *value);       /* NULL or "" removes it */
 
 /* names.c: default multiplayer player names */
 const char *criminal_name_random(const char *avoid);

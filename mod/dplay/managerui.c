@@ -10,7 +10,9 @@
  * Audio:  hidden: 3D Sound (hardware 3D audio does not exist any more).
  * The sheet shows our version in small grey text at the bottom left.
  */
+#define COBJMACROS
 #include "gta2online.h"
+#include <shobjidl.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -56,7 +58,7 @@ static HWND find_text(HWND page, const char *text)
 enum { V_FRAME_GRP = 1372, V_LIMITER = 1312, V_LIGHT_GRP = 1313, V_NOON = 1306, V_DUSK = 1309, V_RADIO = 1359,
        V_GAMMA_GRP = 1371, V_GAMMA = 1330, V_OPT_GRP = 1383, V_EXPLODE = 1382, V_MOVIE = 1384,
        V_SCREEN_GRP = 1374, V_RENDERER = 1301, V_DEVICE = 1277, V_RES = 1303,
-       V_PROBLEM_GRP = 1381, V_SPECIAL = 1380,
+       V_PROBLEM_GRP = 1381, V_SPECIAL = 1380, V_MODE_GRP = 1311, BANNER = 1376,
        A_3D_GRP = 1383, A_3D = 1386, A_SFX_GRP = 1206 };
 
 static void video_switches(HWND p);
@@ -66,6 +68,7 @@ static void video_hide(HWND p)
     hide(p, V_FRAME_GRP); hide(p, V_LIMITER);
     hide(p, V_RENDERER); hide(p, V_DEVICE);
     hide(p, V_PROBLEM_GRP); hide(p, V_SPECIAL);
+    hide(p, BANNER);                 /* the GTA2 picture at the bottom: our boxes need the room */
 }
 
 static void video_layout(HWND p)
@@ -116,6 +119,96 @@ static const struct { int id; const char *text, *setting; int def; } g_switches[
     { ID_SW_FPSCOUNT, "FPS counter", "FpsCounter", 0 },
 };
 
+/* Log folder: where gta2-online.log goes (setting LogFolder in our key; empty = next to the settings).
+ * Saved at once, like the switches; the manager itself and the next game start log there (main.c). */
+#define ID_LOG_GRP 0x7A37
+#define ID_LOG_TEXT 0x7A38
+#define ID_LOG_PICK 0x7A39
+#define ID_LOG_DEFAULT 0x7A3A
+
+static void log_text_update(HWND p)
+{
+    char dir[MAX_PATH], text[MAX_PATH + 32];
+    portreg_get_own_str("LogFolder", dir, sizeof dir);
+    if (dir[0]) lstrcpynA(text, dir, sizeof text);
+    else snprintf(text, sizeof text, "Default: %s", gl_log_default_dir());
+    SetDlgItemTextA(p, ID_LOG_TEXT, text);
+    EnableWindow(item(p, ID_LOG_DEFAULT), dir[0] != 0);
+}
+
+/* a "Log file" box in the right column, under Display Mode (where "Having video problems?" was) */
+static void log_box(HWND p, HFONT font)
+{
+    RECT m = rect_of(p, item(p, V_MODE_GRP)), r = rect_of(p, item(p, V_RES));
+    if (m.right <= m.left) return;
+    int x = r.left, w = m.right - 10 - x, top = m.bottom + 10;
+    HWND g = CreateWindowExA(0, "BUTTON", "Log file", WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
+                             m.left, top, m.right - m.left, 70, p, (HMENU)ID_LOG_GRP, NULL, NULL);
+    HWND t = CreateWindowExA(0, "STATIC", "", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_PATHELLIPSIS | SS_NOPREFIX,
+                             x, top + 19, w, 14, p, (HMENU)ID_LOG_TEXT, NULL, NULL);
+    int bw = (w - 6) / 2;
+    HWND b1 = CreateWindowExA(0, "BUTTON", "Change...", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                              x, top + 38, bw, 23, p, (HMENU)ID_LOG_PICK, NULL, NULL);
+    HWND b2 = CreateWindowExA(0, "BUTTON", "Default", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                              x + bw + 6, top + 38, bw, 23, p, (HMENU)ID_LOG_DEFAULT, NULL, NULL);
+    HWND all[] = { g, t, b1, b2 };
+    for (int i = 0; i < 4; i++) SendMessageA(all[i], WM_SETFONT, (WPARAM)font, FALSE);
+    log_text_update(p);
+}
+/* the Windows folder picker (IFileOpenDialog, FOS_PICKFOLDERS) */
+static BOOL pick_folder(HWND owner, const char *start, char *out, size_t cap)
+{
+    BOOL ok = FALSE;
+    HRESULT ci = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    IFileOpenDialog *d = NULL;
+    if (SUCCEEDED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&d))) {
+        FILEOPENDIALOGOPTIONS o = 0;
+        IFileOpenDialog_GetOptions(d, &o);
+        IFileOpenDialog_SetOptions(d, o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        IFileOpenDialog_SetTitle(d, L"Folder for gta2-online.log");
+        WCHAR ws[MAX_PATH];
+        IShellItem *si = NULL;
+        HRESULT (WINAPI *mk)(PCWSTR, IBindCtx *, REFIID, void **) =      /* shell32 is not linked */
+            (void *)GetProcAddress(LoadLibraryA("shell32.dll"), "SHCreateItemFromParsingName");
+        if (start && start[0] && MultiByteToWideChar(CP_ACP, 0, start, -1, ws, MAX_PATH) &&
+            mk && SUCCEEDED(mk(ws, NULL, &IID_IShellItem, (void **)&si))) {
+            IFileOpenDialog_SetFolder(d, si);
+            IShellItem_Release(si);
+            si = NULL;
+        }
+        if (SUCCEEDED(IFileOpenDialog_Show(d, owner)) && SUCCEEDED(IFileOpenDialog_GetResult(d, &si))) {
+            WCHAR *path = NULL;
+            if (SUCCEEDED(IShellItem_GetDisplayName(si, SIGDN_FILESYSPATH, &path)) && path) {
+                BOOL lost = FALSE;            /* the settings file and the log use ANSI paths */
+                ok = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, path, -1, out, (int)cap, NULL, &lost) > 0 && !lost;
+                if (!ok) MessageBoxA(owner, "This folder name has characters GTA2 cannot use. Please pick another folder.",
+                                     "GTA2 Manager", MB_OK | MB_ICONWARNING);
+                CoTaskMemFree(path);
+            }
+            IShellItem_Release(si);
+        }
+        IFileOpenDialog_Release(d);
+    }
+    if (SUCCEEDED(ci)) CoUninitialize();
+    return ok;
+}
+
+static void log_clicked(HWND p, int id)
+{
+    if (id == ID_LOG_PICK) {
+        char cur[MAX_PATH], dir[MAX_PATH];
+        portreg_get_own_str("LogFolder", cur, sizeof cur);
+        if (!pick_folder(GetAncestor(p, GA_ROOT), cur[0] ? cur : gl_log_default_dir(), dir, sizeof dir)) return;
+        portreg_set_own_str("LogFolder", dir);
+        gl_log("manager: log folder %s", dir);
+    } else if (id == ID_LOG_DEFAULT) {
+        portreg_set_own_str("LogFolder", NULL);
+        gl_log("manager: log folder back to the default");
+    } else return;
+    gl_log_folder_apply();
+    log_text_update(p);
+}
+
 static void video_switches(HWND p)
 {
     if (item(p, ID_SW_GRP)) return;
@@ -134,10 +227,12 @@ static void video_switches(HWND p)
         SendMessageA(c, WM_SETFONT, (WPARAM)font, FALSE);
         SendMessageA(c, BM_SETCHECK, portreg_get_own(g_switches[i].setting, g_switches[i].def) ? BST_CHECKED : BST_UNCHECKED, 0);
     }
+    log_box(p, font);
 }
 
 static void switch_clicked(HWND page, int id)
 {
+    log_clicked(page, id);
     for (size_t i = 0; i < sizeof g_switches / sizeof *g_switches; i++)
         if (g_switches[i].id == id) {
             DWORD on = SendMessageA(item(page, id), BM_GETCHECK, 0, 0) == BST_CHECKED;

@@ -693,3 +693,39 @@ void portreg_set_own(const char *name, DWORD value)
     save_file();
     LeaveCriticalSection(&g_lock);
 }
+
+/* text settings in the same key (LogFolder); "" when not set */
+void portreg_get_own_str(const char *name, char *out, size_t cap)
+{
+    if (!cap) return;
+    out[0] = 0;
+    EnterCriticalSection(&g_lock);
+    maybe_reload();
+    RegKey *k = find_key(OWN_KEY);
+    RegValue *v = k ? find_value(k, name) : NULL;
+    if (v && v->type == REG_SZ && v->size) {
+        size_t n = v->size < cap ? v->size : cap - 1;
+        memcpy(out, v->data, n);
+        out[n] = 0;
+    }
+    LeaveCriticalSection(&g_lock);
+}
+
+void portreg_set_own_str(const char *name, const char *value)
+{
+    EnterCriticalSection(&g_lock);
+    RegKey *k = get_key(OWN_KEY);
+    if (value && value[0]) set_value(k, name, REG_SZ, (const BYTE *)value, (DWORD)strlen(value) + 1);
+    else {                                       /* back to the default: drop the value */
+        for (RegValue **pp = &k->values; *pp; pp = &(*pp)->next)
+            if (!_stricmp((*pp)->name, name)) {
+                RegValue *v = *pp;
+                *pp = v->next;
+                free(v->name); free(v->data); free(v);
+                break;
+            }
+    }
+    g_dirty = TRUE;
+    save_file();
+    LeaveCriticalSection(&g_lock);
+}
