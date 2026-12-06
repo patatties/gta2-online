@@ -30,6 +30,7 @@ static int st_dgvoodoo(char *o, size_t c)
     return st_set(o, c, GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES ? "On" : "Not available");
 }
 static int st_textures(char *o, size_t c) { return st_set(o, c, texup_wanted() ? "On" : "Off (original)"); }
+static int st_gameplay(char *o, size_t c) { return st_set(o, c, gameplay_wanted() ? "On" : "Off (original)"); }
 static int st_widescreen(char *o, size_t c) { return st_set(o, c, patches_widescreen() ? "On" : "Off"); }
 static int st_single(char *o, size_t c) { return st_set(o, c, vfs_saves_dir() ? "On" : "Off (folder)"); }
 static int st_fps(char *o, size_t c)
@@ -52,6 +53,7 @@ static const Row g_rows[] = {
     { "Zoom out", "Mouse wheel or PageUp/PageDown: see up to twice as much of the city around you.", NULL },
     { "A city that stays", "Wrecks, parked cars, people and bodies stay where you left them, also when you drive away and come back.", NULL },
     { "Police from afar", "Cop cars, SWAT vans, roadblocks, ambulances and fire engines come from far away instead of popping up next to you, and cops spot you from farther.", NULL },
+    { "2027 gameplay", "GTA2 the way you remember it: cars that slide and drift, guns that fire faster. Always on online. Switch: Video tab.", st_gameplay },
     { "Xbox controller", "Plug in a controller and play: walk where you push the stick, drive with the triggers, steer smoothly, feel every crash. Works in the menus too.", NULL },
     { "Runs on Windows 10 and 11", "Works on today's PCs and graphics cards, fullscreen or in a window.", st_dgvoodoo },
 

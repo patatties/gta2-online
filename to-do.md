@@ -338,7 +338,11 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
 - [ ] HUD, exploding scores, arrows interpolated per draw (they move at 30/25 Hz now)
 - [ ] Light glow: headlights and explosions (gbh_AddLight through LightGrid::SubmitLightsInArea 0x461400)
 - [ ] Lower input lag: read input right before each tick
-- [ ] Phase 2 (switch "2027 gameplay"): handling (lateral damping 0.90/0.97/0.88 in StabilizeVelocityAtSpeed
+- [x] "2027 gameplay" switch (mod/dplay/gameplay.c, GTA2 Manager Video tab, setting Gameplay2027, default on): cars
+      slide longer (ground damping sideways 0.90 -> 0.94, spin 0.88 -> 0.91, via the pushes in 0x49EA70), player
+      pistol 20 -> 13, dual pistols 10 -> 7, shotgun 40 -> 28 ticks. Single player: the setting, off in demo replays;
+      network games: always on (same mod version everywhere). LAN 2-instance test in sync. User to judge the feel
+- [ ] Phase 2, next: handling (lateral damping 0.90/0.97/0.88 in StabilizeVelocityAtSpeed
       0x49EA70, handbrake ramp 128 ticks, arrow snap 0x4A17C0, wall restitution 0.25), aim assist for every gun
       (only the SMG uses ComputeAimAngle 0x43E3A0) and faster pistol (20) / shotgun (40), wanted level that
       fades out of sight for 2+ stars, cops that shoot back (2-cop rule, one shooter), denser crowds and street

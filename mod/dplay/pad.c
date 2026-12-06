@@ -9,7 +9,7 @@
  *   PrevWeapon 0x80, NextWeapon 0x100, Special1-3 0x200/0x400/0x800 (bits 12-21: a key scancode for the
  *   pause/quit prompt). Its entry (51 53 55 56 8B F1) is detoured; single player (call at 0x462803) and network
  *   games (call at 0x462778, slots.c's hook calls the function itself) both go through it. Only while the recorder
- *   is live (+0x38 == 0): demo replays and attract mode stay exactly as recorded.
+ *   is not playing back (+0x38 not 1 or 3): demo replays and attract mode stay exactly as recorded.
  * - Lockstep: the pad only decides which bits this machine's player presses, like a keyboard does; what goes
  *   over the network and into the simulation is the same control word. Reading the own ped's heading to choose
  *   those bits reads game state only.
@@ -306,7 +306,8 @@ static DWORD __fastcall get_input_hook(void *rec, void *edx)
 {
     DWORD v = ((GetInput_t)g_tramp)(rec);
     g_ingame_at = GetTickCount();
-    if (*(int *)((BYTE *)rec + REC_REPLAY) != 0) return v;
+    int state = *(int *)((BYTE *)rec + REC_REPLAY);   /* 1 playback, 3 attract demo: as recorded */
+    if (state == 1 || state == 3) return v;
     DWORD p = pad_bits();
     g_st.ticks++;
     if (p) g_st.active++;

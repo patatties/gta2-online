@@ -194,6 +194,10 @@ void inputgate_block(BOOL block);
 
 /* pad.c: Xbox controller (XInput) mapped onto the game's control bits, rumble; keys for the menus */
 void pad_init(void);
+
+/* gameplay.c: "2027 gameplay": longer slides, faster pistols and shotgun (simulation; always on in network games) */
+void gameplay_init(void);
+BOOL gameplay_wanted(void);
 void pad_kbd_state(BYTE *keys, DWORD size);
 void pad_kbd_data(void *data, DWORD cb, DWORD *count, DWORD flags);
 

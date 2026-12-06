@@ -107,9 +107,11 @@ static void video_layout(HWND p)
 #define ID_SW_GRP 0x7A30
 #define ID_SW_FPS 0x7A31
 #define ID_SW_TEX 0x7A32
+#define ID_SW_GAME 0x7A33
 static const struct { int id; const char *text, *setting; } g_switches[] = {
     { ID_SW_FPS, "60 fps drawing", "Smooth60fps" },
     { ID_SW_TEX, "Smoother textures", "SmoothTextures" },
+    { ID_SW_GAME, "2027 gameplay", "Gameplay2027" },
 };
 
 static void video_switches(HWND p)
