@@ -641,10 +641,42 @@ static void our_quad(void *dev, void *tex, const Vert *orig, int o, DWORD diff, 
     draw_fan(dev, v);
 }
 
+/* test probe (GTA2_TEST=1, GTA2_TEST_SPRLOG=1): every sprite (type, number) seen for the first time after tick 300 is
+ * logged with its size, draw flags, screen centre and its reddest pixel: to find what is drawn while the player idles */
+static BOOL g_sprlog;
+static void sprlog(BYTE *spr, int flags, BYTE *t, const Vert *v)
+{
+    static DWORD seen[2048];
+    static int nseen, nlog;
+    if (g_tick < 300 || nlog >= 600 || !spr || !t) return;
+    DWORD key = (DWORD)(*(int *)(spr + SPR_TYPE) & 0xFF) << 16 | (WORD)*(short *)(spr + SPR_NUM);
+    for (int i = 0; i < nseen; i++) if (seen[i] == key) return;
+    if (nseen < 2048) seen[nseen++] = key;
+    BYTE *page = *(BYTE **)(t + TEX_PAGE);
+    WORD *palt = *(WORD **)(t + TEX_PAL);
+    int w = *(WORD *)(t + TEX_W), h = *(WORD *)(t + TEX_H), best = -99, bx = 0, by = 0, nred = 0;
+    WORD bc = 0;
+    if (page && palt && w <= 256 && h <= 256 && t[TEX_X] + w <= 256)
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            BYTE i = page[(t[TEX_Y] + y) * 256 + t[TEX_X] + x];
+            if (!i) continue;
+            WORD c = palt[256 + i];
+            int r = c >> 8 & 15, g = c >> 4 & 15, b = c & 15, red = r - (g > b ? g : b);
+            if (r >= 10 && red >= 6) nred++;
+            if (red > best) { best = red; bx = x; by = y; bc = c; }
+        }
+    nlog++;
+    gl_log("sprlog: t%lu type %d num %d (rel %d) flags %x remap %d %dx%d at %.0f,%.0f zoom %d; reddest %04x at %d,%d, %d red",
+           g_tick, *(int *)(spr + SPR_TYPE), *(short *)(spr + SPR_NUM),
+           *(BYTE **)VA_OBJDEFS ? *(short *)(spr + SPR_NUM) - *(short *)(*(BYTE **)VA_OBJDEFS + 0x8CA4) : 0,
+           flags, *(short *)(spr + SPR_REMAP), w, h, (v[0].x + v[2].x) / 2, (v[0].y + v[2].y) / 2, spr[SPR_ZOOM], bc, bx, by, nred);
+}
+
 void __stdcall explo_quad(int flags, void *tex, Vert *v, int colour)
 {
     Quad_t q = *(Quad_t *)VA_PDRAWQUAD;
     BYTE *spr = g_explo_spr;
+    if (g_sprlog && v) sprlog(spr, flags, tex, v);
     BYTE *defs = *(BYTE **)VA_OBJDEFS;
     if (!g_on || !spr || !tex || !v || !defs || *(int *)(spr + SPR_TYPE) != 8 || spr[SPR_ZOOM]) { q(flags, tex, v, colour); return; }
     int num = *(short *)(spr + SPR_NUM), rel = num - *(short *)(defs + 0x8CA4), f, set;
@@ -810,13 +842,15 @@ void explo_init(void)
             while (*s && *s != ',') s++;
             if (*s == ',') s++;
         }
+    if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_SPRLOG", v, sizeof v) && v[0] == '1')
+        g_sprlog = TRUE;
     if (g_test_n && GetEnvironmentVariableA("GTA2_TEST_SHOTS", g_shot_dir, sizeof g_shot_dir)) {
         char d[MAX_PATH];
         if (!GetEnvironmentVariableA("GTA2_TEST_DIR", d, sizeof d)) g_shot_dir[0] = 0;
         else wsprintfA(g_shot_req, "%s\\gta2-test-%lu.shot", d, GetCurrentProcessId());
     }
     if (!tick_add(before_tick, NULL)) return;
-    if (!g_on) { gl_log("explo: explosions as they were (%s)", env ? "GTA2_EXPLO=0" : "Smoother textures off"); if (!g_test_n) return; }
+    if (!g_on) { gl_log("explo: explosions as they were (%s)", env ? "GTA2_EXPLO=0" : "Smoother textures off"); if (!g_test_n && !g_sprlog) return; }
     BYTE code[6] = { 0xE8, 0, 0, 0, 0, 0x90 };
     LONG rel = (LONG)((DWORD)(ULONG_PTR)explo_stub - (VA_QUAD_CALL + 5));
     memcpy(code + 1, &rel, 4);
