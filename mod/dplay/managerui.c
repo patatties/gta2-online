@@ -108,10 +108,12 @@ static void video_layout(HWND p)
 #define ID_SW_FPS 0x7A31
 #define ID_SW_TEX 0x7A32
 #define ID_SW_GAME 0x7A33
-static const struct { int id; const char *text, *setting; } g_switches[] = {
-    { ID_SW_FPS, "60 fps drawing", "Smooth60fps" },
-    { ID_SW_TEX, "Smoother textures", "SmoothTextures" },
-    { ID_SW_GAME, "2027 gameplay", "Gameplay2027" },
+#define ID_SW_FPSCOUNT 0x7A34
+static const struct { int id; const char *text, *setting; int def; } g_switches[] = {
+    { ID_SW_FPS, "60 fps drawing", "Smooth60fps", 1 },
+    { ID_SW_TEX, "Smoother textures", "SmoothTextures", 1 },
+    { ID_SW_GAME, "2027 gameplay", "Gameplay2027", 1 },
+    { ID_SW_FPSCOUNT, "FPS counter", "FpsCounter", 0 },
 };
 
 static void video_switches(HWND p)
@@ -130,7 +132,7 @@ static void video_switches(HWND p)
                                  ex.left, top + 18 + i * row, ex.right - ex.left + 20, ex.bottom - ex.top, p,
                                  (HMENU)(INT_PTR)g_switches[i].id, NULL, NULL);
         SendMessageA(c, WM_SETFONT, (WPARAM)font, FALSE);
-        SendMessageA(c, BM_SETCHECK, portreg_get_own(g_switches[i].setting, 1) ? BST_CHECKED : BST_UNCHECKED, 0);
+        SendMessageA(c, BM_SETCHECK, portreg_get_own(g_switches[i].setting, g_switches[i].def) ? BST_CHECKED : BST_UNCHECKED, 0);
     }
 }
 

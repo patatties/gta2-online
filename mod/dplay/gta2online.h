@@ -197,6 +197,8 @@ void pad_init(void);
 
 /* gameplay.c: "2027 gameplay": longer slides, faster pistols and shotgun (simulation; always on in network games) */
 void gameplay_init(void);
+void fpscounter_init(void);
+void arrows_init(void);
 BOOL gameplay_wanted(void);
 BOOL gameplay_active(void);   /* 2027 gameplay applied for this tick */
 void pad_kbd_state(BYTE *keys, DWORD size);

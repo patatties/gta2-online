@@ -374,9 +374,15 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       0x461971), decides on the drawing time without it and paces draws by their start; back to the full cost for
       10 s when ticks fall a whole tick behind. GTA2_TEST_VSYNC=<Hz> (test mode) fakes the wait: 60 and 144 Hz now
       60 draws/s at 30 ticks/s (was 31 draws/s). The fps stats line logs flip wait and both costs
-- [ ] FPS / tick counter top right (the user: small black box, white "FPS: 60" / "Tick: 30"), switch in GTA2 Manager
-- [ ] Mission markers above the own car lag behind (old car position) when driving fast or stopping: HUD arrows
-      are placed per tick with the game camera, the world is drawn with the zoomed / blended view camera
+- [x] FPS / tick counter (0.4.18, fpscounter.c): black box top right under the score and hearts, white 3x5 pixel
+      font "FPS: 60" / "TICK: 30" (frames through Hud::DrawGui, ticks through tick.c, per second). Video tab
+      "FPS counter" (setting FpsCounter, default off), GTA2_FPSCOUNTER=1/0
+- [x] Mission markers off their target (0.4.18, arrows.c): HUD arrows got their screen position per tick from the
+      game camera; the world is drawn with the zoomed, blended view camera. Every drawn frame, right before the
+      arrows draw (call 0x4CA4D8), the game's own 0x4C7FC0 places each shown arrow again with the view camera
+      (its camera call 0x4C813C answered with it); only x, y, direction are kept, the arrow's easing state is put
+      back. GTA2_ARROWFIX=0 turns it off. Still per tick: the target's position itself (a fast target car can be
+      up to one tick ahead of its blended sprite). User to judge in a mission
 - [ ] Test points for the user (2027 edition, 0.4.16): (1) driving: do cars slide/drift nicely, or too much?
       (2) stopping a car (the camera zooms back in): no crash any more? If it does, send
       Documents\My Games\GTA2\gta2-online.log (3) 60 fps again, fullscreen at your resolution? (4) pistol/shotgun:
