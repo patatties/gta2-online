@@ -306,6 +306,12 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
       1920x1080 at the original zoom (IsSpriteInView in the target search) for everyone. Checked and left alone:
       weapon / object generators (no distance rule), trains (always kept), crime reports (only in view), 1-star decay.
       0.4.7: cars that gang members call for come from 8 blocks out too (Ped 0x43C87D / 0x43CA13)
+- [x] Chase pressure without anything appearing in sight (2026-12-06, 0.4.24, police.c, 2027 gameplay): a chasing car
+      that fell behind comes back in front of the player or on a street beside their route, just outside the largest
+      picture anyone could have (21:9 at zoom-out 2.0; closer and every 50-100 ticks by wanted level); three police
+      crews at 3-4 stars; roadblocks on the side the player drives towards. Every police / emergency / gang placement
+      is outside every player's largest picture, never "just past the edge" (test check "placed in sight" = 0).
+      Note: the game turns police off in network games (bSkip_police 0x5EAD5E = 1); cops online would be a new option
 - [ ] Windowed mode stays 640x480 whatever resolution is chosen: gta2.exe calls Vid_SetMode(-2) with the
       window size, Dmavideo fails for anything but 640x480 and the game falls back to 640x480 (and to
       fullscreen when that fails too: that is how start_mode once flipped to 1). Find out why (Dmavideo

@@ -36,7 +36,19 @@
  * - Chasing cars that fell more than 5 blocks behind every screen are put back on the road near the target every
  *   100 ticks (Car::SnapCarToGreenArrow 0x4268C0, call at 0x42D4E6, via TrySnapCarToNearestDrivableRoad which uses
  *   IsPointOnScreen): they popped up right past the edge of the picture. That search now uses SNAP_MARGIN blocks
- *   (then half, then 0), so they drive in.
+ *   (then half, then MIN_MARGIN), so they drive in.
+ * - Never in sight: every "outside the picture" test here (the margins of IsPointOnScreen, the far traffic pass, the
+ *   test before a snap at 0x42D4AE) is against each player's LARGEST possible picture (view_rect): in network games
+ *   the simulated camera rectangle is fixed (zoom.c) but a player may look at 21:9 zoomed out to 2.0, so it is widened
+ *   to that; nothing ever falls back to "just past the edge" (a car not placed now is asked for again later).
+ * - 2027 gameplay (gameplay_active(); always on in network games) keeps up the pressure of the original chases
+ *   without anything appearing in view:
+ *     cut-off: a chasing car that fell behind comes back on a road in front of the player (or a street beside their
+ *       route, CUT_SIDE blocks across), just outside the largest picture: k_cut_margin blocks, closer at more stars;
+ *       the next snap may come after k_snap_ticks (game: 100; written into the instruction at 0x42D51E);
+ *     three police crews at 3 and 4 stars instead of two (UpdatePursuitTargets, immediates at 0x4AA128 / 0x4AA146);
+ *     roadblocks only on the side of the screen the player drives towards: on their route.
+ *   The player's direction comes from their camera centre over the last 16 ticks (game state, taken before each tick).
  * - Buses: PublicTransport::BusesService (0x4B0F20) spawned the bus at the first bus stop that is ON screen
  *   (GetBusStopOnScreen 0x4B0CF0, call at 0x4B0F69): the bus appeared next to a stop you were looking at. A stop just
  *   outside the picture (within BUS_RING blocks) is now preferred, the original choice only when there is none.
@@ -49,15 +61,20 @@
 #include "gta2online.h"
 #include <string.h>
 
-#define COP_ROUTE_MARGIN   12    /* blocks: pursuit crews spawn at least this far outside the camera rectangle */
+#define COP_ROUTE_MARGIN   10    /* blocks: pursuit crews spawn at least this far outside the camera rectangle */
 #define COP_TRAFFIC_OFFSET 17    /* blocks past the camera rectangle for patrol cop cars and roadblocks (game: 5) */
 #define COP_SEEN_MARGIN    24    /* blocks: police / roadblock cars count as seen this far outside (game: 5) */
-#define EMS_ROUTE_MARGIN   8     /* blocks: ambulances and fire engines */
-#define GANG_ROUTE_MARGIN  8     /* blocks: cars called by gang members */
+#define EMS_ROUTE_MARGIN   6     /* blocks: ambulances and fire engines */
+#define GANG_ROUTE_MARGIN  6     /* blocks: cars called by gang members */
 #define SNAP_MARGIN        8     /* blocks: chasing cars that fell behind are put back this far outside the picture */
 #define BUS_RING           10    /* blocks: buses start at a stop at most this far outside the picture */
 #define AGGRO_TWO          0x6000   /* IsSpriteInView "zoom * 2" for 16:9 at zoom 1.0: 2 / (4/3) = 1.5 */
 #define AGGRO_VERT         9216     /* its height factor: 0.75 * 3/4 = 0.5625 (same height as 4:3) */
+#define MIN_MARGIN         2     /* blocks: the least any police / emergency / gang car is placed outside every picture */
+#define MAXVIEW_X10        36    /* widest real picture: 21:9 at zoom-out 2.0 = 3.6 x the original 4:3 width (x10) */
+#define MAXVIEW_Y10        20    /* and 2.0 x its height */
+#define FAR_PAST_VIEW      6     /* blocks: patrol cop cars / roadblocks at least this far past the largest picture */
+#define CUT_SIDE           7     /* blocks: 2027 gameplay, cars that fell behind may come back on a street this far beside the route */
 #define FIX(n) ((LONG)(n) << 14)
 
 /* gta2.exe 9.6f */
@@ -85,6 +102,11 @@
 #define VA_AGGRO_CALLS    { 0x437940, 0x43795B, 0x437E22, 0x437E40 }
 #define VA_SNAP_CALL      0x42D4E6   /* CarAI: call Car::SnapCarToGreenArrow */
 #define VA_SNAP           0x4268C0   /* bool __thiscall(Car*, Fix16 x, Fix16 y, Fix16 z), ret 0Ch */
+#define VA_SNAP_SEEN_CALL 0x42D4AE   /* CarAI: call Game::IsSpriteInAnyPlayerBounds (no snap while seen) */
+#define VA_IN_ANY_BOUNDS  0x45C420   /* bool __thiscall(Game*, Sprite*, Fix16 margin), ret 8 */
+#define VA_SNAP_TIMER_IMM 0x42D522   /* mov word [ecx+34h], 100: the snap timer after a snap (imm16) */
+#define VA_CREWS_3_IMM    0x4AA128   /* UpdatePursuitTargets: police crews wanted at 3 stars (mov byte [esi+71h], 2) */
+#define VA_CREWS_4_IMM    0x4AA146   /* the same at 4 stars (with one SWAT crew) */
 #define VA_BUS_STOP_CALL  0x4B0F69   /* BusesService: call PublicTransport::GetBusStopOnScreen */
 #define VA_BUS_STOP       0x4B0CF0   /* TrainStation *__thiscall(PublicTransport*) */
 #define G_SKIP_BUSES      (*(volatile BYTE *)0x5EAD54)
@@ -95,6 +117,8 @@
 #define G_POLICE          (*(BYTE *volatile *)0x66B7A0)
 #define POL_WANTED        0x654      /* int: highest wanted level of any pursuit (cop_level_enum) */
 #define G_SKIP_POLICE     (*(volatile BYTE *)0x5EAD5E)
+#define G_NETGAME         (*(volatile int *)0x673E2C)
+#define VA_GAME           0x5EB4FC
 #define GAME_PLAYERS      0x04
 #define GAME_NPLAYERS     0x23
 #define PL_IN_USE         0x8E
@@ -122,7 +146,10 @@ static LONG g_screen_margin;               /* Fix16; while nonzero IsPointOnScre
 static enum { PASS_NONE, PASS_FAR, PASS_NEAR } g_pass;
 static BOOL g_rb_started;                  /* far pass: the roadblock was begun by the model hook */
 static DWORD g_far_cars, g_far_roadblocks, g_far_crews, g_near_crews, g_far_snaps, g_ring_buses;
-extern LONG g_vr_two, g_vr_vert;          /* zoom.c: IsSpriteInView width / height factors */
+static WORD *g_snap_imm;                  /* VA_SNAP_TIMER_IMM, made writable */
+static BYTE *g_crews_imm[2];               /* VA_CREWS_3_IMM, VA_CREWS_4_IMM, made writable */
+static void check_unseen(BYTE *car);
+extern LONG g_vr_two, g_vr_vert, g_vr_half;   /* zoom.c: in-view and camera bounds factors */
 
 /* ---------------------------------------------------------------- patching */
 
@@ -168,12 +195,153 @@ static void *hook_entry(DWORD va, const BYTE *orig, int n, void *hook, const cha
     return write_code(va, orig, jmp, n, why) ? tr : NULL;
 }
 
+/* ---------------------------------------------------------------- what players can see */
+
+/* the largest picture a player could have from this camera. Network games simulate a fixed rectangle for every
+   camera (zoom.c: x2.5 / y1.4 of the original 4:3 view), but a player may look at it on 3440x1440 (21:9) zoomed out
+   to 2.0: 3.6 x the original width and 2.0 x its height; the rectangle is widened to that, so nothing placed outside
+   it can be in anyone's picture whatever their screen and zoom (and every machine computes the same). Single
+   player: the camera bounds already are this screen's view at the current zoom (plus 10 %). */
+static void view_rect(BYTE *cam, LONG r[4])
+{
+    LONG *b = (LONG *)(cam + CAM_LEFT);
+    memcpy(r, b, 16);
+    if (!G_NETGAME) return;
+    LONG cx = b[0] / 2 + b[1] / 2, cy = b[2] / 2 + b[3] / 2;
+    LONGLONG hx = ((LONGLONG)b[1] - b[0]) / 2, hy = ((LONGLONG)b[3] - b[2]) / 2;
+    LONGLONG half = g_vr_half > 0 ? g_vr_half : 0x2000, vert = g_vr_vert > 0 ? g_vr_vert : 0x3000;
+    LONGLONG mx = hx * 0x2000 * MAXVIEW_X10 / (half * 10);
+    LONGLONG my = hy * 0x2000 * 0x3000 * MAXVIEW_Y10 / (half * vert * 10);
+    if (mx < hx) mx = hx;
+    if (my < hy) my = hy;
+    r[0] = cx - (LONG)mx; r[1] = cx + (LONG)mx; r[2] = cy - (LONG)my; r[3] = cy + (LONG)my;
+}
+
+static BOOL in_view(BYTE *cam, LONG x, LONG y, LONG m)
+{
+    LONG r[4];
+    view_rect(cam, r);
+    return x >= r[0] - m && x <= r[1] + m && y >= r[2] - m && y <= r[3] + m;
+}
+
+static BYTE *game_ptr(void) { return *(BYTE *volatile *)VA_GAME; }
+
+/* could any player see (x, y), m blocks (Fix16) around their largest picture included */
+static BOOL seen_by_any(LONG x, LONG y, LONG m)
+{
+    BYTE *game = game_ptr();
+    if (!game) return TRUE;
+    int n = game[GAME_NPLAYERS];
+    BYTE **pl = (BYTE **)(game + GAME_PLAYERS);
+    for (int i = 0; i < n; i++) {
+        BYTE *p = pl[i];
+        if (!p || !p[PL_IN_USE]) continue;
+        if (in_view(p + PL_GAME_CAM, x, y, m)) return TRUE;
+        if (p[PL_AUX_ACTIVE] && in_view(p + PL_AUX_CAM, x, y, m)) return TRUE;
+    }
+    return FALSE;
+}
+
+/* each player's camera centre over the last HIST ticks (taken before every tick: game state only): which way they go */
+#define HIST 32
+#define MAX_PL 8
+static LONG g_hist_x[MAX_PL][HIST], g_hist_y[MAX_PL][HIST];
+static DWORD g_hist_n;
+
+static void cam_centre(BYTE *p, LONG *x, LONG *y)
+{
+    LONG *b = (LONG *)(p + PL_GAME_CAM + CAM_LEFT);
+    *x = b[0] / 2 + b[1] / 2;
+    *y = b[2] / 2 + b[3] / 2;
+}
+
+static void hist_tick(void)
+{
+    BYTE *game = game_ptr();
+    if (!game) return;
+    int n = game[GAME_NPLAYERS];
+    BYTE **pl = (BYTE **)(game + GAME_PLAYERS);
+    DWORD k = g_hist_n % HIST;
+    for (int i = 0; i < n && i < MAX_PL; i++) {
+        BYTE *p = pl[i];
+        if (!p) continue;
+        cam_centre(p, &g_hist_x[i][k], &g_hist_y[i][k]);
+    }
+    g_hist_n++;
+}
+
+/* the way player i moved over the last 16 ticks as a direction with its larger component 1.0 (Fix16); FALSE when it
+   hardly moves */
+static BOOL heading(int i, LONG *ux, LONG *uy)
+{
+    if (i < 0 || i >= MAX_PL || g_hist_n < 17) return FALSE;
+    DWORD now = (g_hist_n - 1) % HIST, then = (g_hist_n - 17) % HIST;
+    LONG dx = g_hist_x[i][now] - g_hist_x[i][then], dy = g_hist_y[i][now] - g_hist_y[i][then];
+    LONG ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy, m = ax > ay ? ax : ay;
+    if (m < FIX(1)) return FALSE;   /* under 1 block in 16 ticks: standing or walking */
+    *ux = (LONG)((LONGLONG)dx * FIX(1) / m);
+    *uy = (LONG)((LONGLONG)dy * FIX(1) / m);
+    return TRUE;
+}
+
 /* ---------------------------------------------------------------- patrol cop cars and roadblocks */
 
 static int wanted_level(void)
 {
     BYTE *pol = G_POLICE;
     return pol ? *(int *)(pol + POL_WANTED) : 0;
+}
+
+static BOOL g_rb_side_ok = TRUE;           /* far pass: a roadblock may start on this side */
+
+/* SpawnTrafficCar's side (1 top, 2 bottom, 3 right, 4 left: the arrows it asks for are down, up, left, right) */
+static int player_index(BYTE *p)
+{
+    BYTE *game = game_ptr();
+    if (!game || !p) return -1;
+    int n = game[GAME_NPLAYERS];
+    for (int i = 0; i < n && i < MAX_PL; i++) if (((BYTE **)(game + GAME_PLAYERS))[i] == p) return i;
+    return -1;
+}
+
+/* 2027 gameplay: a roadblock only on the side the player drives towards, so it lands on their route */
+static BOOL roadblock_side_ok(BYTE *spawner, int side)
+{
+    LONG ux, uy;
+    if (!gameplay_active() || !heading(player_index(*(BYTE **)(spawner + 0xC)), &ux, &uy)) return TRUE;
+    LONG ax = ux < 0 ? -ux : ux, ay = uy < 0 ? -uy : uy;
+    int ahead = ay >= ax ? (uy > 0 ? 2 : 1) : (ux > 0 ? 3 : 4);
+    return side == ahead;
+}
+
+/* the far pass looks for a road this far past the camera bounds: COP_TRAFFIC_OFFSET, and at least FAR_PAST_VIEW
+   past the largest picture of every player */
+static LONG far_offset(void)
+{
+    LONG off = FIX(COP_TRAFFIC_OFFSET);
+    BYTE *game = game_ptr();
+    if (!game) return off;
+    int n = game[GAME_NPLAYERS];
+    for (int i = 0; i < n; i++) {
+        BYTE *p = ((BYTE **)(game + GAME_PLAYERS))[i];
+        if (!p || !p[PL_IN_USE]) continue;
+        LONG r[4], *b = (LONG *)(p + PL_GAME_CAM + CAM_LEFT);
+        view_rect(p + PL_GAME_CAM, r);
+        LONG ex = b[0] - r[0], ey = b[2] - r[2];
+        LONG need = (ex > ey ? ex : ey) + FIX(FAR_PAST_VIEW);
+        if (need > off) off = need;
+    }
+    return off;
+}
+
+/* far pass: the spot SpawnTrafficCar found (its car rectangle, TrafficSpawner+4) must be out of every player's largest
+   picture, also another player's than the one the spawner works for */
+static BYTE *g_cur_spawner;
+static BOOL far_spot_seen(void)
+{
+    LONG *rc = g_cur_spawner ? *(LONG **)(g_cur_spawner + 4) : NULL;
+    if (!rc) return TRUE;
+    return seen_by_any(rc[0] / 2 + rc[1] / 2, rc[2] / 2 + rc[3] / 2, FIX(MIN_MARGIN));
 }
 
 /* both calls of SelectTrafficCarModel inside SpawnTrafficCar */
@@ -183,7 +351,8 @@ static int __fastcall sel_model_1(void *self, void *edx, void *player, void *zon
         /* the game asks for a traffic car here and calls TryBeginRoadblock after it: in the far pass only the
            roadblock may come of it, so ask for that now and give it a car model (the roadblock replaces it) */
         BYTE *pol = G_POLICE;
-        g_rb_started = pol && ((ThisBool_t)VA_ROADBLOCK)(pol, NULL);
+        if (far_spot_seen()) { *category = 0; return 0; }
+        g_rb_started = pol && g_rb_side_ok && ((ThisBool_t)VA_ROADBLOCK)(pol, NULL);
         if (g_rb_started) { *category = 1; return 0; }
         if (pol && pol[POL_CREW_TYPE] == 6) {   /* army: an ordinary traffic choice becomes an APC / tank / jeep */
             int m = ((SelModel_t)VA_SEL_MODEL)(self, edx, player, zone, density, category);
@@ -205,6 +374,12 @@ static BYTE __fastcall roadblock_hook(void *police, void *edx)
 {
     if (g_pass == PASS_NEAR) return 0;
     if (g_pass == PASS_FAR && g_rb_started) { g_rb_started = FALSE; return 1; }
+    if (g_pass == PASS_FAR) {
+        /* the cop car choice (rng): a spot someone could see gets neither a roadblock nor the cop car (the police
+           flag sends it to SelectTrafficCarModel, which says "no car" in the far pass) */
+        if (far_spot_seen()) { G_SKIP_POLICE = 1; return 0; }
+        if (!g_rb_side_ok) return 0;
+    }
     return ((ThisBool_t)VA_ROADBLOCK)(police, edx);
 }
 
@@ -216,16 +391,19 @@ static BYTE __fastcall spawn_traffic(void *self, void *edx, int side, int arrow,
     BYTE *pol = G_POLICE;
     BYTE rb_before = pol ? pol[0x664] : 0;
     BYTE cops_before = pol ? pol[0x658] : 0;
+    BYTE skip = G_SKIP_POLICE;
     g_pass = PASS_FAR;
+    g_cur_spawner = (BYTE *)self;
     g_rb_started = FALSE;
-    g_traffic_offset = FIX(COP_TRAFFIC_OFFSET);
+    g_rb_side_ok = roadblock_side_ok((BYTE *)self, side);
+    g_traffic_offset = far_offset();
     BYTE r = g_spawn_orig(self, edx, side, arrow, blocked);
     g_traffic_offset = FIX(5);
     g_rb_started = FALSE;
+    G_SKIP_POLICE = skip;
     if (pol && pol[0x658] != cops_before) g_far_cars++;
     if (pol && pol[0x664] && !rb_before) g_far_roadblocks++;
     if (!r) {
-        BYTE skip = G_SKIP_POLICE;
         BYTE crew = pol ? pol[POL_CREW_TYPE] : 0;
         g_pass = PASS_NEAR;
         G_SKIP_POLICE = 1;
@@ -235,18 +413,13 @@ static BYTE __fastcall spawn_traffic(void *self, void *edx, int side, int arrow,
         G_SKIP_POLICE = skip;
     }
     g_pass = PASS_NONE;
+    g_cur_spawner = NULL;
     return r;
 }
 
 /* ---------------------------------------------------------------- pursuit crews */
 
-static BOOL in_bounds(BYTE *cam, LONG x, LONG y, LONG m)
-{
-    LONG *b = (LONG *)(cam + CAM_LEFT);
-    return x >= b[0] - m && x <= b[1] + m && y >= b[2] - m && y <= b[3] + m;
-}
-
-/* replaces Game::IsPointOnScreen: the original test, or with g_screen_margin a larger rectangle */
+/* replaces Game::IsPointOnScreen: the original test, or with g_screen_margin every player's largest picture plus that */
 static BYTE __fastcall on_screen(BYTE *game, void *edx, LONG x, LONG y)
 {
     int n = game[GAME_NPLAYERS];
@@ -255,8 +428,8 @@ static BYTE __fastcall on_screen(BYTE *game, void *edx, LONG x, LONG y)
         BYTE *p = pl[i];
         if (!p[PL_IN_USE]) continue;
         if (g_screen_margin) {
-            if (in_bounds(p + PL_GAME_CAM, x, y, g_screen_margin)) return 1;
-            if (p[PL_AUX_ACTIVE] && in_bounds(p + PL_AUX_CAM, x, y, g_screen_margin)) return 1;
+            if (in_view(p + PL_GAME_CAM, x, y, g_screen_margin)) return 1;
+            if (p[PL_AUX_ACTIVE] && in_view(p + PL_AUX_CAM, x, y, g_screen_margin)) return 1;
         } else {
             if (((InView_t)VA_IN_VIEW_BOUNDS)(p + PL_GAME_CAM, NULL, x, y)) return 1;
             if (p[PL_AUX_ACTIVE] && ((InView_t)VA_IN_VIEW_BOUNDS)(p + PL_AUX_CAM, NULL, x, y)) return 1;
@@ -267,12 +440,15 @@ static BYTE __fastcall on_screen(BYTE *game, void *edx, LONG x, LONG y)
 
 static void *spawn_far(void *mgr, void *edx, int model, LONG x, LONG y, LONG z, LONG m)
 {
-    const LONG margins[] = { m, m / 2, 0 };
+    /* never closer than MIN_MARGIN to anyone's largest picture: with no road that far out, no car this time (the
+       game asks again later) */
+    const LONG margins[] = { m, m / 2, FIX(MIN_MARGIN) };
     void *car = NULL;
     for (int i = 0; i < 3 && !car; i++) {
         g_screen_margin = margins[i];
         car = ((SpawnRoad_t)VA_SPAWN_ROAD_DIR)(mgr, edx, model, x, y, z);
         if (car) { if (i == 0) g_far_crews++; else g_near_crews++; }
+    if (car) check_unseen((BYTE *)car);
     }
     g_screen_margin = 0;
     return car;
@@ -290,18 +466,114 @@ static void *__fastcall gang_spawn(void *mgr, void *edx, int model, LONG x, LONG
     return spawn_far(mgr, edx, model, x, y, z, FIX(GANG_ROUTE_MARGIN));
 }
 
-/* chasing cars that fell behind come back from SNAP_MARGIN blocks out */
-static BYTE __fastcall snap_car(void *car, void *edx, LONG x, LONG y, LONG z)
+/* ---------------------------------------------------------------- chasing cars that fell behind */
+
+typedef BYTE (__fastcall *Snap_t)(void *car, void *edx, LONG x, LONG y, LONG z);
+
+/* 2027 gameplay, by wanted level 0..6: blocks past the largest picture where a car that fell behind comes back, and
+   the ticks before it may be put back again (game: 100) */
+static const BYTE k_cut_margin[7] = { 8, 8, 8, 6, 5, 4, 3 };
+static const WORD k_snap_ticks[7] = { 100, 100, 100, 85, 70, 60, 50 };
+static DWORD g_cut_seq;                    /* which side first: ahead, ahead-left, ahead-right in turn (game state) */
+static DWORD g_in_sight;                  /* test check: cars placed where a player could see them (must stay 0) */
+
+/* test check after a placement: the car must be outside every largest picture */
+static void check_unseen(BYTE *car)
 {
-    const LONG margins[] = { FIX(SNAP_MARGIN), FIX(SNAP_MARGIN) / 2, 0 };
-    BYTE r = 0;
-    for (int i = 0; i < 3 && !r; i++) {
-        g_screen_margin = margins[i];
-        r = ((BYTE (__fastcall *)(void *, void *, LONG, LONG, LONG))VA_SNAP)(car, edx, x, y, z);
-        if (r && i == 0) g_far_snaps++;
+    BYTE *spr = car ? *(BYTE **)(car + 0x50) : NULL;
+    if (spr && seen_by_any(*(LONG *)(spr + 0x14), *(LONG *)(spr + 0x18), 0)) g_in_sight++;
+}
+static DWORD g_cutoffs;
+
+static int nearest_player(LONG x, LONG y)
+{
+    BYTE *game = game_ptr();
+    if (!game) return -1;
+    int n = game[GAME_NPLAYERS], best = -1;
+    LONG bd = 0;
+    for (int i = 0; i < n && i < MAX_PL; i++) {
+        BYTE *p = ((BYTE **)(game + GAME_PLAYERS))[i];
+        if (!p || !p[PL_IN_USE]) continue;
+        LONG cx, cy;
+        cam_centre(p, &cx, &cy);
+        LONG dx = cx - x, dy = cy - y;
+        if (dx < 0) dx = -dx;
+        if (dy < 0) dy = -dy;
+        LONG d = dx > dy ? dx : dy;
+        if (best < 0 || d < bd) { best = i; bd = d; }
+    }
+    return best;
+}
+
+/* "insluiten": put the car on a road in front of the player (or on a street beside their route), just outside every
+   player's largest picture, facing whatever way that road goes; TRUE when it was placed */
+static BOOL cut_off(void *car, void *edx, LONG x, LONG y, LONG z, int wanted)
+{
+    int i = nearest_player(x, y);
+    LONG ux, uy;
+    if (!heading(i, &ux, &uy)) return FALSE;
+    BYTE *p = ((BYTE **)(game_ptr() + GAME_PLAYERS))[i];
+    LONG r[4], cx, cy;
+    view_rect(p + PL_GAME_CAM, r);
+    cam_centre(p, &cx, &cy);
+    LONG m = FIX(k_cut_margin[wanted < 0 ? 0 : wanted > 6 ? 6 : wanted]);
+    LONG ax = ux < 0 ? -ux : ux, ay = uy < 0 ? -uy : uy;
+    /* along the main axis of travel to the edge of the picture plus the margin (the other component follows) */
+    LONG reach = (ax >= ay ? (r[1] - r[0]) / 2 : (r[3] - r[2]) / 2) + m + FIX(2);
+    LONG px = cx + (LONG)((LONGLONG)ux * reach >> 14), py = cy + (LONG)((LONGLONG)uy * reach >> 14);
+    LONG wx = -uy, wy = ux;                /* across the route */
+    const LONG side[3] = { 0, FIX(CUT_SIDE), -FIX(CUT_SIDE) };
+    g_screen_margin = m;
+    BYTE ok = 0;
+    for (int k = 0; k < 3 && !ok; k++) {
+        LONG s = side[(k + g_cut_seq) % 3];
+        LONG qx = px + (LONG)((LONGLONG)wx * s >> 14), qy = py + (LONG)((LONGLONG)wy * s >> 14);
+        /* the nearest block with a road arrow within 2 blocks (SnapCarToGreenArrow needs the road block itself) */
+        for (int d = 0; d <= 2 && !ok; d++)
+            for (int oy = -d; oy <= d && !ok; oy++)
+                for (int ox = -d; ox <= d && !ok; ox++) {
+                    if (ox != -d && ox != d && oy != -d && oy != d) continue;
+                    LONG tx = (qx & ~0x3FFF) + FIX(ox) + FIX(1) / 2, ty = (qy & ~0x3FFF) + FIX(oy) + FIX(1) / 2;
+                    if (tx < FIX(2) || ty < FIX(2) || tx > FIX(253) || ty > FIX(253)) continue;
+                    if (seen_by_any(tx, ty, m)) continue;
+                    ok = ((Snap_t)VA_SNAP)(car, edx, tx, ty, z);
+                }
     }
     g_screen_margin = 0;
+    g_cut_seq++;
+    if (ok) g_cutoffs++;
+    return ok;
+}
+
+/* chasing cars that fell behind come back out of sight: with 2027 gameplay in front of the player, sooner and closer
+   the higher the wanted level; else (or with no road there) behind, SNAP_MARGIN blocks out as before */
+static BYTE __fastcall snap_car(void *car, void *edx, LONG x, LONG y, LONG z)
+{
+    int wanted = wanted_level();
+    BOOL on = gameplay_active();
+    BYTE r = on && wanted >= 1 && cut_off(car, edx, x, y, z, wanted);
+    const LONG margins[] = { FIX(SNAP_MARGIN), FIX(SNAP_MARGIN) / 2, FIX(MIN_MARGIN) };
+    for (int i = 0; i < 3 && !r; i++) {
+        g_screen_margin = margins[i];
+        r = ((Snap_t)VA_SNAP)(car, edx, x, y, z);
+        if (r && i == 0) g_far_snaps++;
+    }
+    if (r) check_unseen((BYTE *)car);
+    g_screen_margin = 0;
+    /* the game sets the next snap timer right after this returns (mov word [task+34h], 100 at 0x42D51E) */
+    if (r && g_snap_imm) {
+        WORD t = on ? k_snap_ticks[wanted < 0 ? 0 : wanted > 6 ? 6 : wanted] : 100;
+        if (*g_snap_imm != t) *g_snap_imm = t;
+    }
     return r;
+}
+
+/* the test before a snap: a car is only put back when no one can see it (the game: 5 blocks past the camera bounds,
+   less than a zoomed-out 21:9 picture shows in a network game) */
+static BYTE __fastcall snap_seen(void *game, void *edx, BYTE *sprite, LONG m)
+{
+    if (((BYTE (__fastcall *)(void *, void *, void *, LONG))VA_IN_ANY_BOUNDS)(game, edx, sprite, m)) return 1;
+    return sprite && seen_by_any(*(LONG *)(sprite + 0x14), *(LONG *)(sprite + 0x18), FIX(MIN_MARGIN));
 }
 
 /* ---------------------------------------------------------------- buses */
@@ -317,11 +589,8 @@ static void *__fastcall bus_stop(BYTE *pt, void *edx)
         BYTE *zone = *(BYTE **)(st + 0x10);
         if (*(int *)st != 1 || !zone) continue;
         LONG x = FIX(zone[1]), y = FIX(zone[2]);
-        if (on_screen(game, NULL, x, y)) continue;
-        g_screen_margin = FIX(BUS_RING);
-        BYTE close = on_screen(game, NULL, x, y);
-        g_screen_margin = 0;
-        if (close) { g_ring_buses++; return st; }
+        if (seen_by_any(x, y, FIX(MIN_MARGIN))) continue;
+        if (seen_by_any(x, y, FIX(BUS_RING))) { g_ring_buses++; return st; }
     }
     return ((void *(__fastcall *)(void *, void *))VA_BUS_STOP)(pt, edx);
 }
@@ -362,10 +631,16 @@ static int g_test_wanted;
 
 static void police_tick(void)
 {
+    hist_tick();
+    if (g_crews_imm[0]) {               /* 2027 gameplay: three police crews at 3 and 4 stars (game: two) */
+        BYTE want = gameplay_active() ? 3 : 2;
+        for (int i = 0; i < 2; i++) if (*g_crews_imm[i] != want) *g_crews_imm[i] = want;
+    }
     if (g_test_wanted) {
         BYTE *game = *(BYTE **)0x5EB4FC, *pl = game ? *(BYTE **)(game + GAME_PLAYERS) : NULL;
         BYTE *ped = pl ? *(BYTE **)(pl + 0x2C4) : NULL;
         if (ped && *(short *)(ped + 0x20A) < g_test_wanted) *(short *)(ped + 0x20A) = (short)g_test_wanted;
+        if (G_POLICE && G_POLICE[0x660] < 6) G_POLICE[0x660] = 6;   /* network games: the game allows 1 star (Police+0x660) */
         static DWORD t;
         if (ped && G_POLICE && ++t % 50 == 1)   /* Police::RegisterCriminal (0x4A9D60): a pursuit for these points */
             ((void (__fastcall *)(void *, void *, void *))0x4A9D60)(G_POLICE, NULL, ped);
@@ -378,10 +653,24 @@ static void police_tick(void)
         LONG five = *(LONG *)VA_K_FIVE;
         gl_log("police: game constants: traffic offset %.2f, seen margin %.2f", five / 16384.0, g_k_seen / 16384.0);
     }
-    if (++n % 900 == 0 && (g_far_cars != logged_far || g_far_roadblocks != logged_rb || g_far_crews + g_near_crews + g_far_snaps + g_ring_buses != logged_crew)) {
-        logged_far = g_far_cars; logged_rb = g_far_roadblocks; logged_crew = g_far_crews + g_near_crews + g_far_snaps + g_ring_buses;
-        gl_log("police: far patrol cars %lu, far roadblocks %lu, pursuit crews far %lu / nearer %lu, far chase snaps %lu, buses off screen %lu",
-               g_far_cars, g_far_roadblocks, g_far_crews, g_near_crews, g_far_snaps, g_ring_buses);
+    if (g_test_wanted && n % 900 == 450) {
+        BYTE *game = game_ptr(), *pl = game ? *(BYTE **)(game + GAME_PLAYERS) : NULL;
+        BYTE *ped = pl ? *(BYTE **)(pl + 0x2C4) : NULL;
+        gl_log("police: test: player 1 ped %p, wanted points %d, police wanted level %d, max stars %d, police skipped %d", ped, ped ? *(short *)(ped + 0x20A) : -1, wanted_level(), G_POLICE ? G_POLICE[0x660] : -1, G_SKIP_POLICE);
+    }
+    if (n == 300) {                      /* the cameras are in place by now */
+        BYTE *game = game_ptr(), *p = game ? *(BYTE **)(game + GAME_PLAYERS) : NULL;
+        if (p) {
+            LONG r[4], *b = (LONG *)(p + PL_GAME_CAM + CAM_LEFT);
+            view_rect(p + PL_GAME_CAM, r);
+            gl_log("police: player 1 camera bounds %.1f x %.1f blocks, largest picture %.1f x %.1f (network %d)",
+                   (b[1] - b[0]) / 16384.0, (b[3] - b[2]) / 16384.0, (r[1] - r[0]) / 16384.0, (r[3] - r[2]) / 16384.0, G_NETGAME != 0);
+        }
+    }
+    if (++n % 900 == 0 && (g_far_cars != logged_far || g_far_roadblocks != logged_rb || g_far_crews + g_near_crews + g_far_snaps + g_ring_buses + g_cutoffs + g_in_sight != logged_crew)) {
+        logged_far = g_far_cars; logged_rb = g_far_roadblocks; logged_crew = g_far_crews + g_near_crews + g_far_snaps + g_ring_buses + g_cutoffs + g_in_sight;
+        gl_log("police: far patrol cars %lu, far roadblocks %lu, pursuit crews far %lu / nearer %lu, far chase snaps %lu, cut-offs ahead %lu, buses off screen %lu, placed in sight %lu",
+               g_far_cars, g_far_roadblocks, g_far_crews, g_near_crews, g_far_snaps, g_cutoffs, g_ring_buses, g_in_sight);
     }
 }
 
@@ -407,7 +696,7 @@ void police_init(void)
         { VA_CREW_SPAWN, VA_SPAWN_ROAD_DIR }, { VA_CREW_SPAWN_EMS, VA_SPAWN_ROAD_DIR }, { VA_FIRE_SPAWN, VA_SPAWN_ROAD_DIR },
         { VA_CALL_COPCAR_1, VA_SPAWN_ROAD_DIR }, { VA_CALL_COPCAR_2, VA_SPAWN_ROAD_DIR },
         { VA_GANG_CAR_1, VA_SPAWN_ROAD_DIR }, { VA_GANG_CAR_2, VA_SPAWN_ROAD_DIR },
-        { VA_SNAP_CALL, VA_SNAP }, { VA_BUS_STOP_CALL, VA_BUS_STOP },
+        { VA_SNAP_CALL, VA_SNAP }, { VA_BUS_STOP_CALL, VA_BUS_STOP }, { VA_SNAP_SEEN_CALL, VA_IN_ANY_BOUNDS },
         { 0x437940, VA_IN_VIEW }, { 0x43795B, VA_IN_VIEW }, { 0x437E22, VA_IN_VIEW }, { 0x437E40, VA_IN_VIEW } };
     static const BYTE find_start[] = { 0x83, 0xEC, 0x1C, 0x55, 0x56, 0x57, 0x8B, 0xF9 };   /* sub esp,1Ch; push ebp,esi,edi; mov edi,ecx */
     BOOL ok = !memcmp((void *)VA_SPAWN_TRAFFIC, spawn_start, sizeof spawn_start) &&
@@ -447,6 +736,17 @@ void police_init(void)
     patch_call(VA_GANG_CAR_1, VA_SPAWN_ROAD_DIR, (void *)gang_spawn, "gang car");
     patch_call(VA_GANG_CAR_2, VA_SPAWN_ROAD_DIR, (void *)gang_spawn, "gang car");
     patch_call(VA_SNAP_CALL, VA_SNAP, (void *)snap_car, "chase snap");
+    patch_call(VA_SNAP_SEEN_CALL, VA_IN_ANY_BOUNDS, (void *)snap_seen, "chase snap only unseen");
+    static const BYTE timer_mov[] = { 0x66, 0xC7, 0x41, 0x34, 0x64, 0x00 }, crews_mov[] = { 0xC6, 0x46, 0x71, 0x02 };
+    DWORD old;
+    if (!memcmp((void *)(VA_SNAP_TIMER_IMM - 4), timer_mov, sizeof timer_mov) &&
+        VirtualProtect((void *)VA_SNAP_TIMER_IMM, 2, PAGE_EXECUTE_READWRITE, &old))
+        g_snap_imm = (WORD *)VA_SNAP_TIMER_IMM;
+    if (!memcmp((void *)(VA_CREWS_3_IMM - 3), crews_mov, sizeof crews_mov) && !memcmp((void *)(VA_CREWS_4_IMM - 3), crews_mov, sizeof crews_mov) &&
+        VirtualProtect((void *)VA_CREWS_3_IMM, VA_CREWS_4_IMM - VA_CREWS_3_IMM + 1, PAGE_EXECUTE_READWRITE, &old)) {
+        g_crews_imm[0] = (BYTE *)VA_CREWS_3_IMM;
+        g_crews_imm[1] = (BYTE *)VA_CREWS_4_IMM;
+    }
     patch_call(VA_BUS_STOP_CALL, VA_BUS_STOP, (void *)bus_stop, "bus stop");
     static const DWORD aggro[] = VA_AGGRO_CALLS;
     for (int i = 0; i < 4; i++) patch_call(aggro[i], VA_IN_VIEW, (void *)aggro_in_view, "police aggro view");
