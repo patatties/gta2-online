@@ -456,6 +456,12 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       gets the view camera and the arrows' projection (0x4B90E0, screen pixels), the text is drawn at the HUD's
       scale. LAN 2-instance tests at 3440x1440 and 640x480 in sync; GTA2_TEST_OWNNAME=1 (test mode) also
       labels the local player, as the players start far apart
+- [x] Main menu cut into strips in windowed mode (0.4.45, the user: photo only in a narrow strip on the left, logo
+      in pieces). Windowed on a 32-bit desktop the frontend's two pictures (278 and 362 wide, Blt to the back
+      buffer) were created in the desktop's 32-bit format but written with 16-bit pixels, so only the left half
+      of each held them. testmode.c's CreateSurface hook (now always on in gta2.exe) gives plain off-screen
+      surfaces without a pixel format the game's 16-bit 565 format. Not the wide HUD (same with GTA2_WIDEHUD=0,
+      also in 0.4.1). Checked windowed 640x480 and 1720x720; HUD in game unchanged at 3440x1440 and 640x480
 - [x] Mission markers jittered while moving, and the purple "you are under a roof" arrow was still too big
       (0.4.26). The targets' and the player's positions are now blended like the sprites in 60 fps frames
       (arrows.c), and the roof arrow is placed every frame with the drawn camera at the world's scale

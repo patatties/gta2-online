@@ -161,9 +161,38 @@ static HRESULT WINAPI h_Flip(void *self, void *over, DWORD flags)
     return r;
 }
 
+/* Windowed mode on a 32-bit desktop: GTA2 draws everything in 16 bit (the GetDeviceCaps hook tells it so), but an
+ * off-screen surface created without a pixel format gets the desktop's 32-bit format. The frontend's pictures
+ * (menu background and logo: two images, 278 and 362 wide, Blt to the back buffer) are written into such
+ * surfaces as 16-bit pixels, so only the left half of each picture held them and the rest stayed black: the menu
+ * looked cut into strips. Plain off-screen surfaces (not textures, not render targets, not the primary) without
+ * a pixel format now get the 16-bit 565 format the game writes; the Blt converts them. Fullscreen is 16 bit
+ * already: there the format is the same as before. */
+static void *pixfmt_before_create(void *desc, DWORD *copy, int words)
+{
+    DWORD *d = desc;
+    if (!d || (d[0] != 0x6C && d[0] != 0x7C) || (int)(d[0] / 4) > words) return desc;
+    DWORD flags = d[1], caps = d[0x68 / 4];
+    if (!(flags & 0x1 /* DDSD_CAPS */) || (flags & 0x1000 /* DDSD_PIXELFORMAT */)) return desc;
+    if (!(caps & 0x40 /* OFFSCREENPLAIN */) || (caps & (0x1000 /* TEXTURE */ | 0x2000 /* 3DDEVICE */ | 0x200 /* PRIMARY */))) return desc;
+    HDC dc = GetDC(NULL);
+    int bpp = dc ? GetDeviceCaps(dc, BITSPIXEL) : 0;   /* the real desktop depth (our hook answers gta2.exe only) */
+    if (dc) ReleaseDC(NULL, dc);
+    if (bpp == 16) return desc;
+    memcpy(copy, d, d[0]);
+    copy[1] |= 0x1000;
+    DWORD *pf = copy + 0x48 / 4;
+    memset(pf, 0, 0x20);
+    pf[0] = 0x20; pf[1] = 0x40 /* DDPF_RGB */; pf[3] = 16; pf[4] = 0xF800; pf[5] = 0x07E0; pf[6] = 0x001F;
+    static int logged;
+    if (!logged++) gl_log("ddraw: off-screen pictures get the game's 16-bit format (desktop %d bit)", bpp);
+    return copy;
+}
+
 static HRESULT WINAPI h_CreateSurface(void *self, void *desc, void **out, void *outer)
 {
-    DWORD big[0x80 / 4];                 /* texup.c: a texture described SCALE times bigger */
+    DWORD big[0x80 / 4], fmt[0x80 / 4];  /* texup.c: a texture described SCALE times bigger */
+    desc = pixfmt_before_create(desc, fmt, sizeof fmt / 4);
     void *use = texup_before_create(desc, big, sizeof big / 4);
     HRESULT r = ((CreateSurface_t)dd_vorig(self, DD_CREATESURFACE))(self, use, out, outer);
     texup_after_create(desc, use, out, r);
@@ -568,7 +597,7 @@ void testmode_init(void)
         char exe[MAX_PATH];                   /* the game: DirectDraw present hooks for the drop-in catch-up screen */
         GetModuleFileNameA(NULL, exe, sizeof exe);
         const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
-        if (!_stricmp(base, "gta2.exe") && (ses_dropin_on() || texup_on())) {   /* + texup.c: smoother textures */
+        if (!_stricmp(base, "gta2.exe")) {   /* + texup.c: smoother textures; 16-bit off-screen pictures in a window */
             static const HookDef dd[] = { { "ddraw.dll", "DirectDrawCreate", (void *)h_DirectDrawCreate, 0 } };
             hooks_register(dd, 1);
         }
