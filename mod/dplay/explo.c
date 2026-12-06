@@ -21,6 +21,8 @@
  *      the HUD, the sources of this frame are merged into at most MAX_LIGHTS lights and each is drawn as a soft
  *      round light that brightens what is under it in proportion to its own colour (blend DESTCOLOR/ONE: dark stays
  *      dark, lit surfaces glow orange), flickering a little. No ray tracing: a few quads a frame.
+ *   4. The glowing tip of the idling player's cigarette (a 1x1 red sprite, base+3) casts a small dim red light on the
+ *      ground around it, in every frame the tip is drawn: the glow comes and goes with the tip.
  * How: the call of gbh_DrawQuad (d3ddll, stdcall) in Sprite::Draw at 0x4BE458 (ebx = the Sprite) goes to our stub.
  * Explosion frames with a new picture ready are drawn by us through d3ddll's own Direct3D device (IDirect3DDevice3
  * at [[d3ddll+0x485E0]+0x28], DrawPrimitive of the same transformed vertices), every render state and the texture we
@@ -81,7 +83,7 @@ static int g_uploading;
 static volatile DWORD g_tick;
 static int g_test_kinds[8], g_test_n, g_test_i;
 static DWORD g_hud_next;         /* what the Hud::DrawGui call went to before us */
-static struct { DWORD quads, faded, ours, misses, lights, srcs; } g_st;
+static struct { DWORD quads, faded, ours, misses, lights, srcs, embers; } g_st;
 
 int explo_uploading(void) { return g_uploading; }
 
@@ -472,11 +474,12 @@ static void *pic_tex(int set, int f)
 
 #define MAX_SRC     256
 #define MAX_LIGHTS  24
-typedef struct { float x, y, r, i, m; } Light;   /* centre, fire size, strength, reach in fire sizes */
+typedef struct { float x, y, r, i, m; int ember; } Light;   /* centre, fire size, strength, reach in fire sizes;
+                                                             * ember: a cigarette tip (small steady red glow) */
 static Light g_src[MAX_SRC];                     /* this frame's fire */
 static int g_nsrc;
-static void *g_light_tex;
-static BOOL g_light_failed;
+static void *g_light_tex, *g_ember_tex;
+static BOOL g_light_failed, g_ember_failed;
 
 static void add_source(const Vert *v, float strength, float reach)
 {
@@ -491,8 +494,30 @@ static void add_source(const Vert *v, float strength, float reach)
     float size = (x1 - x0) > (y1 - y0) ? (x1 - x0) : (y1 - y0);
     if (size < 1) return;
     Light *l = &g_src[g_nsrc++];
-    l->x = (x0 + x1) / 2; l->y = (y0 + y1) / 2; l->r = size; l->i = strength; l->m = reach;
+    l->x = (x0 + x1) / 2; l->y = (y0 + y1) / 2; l->r = size; l->i = strength; l->m = reach; l->ember = 0;
     g_st.srcs++;
+}
+
+/* the glowing tip of the player's cigarette (idle animation): a 1-texel red sprite; it lights the ground around it
+ * exactly while it is drawn, so the glow comes and goes with the tip */
+static void add_ember(const Vert *v, int tex_w)
+{
+    if (g_nsrc >= MAX_SRC) return;
+    float x0 = v[0].x, x1 = v[0].x, y0 = v[0].y, y1 = v[0].y;
+    for (int i = 1; i < 4; i++) {
+        if (v[i].x < x0) x0 = v[i].x;
+        if (v[i].x > x1) x1 = v[i].x;
+        if (v[i].y < y0) y0 = v[i].y;
+        if (v[i].y > y1) y1 = v[i].y;
+    }
+    float texel = ((x1 - x0) > (y1 - y0) ? (x1 - x0) : (y1 - y0)) / (tex_w > 0 ? tex_w : 1);
+    if (texel < 0.5f) return;
+    float rad = texel * 7;                          /* about half a ped wide around the tip */
+    if (rad < 6) rad = 6;
+    if (rad > 220) rad = 220;
+    Light *l = &g_src[g_nsrc++];
+    l->x = (x0 + x1) / 2; l->y = (y0 + y1) / 2; l->r = rad; l->i = 1; l->m = 1; l->ember = 1;
+    g_st.embers++;
 }
 
 static void make_light_tex(void)
@@ -515,6 +540,23 @@ static void make_light_tex(void)
     if (!g_light_tex) g_light_failed = TRUE;
 }
 
+static void make_ember_tex(void)                    /* full in the middle (the tip lights what is right under it) */
+{
+    enum { N = 64 };
+    DWORD *px = malloc(N * N * sizeof *px);
+    if (!px) { g_ember_failed = TRUE; return; }
+    for (int y = 0; y < N; y++)
+        for (int x = 0; x < N; x++) {
+            float dx = (x + 0.5f) / N * 2 - 1, dy = (y + 0.5f) / N * 2 - 1, d = sqrtf(dx * dx + dy * dy);
+            float f = d >= 1 ? 0 : (1 - d) * (1 - d);
+            int c = (int)(f * 255 + 0.5f);
+            px[y * N + x] = 0xFF000000u | (DWORD)c * 0x010101u;
+        }
+    g_ember_tex = make_texture(px, N, N);
+    free(px);
+    if (!g_ember_tex) g_ember_failed = TRUE;
+}
+
 static float flicker(float t, int k)
 {
     return 0.82f + 0.18f * vnoise(t * 9.0f, (float)k * 3.1f, 0.5f) + 0.06f * (vnoise(t * 23.0f, (float)k * 1.7f, 4.5f) - 0.5f);
@@ -531,12 +573,14 @@ static void draw_lights(void)
     if (!g_lights_on || !n) return;
     if (!g_light_tex && !g_light_failed) make_light_tex();
     if (!g_light_tex) return;
+    BOOL embers = FALSE;
     /* merge: a source inside an existing light's half radius joins it */
     Light L[MAX_LIGHTS];
     int nl = 0;
     for (int i = 0; i < n; i++) {
         const Light *s = &src[i];
         int j;
+        if (s->ember) { embers = TRUE; continue; }  /* drawn on their own, after the fire */
         for (j = 0; j < nl; j++) {
             float dx = s->x - L[j].x, dy = s->y - L[j].y, rr = (L[j].r > s->r ? L[j].r : s->r) * 0.6f;
             if (dx * dx + dy * dy < rr * rr) break;
@@ -570,6 +614,21 @@ static void draw_lights(void)
             { l->x + rad, l->y + rad, 0, 1, c, 0, 1, 1 }, { l->x - rad, l->y + rad, 0, 1, c, 0, 0, 1 } };
         draw_fan(dev, v);
         g_st.lights++;
+    }
+    if (embers && !g_ember_tex && !g_ember_failed) make_ember_tex();
+    if (embers && g_ember_tex) {
+        set_ours(dev, g_ember_tex, BL_LIGHT);
+        for (int i = 0; i < n; i++) {
+            const Light *l = &src[i];
+            if (!l->ember) continue;
+            float rad = l->r;
+            /* dim red: what is under it gets at most about 45% redder, little green/blue (a warm, not orange glow) */
+            DWORD c = 0xFF000000u | 115u << 16 | 18u << 8 | 8u;
+            Vert v[4] = {
+                { l->x - rad, l->y - rad, 0, 1, c, 0, 0, 0 }, { l->x + rad, l->y - rad, 0, 1, c, 0, 1, 0 },
+                { l->x + rad, l->y + rad, 0, 1, c, 0, 1, 1 }, { l->x - rad, l->y + rad, 0, 1, c, 0, 0, 1 } };
+            draw_fan(dev, v);
+        }
     }
     restore_state(dev);
 }
@@ -641,15 +700,54 @@ static void our_quad(void *dev, void *tex, const Vert *orig, int o, DWORD diff, 
     draw_fan(dev, v);
 }
 
+/* test probe (GTA2_TEST=1, GTA2_TEST_SPRLOG=1): every sprite (type, number) seen for the first time after tick 300 is
+ * logged with its size, draw flags, screen centre and its reddest pixel: to find what is drawn while the player idles */
+static BOOL g_sprlog;
+static void sprlog(BYTE *spr, int flags, BYTE *t, const Vert *v)
+{
+    static DWORD seen[2048];
+    static int nseen, nlog;
+    if (g_tick < 300 || nlog >= 600 || !spr || !t) return;
+    DWORD key = (DWORD)(*(int *)(spr + SPR_TYPE) & 0xFF) << 16 | (WORD)*(short *)(spr + SPR_NUM);
+    for (int i = 0; i < nseen; i++) if (seen[i] == key) return;
+    if (nseen < 2048) seen[nseen++] = key;
+    BYTE *page = *(BYTE **)(t + TEX_PAGE);
+    WORD *palt = *(WORD **)(t + TEX_PAL);
+    int w = *(WORD *)(t + TEX_W), h = *(WORD *)(t + TEX_H), best = -99, bx = 0, by = 0, nred = 0;
+    WORD bc = 0;
+    if (page && palt && w <= 256 && h <= 256 && t[TEX_X] + w <= 256)
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            BYTE i = page[(t[TEX_Y] + y) * 256 + t[TEX_X] + x];
+            if (!i) continue;
+            WORD c = palt[256 + i];
+            int r = c >> 8 & 15, g = c >> 4 & 15, b = c & 15, red = r - (g > b ? g : b);
+            if (r >= 10 && red >= 6) nred++;
+            if (red > best) { best = red; bx = x; by = y; bc = c; }
+        }
+    nlog++;
+    gl_log("sprlog: t%lu type %d num %d (rel %d) flags %x remap %d %dx%d at %.0f,%.0f zoom %d; reddest %04x at %d,%d, %d red",
+           g_tick, *(int *)(spr + SPR_TYPE), *(short *)(spr + SPR_NUM),
+           *(BYTE **)VA_OBJDEFS ? *(short *)(spr + SPR_NUM) - *(short *)(*(BYTE **)VA_OBJDEFS + 0x8CA4) : 0,
+           flags, *(short *)(spr + SPR_REMAP), w, h, (v[0].x + v[2].x) / 2, (v[0].y + v[2].y) / 2, spr[SPR_ZOOM], bc, bx, by, nred);
+}
+
 void __stdcall explo_quad(int flags, void *tex, Vert *v, int colour)
 {
     Quad_t q = *(Quad_t *)VA_PDRAWQUAD;
     BYTE *spr = g_explo_spr;
+    if (g_sprlog && v) sprlog(spr, flags, tex, v);
     BYTE *defs = *(BYTE **)VA_OBJDEFS;
     if (!g_on || !spr || !tex || !v || !defs || *(int *)(spr + SPR_TYPE) != 8 || spr[SPR_ZOOM]) { q(flags, tex, v, colour); return; }
     int num = *(short *)(spr + SPR_NUM), rel = num - *(short *)(defs + 0x8CA4), f, set;
     if (rel >= 20 && rel <= 35) { f = rel - 20; set = 0; }
     else if (rel >= 56 && rel <= 71) { f = rel - 56; set = 1; }
+    else if (rel == 3 && (flags & DF_SOLID) && !(flags & (DF_ADD | DF_ALPHA))) {
+        /* the cigarette tip: object definition 112's sprite base+3, one red texel, drawn solid */
+        int tw = *(WORD *)((BYTE *)tex + TEX_W), th = *(WORD *)((BYTE *)tex + TEX_H);
+        if (tw <= 2 && th <= 2) add_ember(v, tw);
+        q(flags, tex, v, colour);
+        return;
+    }
     else {                                          /* other fire: as before, and a light if it glows */
         /* glowing (additive) particles: flash, flames of burning cars, molotov and flamethrower; the fire
          * frames base+96.. are also drawn half-transparent (flags 0x100) for some fires */
@@ -770,6 +868,7 @@ static void before_tick(void)
             g_last_boom = g_tick; g_last_kind = kind;
         }
     }
+    if (g_tick % 1800 == 0 && g_st.embers) gl_log("explo: cigarette glow in %lu frames", g_st.embers);
     if (g_tick % 1800 == 0 && (g_st.quads || g_st.lights)) {
         gl_log("explo: %lu explosion quads (%lu with new pictures, %lu fading, %lu untracked), %lu fire light sources -> %lu lights",
                g_st.quads, g_st.ours, g_st.faded, g_st.misses, g_st.srcs, g_st.lights);
@@ -810,13 +909,15 @@ void explo_init(void)
             while (*s && *s != ',') s++;
             if (*s == ',') s++;
         }
+    if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_SPRLOG", v, sizeof v) && v[0] == '1')
+        g_sprlog = TRUE;
     if (g_test_n && GetEnvironmentVariableA("GTA2_TEST_SHOTS", g_shot_dir, sizeof g_shot_dir)) {
         char d[MAX_PATH];
         if (!GetEnvironmentVariableA("GTA2_TEST_DIR", d, sizeof d)) g_shot_dir[0] = 0;
         else wsprintfA(g_shot_req, "%s\\gta2-test-%lu.shot", d, GetCurrentProcessId());
     }
     if (!tick_add(before_tick, NULL)) return;
-    if (!g_on) { gl_log("explo: explosions as they were (%s)", env ? "GTA2_EXPLO=0" : "Smoother textures off"); if (!g_test_n) return; }
+    if (!g_on) { gl_log("explo: explosions as they were (%s)", env ? "GTA2_EXPLO=0" : "Smoother textures off"); if (!g_test_n && !g_sprlog) return; }
     BYTE code[6] = { 0xE8, 0, 0, 0, 0, 0x90 };
     LONG rel = (LONG)((DWORD)(ULONG_PTR)explo_stub - (VA_QUAD_CALL + 5));
     memcpy(code + 1, &rel, 4);

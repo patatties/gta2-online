@@ -427,6 +427,12 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       range and a chain of explosions. pools.c makes both 4x larger where they are built (0x4471B0, constructors
       0x4468C0 / 0x4468F0) and logs the fewest free per minute (test drive at zoom 2: 13.4k of 16k nodes free).
       Also confirmed by the same log: 60 draws/s at 30 ticks/s on the user's PC since 0.4.17
+- [x] The cigarette of the idling player should cast a little red light on the ground, with the glowing tip
+      (0.4.33, the user). Found with the test probe GTA2_TEST_SPRLOG=1 (explo.c logs every sprite first drawn after
+      tick 300): the tip is a 1x1 red type-8 sprite, object definition 112 base +3, drawn solid next to the head
+      while the idle animation (ped sprites 211-222) shows it. Every frame it is drawn, explo.c adds a small soft red
+      light (radius 7 texels, DESTCOLOR/ONE, about +45% red at the centre) drawn with the fire lights before the
+      HUD, so the glow comes and goes exactly with the tip. Follows "Smoother textures" / GTA2_FIRELIGHT
 - [x] Explosions still looked pixelly, and all fire should give light (0.4.28, the user; no ray tracing). explo.c
       now draws its own fireballs: every original frame is redrawn once on a worker thread as a 512x512 32-bit
       texture (Catmull-Rom upscale, light blur, domain-warped noise for flame detail, energy-neutral white-hot
