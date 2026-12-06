@@ -9,6 +9,11 @@
  * slides and drifts a little longer and carries its momentum, still settling within about a second.
  * Weapons: the player's fire interval (Weapon +2, ticks) is set by immediates: pistol 20 (0x4CE18D) -> 13,
  * dual pistols 10 (0x4CE3E9) -> 7, shotgun 40 (0x4CDF41) -> 28. The other weapons and every AI interval stay.
+ * Aim: only the SMG asks Ped::ComputeAimAngle (0x43E3A0: the closest threat or ped in a cone in front of the
+ * player); pistol (call at 0x4CE0F5), dual pistols (0x4CE2E3) and shotgun (0x4CDDF2) shoot straight along
+ * Ped::GetRotation (0x4361B0). Those calls go to aim_angle: a player on foot gets the SMG's aim, but only when it
+ * is within AIM_MAX of where he faces (a gentle pull, never a snap to someone behind him); everyone else, and a
+ * player in a car, keeps GetRotation.
  *
  * When it is on, right before every game tick (tick.c), from game state only:
  * - single player: the setting, but never during demo / replay playback (input recorder 0x5ECAC8 +0x38: 1 playback, 3 attract demo):
@@ -37,6 +42,33 @@ static const BytePatch g_byte[] = {
     { 0x4CE3E9, 10, 7 },               /* dual pistols */
     { 0x4CDF41, 40, 28 },              /* shotgun */
 };
+/* rel32 operands of calls: original target -> ours */
+typedef struct { DWORD at; DWORD orig; void *mine; } CallPatch;
+typedef SHORT *(__thiscall *AngFn_t)(void *ped, SHORT *out);
+static int g_test_aim;                 /* test mode: GTA2_TEST_AIM=<weapon kind + 1> given to player 0 at tick 150 */
+#define VA_GETROTATION 0x4361B0
+#define VA_AIMANGLE    0x43E3A0
+#define PED_TYPE       0x238           /* 2 = player */
+#define PED_CHAR       0x168           /* on foot */
+#define AIM_MAX        80              /* 20 degrees */
+static SHORT *__thiscall aim_angle(void *ped, SHORT *out)
+{
+    SHORT rot = *((AngFn_t)VA_GETROTATION)(ped, out);
+    if (*(int *)((BYTE *)ped + PED_TYPE) == 2 && *(void **)((BYTE *)ped + PED_CHAR)) {
+        SHORT a, aim = *((AngFn_t)VA_AIMANGLE)(ped, &a);
+        int d = ((aim - rot) % 1440 + 1440 + 720) % 1440 - 720;
+        if (g_test_aim) gl_log("gameplay test: aim: cone %d, facing %d, target %d, shot %d", *(SHORT *)0x5E5F18, rot, aim, d >= -AIM_MAX && d <= AIM_MAX ? aim : rot);
+        if (d >= -AIM_MAX && d <= AIM_MAX) rot = aim;
+    }
+    *out = rot;
+    return out;
+}
+static CallPatch g_call[] = {
+    { 0x4CE0F6, VA_GETROTATION, (void *)aim_angle },   /* pistol */
+    { 0x4CE2E4, VA_GETROTATION, (void *)aim_angle },   /* dual pistols */
+    { 0x4CDDF3, VA_GETROTATION, (void *)aim_angle },   /* shotgun */
+};
+#define NCALL (int)(sizeof g_call / sizeof *g_call)
 #define NPUSH (int)(sizeof g_push / sizeof *g_push)
 #define NBYTE (int)(sizeof g_byte / sizeof *g_byte)
 
@@ -60,6 +92,10 @@ static void apply(BOOL on)
         write_mem(g_push[i].at, &v, 4);
     }
     for (int i = 0; i < NBYTE; i++) write_mem(g_byte[i].at, on ? &g_byte[i].mine : &g_byte[i].orig, 1);
+    for (int i = 0; i < NCALL; i++) {
+        DWORD v = (on ? (DWORD)g_call[i].mine : g_call[i].orig) - (g_call[i].at + 4);
+        write_mem(g_call[i].at, &v, 4);
+    }
     FlushInstructionCache(GetCurrentProcess(), NULL, 0);
     g_applied = on;
     gl_log("gameplay: 2027 gameplay %s%s", on ? "on" : "off", G_NETGAME ? " (network game)" : "");
@@ -113,6 +149,11 @@ static void before_tick(void)
         BYTE *ped = *(BYTE **)(*(BYTE **)(G_GAME + GAME_PLAYERS) + PL_PED);
         if (ped) *(SHORT *)(ped + PED_WANTED) = (SHORT)g_test_wanted;
     }
+    if (g_test_aim && g_ok == 150 && G_GAME && *(BYTE **)(G_GAME + GAME_PLAYERS)) {
+        BYTE *ped = *(BYTE **)(*(BYTE **)(G_GAME + GAME_PLAYERS) + PL_PED);
+        typedef BYTE (__thiscall *Give_t)(void *, int, int);
+        if (ped) gl_log("gameplay test: weapon %d given: %d", g_test_aim - 1, ((Give_t)0x43E4B0)(ped, g_test_aim - 1, 99));
+    }
     if (on) wanted_fade();
     if (g_test_wanted && g_ok % 150 == 0 && G_GAME && *(BYTE **)(G_GAME + GAME_PLAYERS)) {
         BYTE *ped = *(BYTE **)(*(BYTE **)(G_GAME + GAME_PLAYERS) + PL_PED);
@@ -132,6 +173,10 @@ void gameplay_init(void)
         if (*(DWORD *)g_push[i].at != g_push[i].orig || *(BYTE *)(g_push[i].at - 1) != 0x68) {
             gl_log("gameplay: unknown gta2.exe (push at %lx), 2027 gameplay off", g_push[i].at); return;
         }
+    for (int i = 0; i < NCALL; i++)
+        if (*(BYTE *)(g_call[i].at - 1) != 0xE8 || *(DWORD *)g_call[i].at + g_call[i].at + 4 != g_call[i].orig) {
+            gl_log("gameplay: unknown gta2.exe (call at %lx), 2027 gameplay off", g_call[i].at); return;
+        }
     for (int i = 0; i < NBYTE; i++)
         if (*(BYTE *)g_byte[i].at != g_byte[i].orig) {
             gl_log("gameplay: unknown gta2.exe (byte at %lx), 2027 gameplay off", g_byte[i].at); return;
@@ -140,6 +185,8 @@ void gameplay_init(void)
     g_setting = gameplay_wanted();
     if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_FADE", v, sizeof v))
         g_test_wanted = atoi(v);
+    if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_AIM", v, sizeof v))
+        g_test_aim = atoi(v);
     if (!tick_add(before_tick, NULL)) return;
     gl_log("gameplay: 2027 gameplay %s in single player%s", g_setting ? "on" : "off (original)",
            g_env_off ? "; off everywhere (GTA2_GAMEPLAY2027=0)" : "; always on in network games");

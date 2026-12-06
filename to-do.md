@@ -350,10 +350,10 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
 - [x] 2027 gameplay: wanted level fades out of sight, one star per 600 ticks while no crew chases the player
       (Police::IsBeingPursued 0x4A9590), the last star the game's own way (900 ticks). Tested 4 -> 1 star
       (GTA2_TEST_FADE=<points> in test mode); LAN test in sync
-- [ ] Phase 2, next: handling (lateral damping 0.90/0.97/0.88 in StabilizeVelocityAtSpeed
-      0x49EA70, handbrake ramp 128 ticks, arrow snap 0x4A17C0, wall restitution 0.25), aim assist for every gun
-      (only the SMG uses ComputeAimAngle 0x43E3A0) and faster pistol (20) / shotgun (40), wanted level that
-      fades out of sight for 2+ stars, cops that shoot back (2-cop rule, one shooter), denser crowds and street
+- [x] 2027 gameplay: aim assist for pistol, dual pistols and shotgun: their Ped::GetRotation calls (0x4CE0F5,
+      0x4CE2E3, 0x4CDDF2) ask the SMG's ComputeAimAngle 0x43E3A0 (16 degree cone) for a player on foot, at most
+      20 degrees off where he faces. Tested (GTA2_TEST_AIM=<weapon kind + 1>): shots pulled 30-40 units to peds; LAN in sync
+- [ ] Phase 2, next: handling (handbrake ramp 128 ticks, arrow snap 0x4A17C0, wall restitution 0.25), cops that shoot back (2-cop rule, one shooter), denser crowds and street
       panic, gangs keep fighting with cops around, per-player gang weapons in multiplayer, traffic: no handbrake
       stop at amber, drive on after a bump, lights not all in phase
 - [ ] Phase 3: minimap, quicksave / mission checkpoint, radio station picker, debris and sparks
