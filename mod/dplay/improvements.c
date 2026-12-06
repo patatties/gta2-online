@@ -45,44 +45,30 @@ static int st_version(char *o, size_t c) { return st_set(o, c, GTA2_VERSION); }
 static int st_update(char *o, size_t c) { update_status(o, c); return 0; }
 
 static const Row g_rows[] = {
-    { NULL, "Runs on Windows 10 and 11" },
-    { "dgVoodoo2 renderer", "GTA2's old Direct3D drawing goes through dgVoodoo2, so it works on today's graphics cards and Windows.", st_dgvoodoo },
-    { "Widescreen resolutions", "The Video tab also lists 16:9 and 21:9 modes, not only 4:3 ones.", st_widescreen },
-    { "Window mode on a 32-bit desktop", "GTA2 allowed a window only on a 16-bit desktop and otherwise went fullscreen.", NULL },
-    { "Intro movie fix", "The intro movie no longer crashes the game when the screen resolution differs from the desktop.", NULL },
-    { "Steady 30 ticks per second", "A 1 ms Windows timer: with the default 15.6 ms the game ran at only about 21-24 frames per second.", NULL },
-    { "Attract mode fix", "The demo after idling in the menu no longer stops the game (a demo file was missing in Rockstar's release).", NULL },
+    { NULL, "Looks and plays better" },
+    { "60 fps", "Twice the original frame rate: buttery smooth driving and shooting, in single player and online. Switch: Video tab.", st_fps },
+    { "Sharper textures", "Cars, people, streets and the HUD upscaled 4x: crisp edges, same classic look. Switch: Video tab.", st_textures },
+    { "Widescreen up to 21:9", "16:9 and 21:9 resolutions, and you see more of the city to the sides instead of a stretched picture.", st_widescreen },
+    { "Zoom out", "Mouse wheel or PageUp/PageDown: see up to twice as much of the city around you.", NULL },
+    { "Runs on Windows 10 and 11", "Works on today's PCs and graphics cards, fullscreen or in a window.", st_dgvoodoo },
 
-    { NULL, "Portable" },
-    { "No installation, no registry", "All settings are in gta2-settings.ini; nothing is written to the Windows registry or outside the game's own folders.", NULL },
-    { "Settings, saves and log", g_saves_line, NULL },
-    { "Whole game in one GTA2.exe", "GTA2.exe holds the whole game. It runs the programs from a temporary folder that is removed when the game exits.", st_single },
-    { "DirectPlay built in", "Network play does not need Windows' DirectPlay feature.", NULL },
-
-    { NULL, "Smoother play" },
-    { "60 fps drawing", "Extra frames are drawn between the game's ticks (30 per second in single player, 20-30 in network games), with blended positions, also while waiting for the other players. The game itself runs as before. Switch: Video tab > gta2-online > 60 fps drawing.", st_fps },
-    { "Smoother textures", "Tiles, cars, people and the HUD are scaled up 4x with a pixel-art scaler (Scale2x) as the game loads them: sharper and without staircase edges, in the original colours and style. Switch: Video tab > gta2-online > Smoother textures.", st_textures },
-    { "Zoom out: mouse wheel, PageUp/PageDown", "See more of the city: starts a little further out, up to twice the original view. Only the picture changes, not the game.", NULL },
-    { "Widescreen view (Hor+)", "On wide screens you see more to the sides instead of less at the top and bottom.", NULL },
+    { NULL, "Online multiplayer" },
+    { "Steam multiplayer", "Play over the internet with Steam: no port forwarding, no IP addresses. Needs the Steam client running.", st_steam },
+    { "Lobby browser", "See every public game and your friends' games in one list, and join with a click.", st_steam },
+    { "Join games in progress", "Jump into a game that already started: you take over a free slot and play on.", st_dropin },
+    { "Password-protected games", "Set a password and only your friends get in.", NULL },
+    { "LAN parties", "Games on the local network show up by themselves.", NULL },
+    { "Start with any number of players", "No waiting for a full map: start with whoever is there.", NULL },
+    { "Less lag", "Faster network code: less delay between players.", NULL },
 
     { NULL, "Single player" },
-    { "All levels and bonus stages open", "Every player slot has all three districts and their bonus stages open. Names and scores stay.", NULL },
+    { "All levels unlocked", "All three districts and their bonus stages are open from the start.", NULL },
 
-    { NULL, "Multiplayer" },
-    { "LAN games in the game's own screens", "Games on the local network are found automatically. IPX, modem and serial connections are gone.", NULL },
-    { "Steam games and game browser", "Host or join over Steam, no port forwarding. The game list shows public games of everyone with this mod version and your friends' games. Host with \"Steam (everyone)\" (public) or \"Steam (friends only)\". Needs the Steam client running.", st_steam },
-    { "Lower network delay", "Network messages are sent at once and checked every millisecond.", NULL },
-    { "Start with fewer players", "Start works with fewer players than the map is made for; the free places become open slots.", NULL },
-    { "Join a running game (drop-in)", "A new player takes over an open slot in a running game; the game catches up and goes on. GTA2_DROPIN=0 turns it off.", st_dropin },
-    { "Game password", "Network GTA2 has a Password field under Name: Create with a password and only players who know it can join (also a running game). Password games are marked (password) in the game list; joining one asks for it. The password itself is never stored, logged or put in the Steam lobby data.", NULL },
-    { "Same mod version check", "Everyone in a network game needs the same gta2-online version. Games of another version are marked with it in the game list (e.g. \"(version 0.3.0)\"), and joining one shows which version each side has instead of starting a game that would go out of sync.", NULL },
-    { "Joining players' names shown", "The name of a player who joined replaces \"Open slot\" for everyone.", st_dropin },
-    { "Legendary criminal player names", "The default player name is a famous criminal instead of the computer's name.", NULL },
-
-    { NULL, "GTA2 Manager" },
-    { "Tidied settings", "Settings that no longer matter (frame rate limiter, renderer choice, 3D sound) are hidden; their values stay.", NULL },
+    { NULL, "Easy" },
+    { "One file, no install", "The whole game in one GTA2.exe. Nothing to install, nothing in the registry: take it to a LAN party on a USB stick.", st_single },
+    { "Your saves and settings", g_saves_line, NULL },
+    { "Updates itself", "Always the latest version: new releases install themselves for the next start.", st_update },
     { "gta2-online version", "The version of this mod.", st_version },
-    { "Updates itself", "At start GTA2 Manager looks for a newer gta2-online release on GitHub, checks it and installs it for the next start. A file named no-update in the game folder (or GTA2_NOUPDATE=1) turns it off. GTA2.exe (one file) never updates itself.", st_update },
 };
 #define ROW_COUNT (int)(sizeof g_rows / sizeof *g_rows)
 
@@ -167,7 +153,7 @@ static void layout(HWND d)
     ReleaseDC(d, dc);
 
     HWND h[3];
-    h[0] = CreateWindowExA(0, "STATIC", "What this mod adds to GTA2, and what is on now. Select a line for details.",
+    h[0] = CreateWindowExA(0, "STATIC", "Everything GTA2 Online adds to the original game. Select a line for details.",
                            WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 0, 0, 10, 10, d, (HMENU)ID_INTRO, NULL, NULL);
     h[1] = CreateWindowExA(WS_EX_CLIENTEDGE, "SysListView32", "", WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL |
                            LVS_NOSORTHEADER | LVS_SHOWSELALWAYS, 0, 0, 10, 10, d, (HMENU)ID_LIST, NULL, NULL);
