@@ -61,6 +61,8 @@ void slots_event(DWORD tick, int idx, BOOL occupied);   /* apply right before th
 DWORD slots_now(void);                        /* the game's tick counter (finished ticks) */
 int slots_index_of(DWORD id);                 /* GTA2's player number of a player id in the running game, -1 */
 BOOL ses_replay_input(DWORD frame, DWORD *input);   /* session.c, drop-in joiner: recorded input of its place */
+BOOL ses_live_input(DWORD frame, DWORD real, DWORD *input);   /* session.c, host-paced client: the host's input for its place */
+void fps_net_wait(void);                      /* fps.c: an extra draw while the game thread waits for the network */
 
 /* syncprobe.c: lockstep desync detector for tests (GTA2_SYNCPROBE=1 or =<ticks>; gta2.exe only, off otherwise) */
 void syncprobe_init(void);

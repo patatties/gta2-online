@@ -424,6 +424,13 @@ static BYTE __fastcall recv_poll(void *self, void *edx_unused, void *a, void *b,
     return got;
 }
 
+/* session.c, host-paced client: waiting for the host's input for its own place (inside 0x4626D0, before the
+ * receive): extra blended draws as while waiting in the receive */
+void fps_net_wait(void)
+{
+    if (G_NETGAME && g_net_on && G_GAME) net_try_draw(1);
+}
+
 /* RunGameFrame 0x462A30, network part: the same calls in the same order, extra draws in between */
 static BOOL __cdecl net_run_frame(void)
 {

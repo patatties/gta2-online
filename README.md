@@ -82,8 +82,8 @@ and `gta2-settings.ini` stay.
 - **Any number of players:** with one to six people in the lobby, press Start: the free places stay empty
   (no character) until someone joins the running game. Anyone can leave at any time; their place becomes
   free again. If the host leaves, the game ends for everyone.
-- GTA2 multiplayer is lockstep: every PC computes the whole game and waits each frame for everybody's
-  input, so a steady connection matters more than bandwidth.
+- GTA2 multiplayer is lockstep: every PC computes the whole game. The host sets the pace: it never waits
+  for a slow player, whose own keys simply react a round trip later (host-paced lockstep, since 0.4.1).
 
 ## Problems
 

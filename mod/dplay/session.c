@@ -16,7 +16,8 @@
 #define MAGIC 0x31443247u   /* "G2D1" */
 enum { M_QUERY = 1, M_INFO, M_JOIN, M_JOIN_OK, M_JOIN_FAIL, M_ADD, M_DEL, M_DATA, M_NAME, M_SESS, M_GADD, M_GDEL,
        M_APP, M_CHAT, M_BYE, M_HANDOVER, M_SLOT,     /* M_SLOT: dynamic player slots, see "dynamic slots" */
-       M_RECS, M_PROGRESS };                         /* drop-in: batched recording feed; the joiner's catch-up frame */
+       M_RECS, M_PROGRESS,                           /* drop-in: batched recording feed; the joiner's catch-up frame */
+       M_INPUT, M_PACE };                            /* host-paced lockstep: a client's input; the game's mode */
 
 /* ---------------------------------------------------------------- state */
 
@@ -366,6 +367,16 @@ static BOOL dyn_own_input(DPID from, DPID to, const BYTE *d, DWORD n);
 static void dyn_reset(void);
 static void bot_frame(int k, DWORD f);
 static BYTE g_left_peer[NPEERS];              /* host: connection whose player left a running game (its place is a bot's) */
+/* host-paced lockstep (see "host-paced lockstep" below) */
+static BOOL g_pace;                           /* this game: the host makes every place's frame message */
+static BOOL pace_wanted(void);
+static void hp_reset(void);
+static void hp_host_frame(void);
+static void hp_on_input(int peer, DWORD frame, DWORD value);
+static BOOL pace_keep_in(DPID to, const BYTE *d, DWORD n);
+static DWORD hp_heard(int idx);
+static void hp_forget(int idx);
+static void pace_restore(void);
 
 static void bcast_desc_update(void)
 {
@@ -498,6 +509,10 @@ static void apply(BYTE type, RBuf *r, int from_peer)
         free(text);
         break;
     }
+    case M_PACE:                              /* client: the host's mode for this game */
+        g_pace = r_u32(r) != 0;
+        if (!r->bad) gl_log("pace: %s", g_pace ? "host-paced lockstep (the host makes every place's input, nobody waits for the slowest)" : "classic lockstep");
+        break;
     case M_HANDOVER:                          /* drop-in joiner: from this frame our own messages go out */
         g_handover = r_u32(r);
         gl_log("dropin: recording received up to now, handover at frame %lu (we are at %lu)", g_handover, g_frame);
@@ -948,6 +963,12 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
                 LeaveCriticalSection(&S.lock);
                 return;
             }
+            if (type == M_INPUT) {                          /* host-paced: a client's input for its next frames */
+                DWORD f = r_u32(&r), v = r_u32(&r);
+                if (!r.bad) hp_on_input(peer, f, v);
+                LeaveCriticalSection(&S.lock);
+                return;
+            }
             if (type == M_PROGRESS) {                       /* drop-in joiner: how far its catch-up is */
                 DWORD f = r_u32(&r);
                 for (int k = 0; k < g_nbots; k++)
@@ -1229,6 +1250,7 @@ HRESULT ses_Close(void)
     }
     S.open = FALSE; S.host = FALSE; S.host_peer = -1; S.async = FALSE; g_nbots = 0; g_bot_group = 0;
     S.map[0] = 0; S.mode[0] = 0; SecureZeroMemory(S.pass, sizeof S.pass);
+    pace_restore();
     g_started = FALSE; g_frame = 0; g_dropin = FALSE; g_handover = 0; rec_clear(); dyn_reset();
     catchup_end();
     inputgate_block(FALSE);
@@ -1670,6 +1692,8 @@ static void dropin_take(int k, int peer)
     w_u32(&b, 1);                                             /* drop-in */
     w_u32(&b, g_frame);                                       /* the frame the joiner catches up to (progress) */
     net_send(peer, b.p, b.n); free(b.p);
+    b = w_begin(M_PACE); w_u32(&b, g_pace); net_send(peer, b.p, b.n); free(b.p);   /* the game's mode */
+    hp_forget(g_bot[k].index);
     gl_log("dropin: connection %d takes over open slot %d (machine %u) at frame %lu, %d messages recorded", peer, k, m, g_frame, g_nrec);
 }
 
@@ -1822,6 +1846,7 @@ static void dyn_reset(void)
     memset(g_slot_time, 0, sizeof g_slot_time); memset(g_behind_since, 0, sizeof g_behind_since);
     memset(g_left_peer, 0, sizeof g_left_peer);
     free(g_hist); g_hist = NULL; g_nhist = g_caphist = 0;
+    g_pace = FALSE; hp_reset();
     slots_reset();
 }
 
@@ -1912,6 +1937,7 @@ static void slot_left(DPID id, int peer, const char *why)
     for (DWORD f = g_bot[k].has_last ? from : 0; (LONG)(f - g_frame) <= 0; f++) bot_frame(k, f);   /* up to the host */
     if (g_npend < 16) { g_pend[g_npend].idx = idx; g_pend[g_npend].occ = FALSE; g_npend++; }
     g_behind_since[idx] = 0;
+    hp_forget(idx);
     gl_log("slots: player %lX (place %d) left (%s): bot %d plays the place from frame %lu, place free again", id, idx, why, k, from);
     dyn_notice(id, L"(left the game)");
 }
@@ -1934,6 +1960,7 @@ static BOOL dyn_client_msg(int peer, const BYTE *data, DWORD len)
         return TRUE;
     }
     if (!to && ((n == 2 && d[0] == 0x09) || (n == 6 && d[0] == 0x01))) {
+        if (g_pace && near_frame(d[1]) >= 1) return TRUE;         /* host-paced: the host makes the place's frames */
         int idx = slots_index_of(from);
         if (idx > 0 && idx < 6) { g_slot_last[idx] = near_frame(d[1]); g_slot_seen[idx] = 1; g_slot_time[idx] = GetTickCount(); }
     }
@@ -1970,6 +1997,11 @@ static void dyn_watchdog(void)
             BOOL bot = FALSE;
             for (int k = 0; k < g_nbots; k++)
                 if (g_bot[k].id == e->id && (g_bot[k].peer < 0 || !g_bot[k].handover || g_frame < g_bot[k].handover)) bot = TRUE;
+            if (g_pace && !bot) {                                 /* host-paced: nobody waits; gone after 10 s silent */
+                DWORD h = hp_heard(idx);
+                if (h && now - h > 10000) { slot_left(e->id, p, "no input for 10 s"); net_close_peer(p); }
+                break;
+            }
             if (bot || !g_slot_seen[idx] || (LONG)(g_frame - g_slot_last[idx]) <= 0) { g_behind_since[idx] = 0; break; }
             if (!g_behind_since[idx]) g_behind_since[idx] = now;
             else if (now - g_behind_since[idx] > 4000) {
@@ -1984,7 +2016,7 @@ static void dyn_watchdog(void)
 /* drop-in joiner (lock held): a recorded message of its own place: its input for that frame, never delivered */
 static BOOL dyn_own_input(DPID from, DPID to, const BYTE *d, DWORD n)
 {
-    if (!g_dropin || !dyn_on() || !n) return FALSE;
+    if (S.host || (!g_dropin && !g_pace) || !dyn_on() || !n) return FALSE;
     Ent *fe = find_ent(from);
     if (!fe || !fe->local || fe->group) return FALSE;
     if (!to && ((n == 2 && d[0] == 0x09) || (n == 6 && d[0] == 0x01))) {
@@ -2021,6 +2053,178 @@ BOOL ses_replay_input(DWORD frame, DWORD *input)
             *input = 0;
             return TRUE;
         }
+        Sleep(1);
+    }
+}
+
+/* ---------------------------------------------------------------- host-paced lockstep
+ *
+ * Classic GTA2 lockstep makes every machine wait each frame for every player's input, so the whole game runs at
+ * the pace of the slowest connection (and a late player freezes everyone). Host-paced (2026-12-06, on unless the
+ * host sets GTA2_HOSTPACE=0; needs dynamic slots): the host is the clock and the one who decides every place's
+ * input per frame, the simulation itself stays GTA2's own deterministic lockstep:
+ *  - a client reads its local input as usual (slots.c, the call at 0x462778) but sends it to the host as M_INPUT
+ *    instead of putting it in its own frame; its own frame messages (09/01) stay in;
+ *  - when the host's own frame message for frame F goes out, the host makes frame F for every place a client
+ *    plays live: the newest input that came for it (a key event is never skipped or repeated), or the last one
+ *    again when nothing new came (without its key event; buttons 0 when nothing came for 500 ms). That message
+ *    goes to the host's game, into the drop-in recording and to every client, the place's own client included;
+ *  - the client's game uses that echo as its own input for frame F (ses_live_input, it waits for it like the
+ *    receive waits for the other players' frames), so every machine computes the same.
+ * So the host never waits for a client; a slow client only plays with its own input a round trip late, and runs
+ * its ticks a bit faster while it is more than a few frames behind the host. Bots (open slots) are unchanged; a
+ * place played live is the host's from frame 1 (frame 0 is the start ritual's 01 00.., sent as before). A client
+ * silent for 10 s has left (the watchdog, like the classic 4 s without input). */
+#define PACE_KEYEV 0x3FF000u                   /* scan code bits 12..20 + key down 0x200000: one frame only */
+static struct {
+    DWORD q[32]; int nq;                      /* inputs not used yet, oldest first */
+    DWORD cur; BOOL have;                     /* the input of the last frame made for the place */
+    DWORD gen;                                /* the last frame made */
+    DWORD heard, cframe;                      /* when its last input came, and the client's frame then */
+    DWORD logged, made, repeated;             /* stats: last log line, frames made, frames without new input */
+} g_hp[6];
+static DWORD g_pace_saved;                    /* client: the normal frame period while it runs faster to catch up */
+static BOOL g_pace_gave_up;
+
+static BOOL pace_wanted(void)
+{
+    static int on = -1;
+    if (on < 0) { char v[4]; on = !(GetEnvironmentVariableA("GTA2_HOSTPACE", v, sizeof v) && v[0] == '0'); }
+    return on;
+}
+
+static void hp_reset(void) { memset(g_hp, 0, sizeof g_hp); g_pace_gave_up = FALSE; }
+static void hp_forget(int idx) { if (idx >= 0 && idx < 6) memset(&g_hp[idx], 0, sizeof g_hp[idx]); }
+static DWORD hp_heard(int idx) { return idx >= 0 && idx < 6 ? g_hp[idx].heard : 0; }
+
+/* host: GTA2's place of the player of connection p, or -1; live: only while no bot plays it */
+static int hp_place(int p, DPID *id, BOOL live)
+{
+    WORD m = S.peer_machine[p];
+    if (!m || g_left_peer[p] || (live && g_catchup[p])) return -1;
+    for (int i = 0; i < S.nent; i++) {
+        Ent *e = S.ent[i];
+        int idx;
+        if (e->group || (e->id >> 16) != m || (idx = slots_index_of(e->id)) <= 0 || idx >= 6) continue;
+        if (live)
+            for (int k = 0; k < g_nbots; k++)
+                if (g_bot[k].id == e->id && (g_bot[k].peer < 0 || !g_bot[k].handover || g_frame < g_bot[k].handover)) return -1;
+        if (id) *id = e->id;
+        return idx;
+    }
+    return -1;
+}
+
+/* host (lock held): a client's input (its frame `frame`) */
+static void hp_on_input(int peer, DWORD frame, DWORD value)
+{
+    if (!g_pace) return;
+    int idx = hp_place(peer, NULL, FALSE);
+    if (idx <= 0) return;
+    typeof(g_hp[0]) *P = &g_hp[idx];
+    if (P->nq == 32) { memmove(P->q, P->q + 1, 31 * sizeof *P->q); P->nq--; }
+    P->q[P->nq++] = value;
+    P->heard = GetTickCount(); P->cframe = frame;
+}
+
+/* host (lock held): frame f for place idx (player id) from its client's input */
+static void hp_make(int idx, DPID id, DWORD f, DWORD now)
+{
+    typeof(g_hp[0]) *P = &g_hp[idx];
+    if (P->have && (LONG)(f - P->gen) <= 0) return;               /* never twice */
+    if (!P->heard) P->heard = now;                                /* live from now: the watchdog counts from here */
+    while (P->nq > 1 && !(P->q[0] & PACE_KEYEV)) { memmove(P->q, P->q + 1, --P->nq * sizeof *P->q); }   /* newest wins */
+    DWORD v;
+    if (P->nq) { v = P->q[0]; memmove(P->q, P->q + 1, --P->nq * sizeof *P->q); }
+    else { v = P->have && now - P->heard < 500 ? P->cur & ~PACE_KEYEV : 0; P->repeated++; }
+    BOOL expl = !P->have || f != P->gen + 1 || v != P->cur;       /* 09 repeats the previous frame's input */
+    BYTE m[6] = { 0x09, (BYTE)f };
+    DWORD n = 2;
+    if (expl) { m[0] = 0x01; memcpy(m + 2, &v, 4); n = 6; }
+    rec_add(id, 0, m, n);
+    deliver_app(id, 0, m, n);                                     /* the host's game */
+    WBuf b = w_begin(M_APP); w_u32(&b, id); w_u32(&b, 0); w_blob(&b, m, n);
+    send_out(&b, -1); free(b.p);                                  /* every client, the place's own one included */
+    P->cur = v; P->have = TRUE; P->gen = f; P->made++;
+    g_slot_last[idx] = f; g_slot_seen[idx] = 1; g_slot_time[idx] = now;
+    if (now - P->logged >= 10000) {
+        if (P->logged) gl_log("pace: place %d: host frame %lu, client's input from its frame %lu (%ld behind), %lu of %lu frames without new input, %d waiting",
+                              idx, f, P->cframe, (long)(f - P->cframe), P->repeated, P->made, P->nq);
+        P->logged = now; P->made = P->repeated = 0;
+    }
+}
+
+/* host, game thread (lock held): its own frame message for g_frame went out: every live place's frame */
+static void hp_host_frame(void)
+{
+    if (!g_pace || g_frame < 1) return;
+    DWORD now = GetTickCount();
+    for (int p = 0; p < NPEERS; p++) {
+        DPID id;
+        int idx = hp_place(p, &id, TRUE);
+        if (idx > 0) hp_make(idx, id, g_frame, now);
+    }
+}
+
+/* client: its own frame messages from frame 1 on stay here (the host makes them) */
+static BOOL pace_keep_in(DPID to, const BYTE *d, DWORD n)
+{
+    return g_pace && !S.host && !to && ((n == 2 && d[0] == 0x09) || (n == 6 && d[0] == 0x01)) && g_frame >= 1;
+}
+
+/* client: run the ticks a third faster while more than a few frames behind the host, normal again when close */
+static void pace_speed(DWORD backlog)
+{
+    BYTE *game = *(BYTE **)0x5EB4FC;                              /* game object; +0x34 = ms per network frame */
+    if (!game || IsBadWritePtr(game + 0x34, 4)) return;
+    DWORD *period = (DWORD *)(game + 0x34);
+    static DWORD logged;
+    if (backlog >= 3 && !g_pace_saved && *period >= 20) {
+        g_pace_saved = *period; *period = g_pace_saved * 2 / 3;
+        if (GetTickCount() - logged > 5000) { logged = GetTickCount(); gl_log("pace: %lu frames behind the host, catching up", backlog); }
+    } else if (backlog <= 1 && g_pace_saved) { *period = g_pace_saved; g_pace_saved = 0; }
+}
+
+static void pace_restore(void)
+{
+    BYTE *game = *(BYTE **)0x5EB4FC;
+    if (g_pace_saved && game && !IsBadWritePtr(game + 0x34, 4)) *(DWORD *)(game + 0x34) = g_pace_saved;
+    g_pace_saved = 0;
+}
+
+/* slots.c, client's game thread: its input for `frame` in a host-paced game: `real` goes to the host, the input
+ * is what the host made of it (TRUE); FALSE when not host-paced (or catching up: ses_replay_input) */
+BOOL ses_live_input(DWORD frame, DWORD real, DWORD *input)
+{
+    EnterCriticalSection(&S.lock);
+    BOOL on = g_pace && !S.host && S.open && S.host_peer >= 0 && dyn_on() && frame >= 1 && !g_pace_gave_up &&
+              (!g_dropin || (g_handover && frame >= g_handover));
+    if (on) { WBuf b = w_begin(M_INPUT); w_u32(&b, frame); w_u32(&b, real); net_send(S.host_peer, b.p, b.n); free(b.p); }
+    LeaveCriticalSection(&S.lock);
+    if (!on) {
+        if (g_pace && g_pace_gave_up && !S.host) { *input = 0; return TRUE; }
+        return FALSE;
+    }
+    DWORD start = GetTickCount();
+    for (;;) {
+        EnterCriticalSection(&S.lock);
+        if (frame < g_nhist) {
+            *input = g_hist[frame];
+            DWORD backlog = g_nhist - 1 - frame;
+            LeaveCriticalSection(&S.lock);
+            pace_speed(backlog);
+            return TRUE;
+        }
+        BOOL gone = !S.open || S.host_peer < 0;
+        DWORD have = g_nhist;
+        LeaveCriticalSection(&S.lock);
+        if (gone || GetTickCount() - start > 15000) {              /* the game's own timeouts end it from here */
+            gl_log("pace: no input from the host for frame %lu (have %lu%s), buttons 0 from now on", frame, have, gone ? ", host gone" : "");
+            g_pace_gave_up = TRUE;
+            *input = 0;
+            return TRUE;
+        }
+        fps_net_wait();                                           /* keep drawing while we wait (60 fps) */
         Sleep(1);
     }
 }
@@ -2063,19 +2267,24 @@ HRESULT ses_Send(DPID from, DPID to, DWORD flags, const void *data, DWORD size)
     const BYTE *d = data;
     if (S.host && size == 1 && d[0] == 0x08 && !g_started) {      /* the host pressed Start: record from here */
         rec_clear(); g_started = TRUE; g_frame = 0;
+        g_pace = dyn_on() && pace_wanted(); hp_reset();           /* before the 08: every client has it first */
+        WBuf pb = w_begin(M_PACE); w_u32(&pb, g_pace); send_out(&pb, -1); free(pb.p);
+        gl_log("pace: game starts with %s", g_pace ? "host-paced lockstep" : "classic lockstep");
         dyn_start();                                              /* open slots start without a ped */
     }
-    if (S.host && !to) frame_seen(d, size);
+    if (!to) frame_seen(d, size);                                 /* the host's frames, and a client's own (pace) */
     if (S.host && g_started && !to && ((size == 2 && d[0] == 0x09) || (size == 6 && d[0] == 0x01)))
         dyn_host_frame();                                         /* slot events go out before this frame */
     rec_add(from, to, data, size);
     deliver_app(from, to, data, size);                           /* local players */
     Ent *t = to ? find_ent(to) : NULL;
-    if ((!t || !t->local || t->group) && !dropin_keep_in(d, size)) {   /* and the other machines */
+    if ((!t || !t->local || t->group) && !dropin_keep_in(d, size) && !pace_keep_in(to, d, size)) {   /* and the other machines */
         WBuf b = w_begin(M_APP); w_u32(&b, from); w_u32(&b, to); w_blob(&b, data, size);
         send_out(&b, -1); free(b.p);
     }
     bots_on_send(from, to, data, size);
+    if (S.host && g_started && !to && ((size == 2 && d[0] == 0x09) || (size == 6 && d[0] == 0x01)))
+        hp_host_frame();                                          /* host-paced: the players' frames, from their input */
     LeaveCriticalSection(&S.lock);
     return DP_OK;
 }

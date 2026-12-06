@@ -11,6 +11,7 @@
 #include <ws2tcpip.h>
 #include <stdio.h>
 #include <string.h>
+#include <mmsystem.h>
 
 #define MAX_PEERS 16
 
@@ -26,20 +27,24 @@ static WORD g_tcp_port;
 /* GTA2_TEST_SENDCAP=<bytes per second> (test mode only): every session connection behaves like a Steam
  * ISteamNetworkingMessages connection on a slow link, to test the drop-in feed's pacing without Steam: at most
  * SIM_BUF bytes wait per connection (Steam's default send buffer, 512 KB), a message that does not fit is refused
- * and lost (Steam: k_EResultLimitExceeded, "cannot queue any more messages"), the queue goes out at the given rate. */
+ * and lost (Steam: k_EResultLimitExceeded, "cannot queue any more messages"), the queue goes out at the given rate.
+ * GTA2_TEST_LAG=<ms> (test mode only): every message on a session connection goes out that much later (one-way
+ * delay, e.g. 60 for a 120 ms round trip), alone or with the send cap. */
 #define SIM_BUF (512 * 1024)
-static DWORD g_simcap;
+static DWORD g_simcap, g_simlag;
 static struct { BYTE *q; DWORD len, cap, last, refused; double credit; } g_sim[MAX_PEERS];
 
 static BOOL sim_queue(int peer, const void *data, DWORD len)
 {
     EnterCriticalSection(&g_send_lock);
-    BOOL ok = g_sim[peer].len + 4 + len <= SIM_BUF;
+    BOOL ok = g_sim[peer].len + 8 + len <= SIM_BUF;
     if (ok) {
-        if (g_sim[peer].len + 4 + len > g_sim[peer].cap) { g_sim[peer].cap = g_sim[peer].len + 4 + len + 65536; g_sim[peer].q = realloc(g_sim[peer].q, g_sim[peer].cap); }
+        DWORD now = timeGetTime();
+        if (g_sim[peer].len + 8 + len > g_sim[peer].cap) { g_sim[peer].cap = g_sim[peer].len + 8 + len + 65536; g_sim[peer].q = realloc(g_sim[peer].q, g_sim[peer].cap); }
         memcpy(g_sim[peer].q + g_sim[peer].len, &len, 4);
-        memcpy(g_sim[peer].q + g_sim[peer].len + 4, data, len);
-        g_sim[peer].len += 4 + len;
+        memcpy(g_sim[peer].q + g_sim[peer].len + 4, &now, 4);     /* queued at (test lag) */
+        memcpy(g_sim[peer].q + g_sim[peer].len + 8, data, len);
+        g_sim[peer].len += 8 + len;
     } else if (g_sim[peer].refused++ < 10) gl_log("net: test send cap: connection %d has %lu bytes waiting, a message of %lu bytes is refused (lost)", peer, g_sim[peer].len, len);
     LeaveCriticalSection(&g_send_lock);
     return ok;
@@ -57,10 +62,13 @@ static BOOL sim_drain(void)
         g_sim[i].last = now;
         if (g_sim[i].credit > g_simcap / 10.0 + 4096) g_sim[i].credit = g_simcap / 10.0 + 4096;
         DWORD at = 0;
-        while (at + 4 <= g_sim[i].len && g_sim[i].credit > 0) {
-            DWORD flen = *(DWORD *)(g_sim[i].q + at);
-            send(g_peers[i].s, (const char *)g_sim[i].q + at, (int)(4 + flen), 0);
-            at += 4 + flen;
+        DWORD tnow = timeGetTime();
+        while (at + 8 <= g_sim[i].len && g_sim[i].credit > 0) {
+            DWORD flen = *(DWORD *)(g_sim[i].q + at), queued = *(DWORD *)(g_sim[i].q + at + 4);
+            if (g_simlag && tnow - queued < g_simlag) break;           /* not due yet (test lag) */
+            send(g_peers[i].s, (const char *)g_sim[i].q + at, 4, 0);
+            send(g_peers[i].s, (const char *)g_sim[i].q + at + 8, (int)flen, 0);
+            at += 8 + flen;
             g_sim[i].credit -= 4 + flen;
         }
         memmove(g_sim[i].q, g_sim[i].q + at, g_sim[i].len - at);
@@ -175,6 +183,11 @@ BOOL net_lan_start(void)
     if (loopback_only() && GetEnvironmentVariableA("GTA2_TEST_SENDCAP", cap, sizeof cap) && atoi(cap) > 0) {
         g_simcap = (DWORD)atoi(cap);
         gl_log("net: test send cap %lu bytes/s, %u KB send buffer per connection (Steam-like)", g_simcap, SIM_BUF >> 10);
+    }
+    if (loopback_only() && GetEnvironmentVariableA("GTA2_TEST_LAG", cap, sizeof cap) && atoi(cap) > 0) {
+        g_simlag = (DWORD)atoi(cap);
+        if (!g_simcap) g_simcap = 100u << 20;                    /* the queue only for the delay */
+        gl_log("net: test lag: every session message goes out %lu ms late", g_simlag);
     }
     DWORD bind_ip = loopback_only() ? htonl(INADDR_LOOPBACK) : INADDR_ANY;
 

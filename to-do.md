@@ -142,6 +142,24 @@ No world state on the wire: pure input lockstep, so a late joiner can recompute 
 - [ ] 60 fps in network games over Steam: user test (with latency the ticks come late; blending follows the measured tick interval, up to 2x the frame period)
 - [ ] Network tests on one PC must use their own -LanPort (parallel runs saw each other's games)
 
+## Host-paced lockstep (2026-12-06, 0.4.1)
+
+GTA2's classic lockstep waits every frame for every player, so the game ran at the pace of the slowest connection
+(LAN test with a 120 ms round trip: 16.4 ticks/s instead of 25, everyone waiting ~1 s per second). Now the host is the
+clock (session.c "host-paced lockstep", slots.c read_input_hook, fps.c fps_net_wait): a client sends its input to the
+host (M_INPUT) instead of in its own frame, the host makes every live place's frame message from the newest input when
+its own frame goes out (key events never lost or repeated; last buttons kept for 500 ms, then 0), and every machine,
+the place's own client included, uses that. Fully server-authoritative state sync was rejected: GTA2's world lives
+in a closed-source exe. GTA2_HOSTPACE=0 on the host plays classic lockstep; GTA2_TEST_LAG=<ms> (test) delays every
+session message one way.
+
+- [x] Host never waits: 120 ms round trip (GTA2_TEST_LAG=60): 25.0 ticks/s on both, client's input 3 frames late, in
+      sync 7 checkpoints; same lag classic: 16.4 ticks/s. No lag: in sync 8. Drop-in -Sync: in sync 15; drop-in
+      kill + rejoin: in sync 15 + 18; frozen joiner: given up after 10 s without input (host plays on), in sync 15;
+      lan2 quit + rejoin: in sync 5 + 16
+- [x] A client more than 3 frames behind the host runs its ticks a third faster until it is close again
+- [ ] Steam: user test with two accounts (feel of the round-trip input delay over the relay)
+
 ## Dynamic player slots (branch dynplayers, 2026-12-06)
 
 Every network game runs with 6 places; a place without a human has no ped. Files: mod/dplay/slots.c (game side),

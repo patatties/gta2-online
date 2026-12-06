@@ -374,6 +374,7 @@ static DWORD __fastcall read_input_hook(void *keys, void *edx)
     g_in_last = f;
     DWORD rec;
     if (ses_replay_input(f, &rec)) return rec;           /* drop-in catch-up: the place's recorded input */
+    if (ses_live_input(f, v, &rec)) return rec;          /* host-paced: what the host made of our input */
     return v;
 }
 
