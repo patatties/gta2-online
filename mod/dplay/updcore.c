@@ -34,7 +34,10 @@ BOOL upd_version_ok(const char *v)   /* digits and dots only: it goes into a fil
 }
 
 /* GET a URL (https; http only in tests); returns a malloc'ed body with a 0 after it, or NULL */
-BYTE *upd_http_get(const char *url8, DWORD *size, DWORD timeout_ms, DWORD max)
+BYTE *upd_http_get(const char *url8, DWORD *size, DWORD timeout_ms, DWORD max) { return upd_http_get_p(url8, size, timeout_ms, max, NULL); }
+
+/* with `progress`: called with bytes so far and the total (0 when the server gives no length) */
+BYTE *upd_http_get_p(const char *url8, DWORD *size, DWORD timeout_ms, DWORD max, void (*progress)(DWORD done, DWORD total))
 {
     WCHAR url[2048], host[256], path[2048];
     if (!MultiByteToWideChar(CP_UTF8, 0, url8, -1, url, 2048)) return NULL;
@@ -58,6 +61,9 @@ BYTE *upd_http_get(const char *url8, DWORD *size, DWORD timeout_ms, DWORD max)
         WinHttpReceiveResponse(r, NULL) &&
         WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &sl, NULL) && status == 200) {
         ok = TRUE;
+        DWORD total = 0, tl = sizeof total;
+        if (!WinHttpQueryHeaders(r, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER, NULL, &total, &tl, NULL)) total = 0;
+        if (progress) progress(0, total);
         for (;;) {
             DWORD avail = 0, got = 0;
             if (!WinHttpQueryDataAvailable(r, &avail)) { ok = FALSE; break; }
@@ -71,6 +77,7 @@ BYTE *upd_http_get(const char *url8, DWORD *size, DWORD timeout_ms, DWORD max)
             }
             if (!WinHttpReadData(r, body + len, avail, &got) || !got) { ok = FALSE; break; }
             len += got;
+            if (progress) progress(len, total);
         }
     } else if (status) upd_log("update: %s answered HTTP %lu", url8, status);
     if (r) WinHttpCloseHandle(r);
@@ -336,7 +343,7 @@ BOOL upd_dll_ok(const ZFile *f, const char *version) { return upd_dll_bytes_ok(f
 /* ---------------------------------------------------------------- the whole check */
 
 int upd_fetch(const char *api, const char *current, char version[32], ZFile files[MAX_FILES], int *nf,
-              DWORD api_timeout_ms, void (*found_cb)(const char *version))
+              DWORD api_timeout_ms, BOOL (*found_cb)(const char *version), void (*progress)(DWORD done, DWORD total))
 {
     *nf = 0;
     version[0] = 0;
@@ -382,9 +389,9 @@ int upd_fetch(const char *api, const char *current, char version[32], ZFile file
         upd_log("update: unexpected download address %s", url);
         return UPD_FAILED;
     }
-    if (found_cb) found_cb(version);
+    if (found_cb && !found_cb(version)) { upd_log("update: %s -> %s (%s) found", current, version, best_tag); return UPD_FOUND; }
     upd_log("update: %s -> %s (%s), downloading %s", current, version, best_tag, url);
-    BYTE *zip = upd_http_get(url, &n, 30000, MAX_ZIP);
+    BYTE *zip = upd_http_get_p(url, &n, 30000, MAX_ZIP, progress);
     if (!zip) { upd_log("update: download failed"); return UPD_FAILED; }
     if (!_strnicmp(digest, "sha256:", 7)) {
         BYTE h[32];

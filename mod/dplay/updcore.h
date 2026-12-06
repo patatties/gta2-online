@@ -22,6 +22,7 @@ extern const WCHAR *upd_agent;                   /* User-Agent */
 int upd_version_cmp(const char *a, const char *b);   /* "1.2.3", a leading 'v' is ignored */
 BOOL upd_version_ok(const char *v);                    /* digits and dots only */
 BYTE *upd_http_get(const char *url8, DWORD *size, DWORD timeout_ms, DWORD max);
+BYTE *upd_http_get_p(const char *url8, DWORD *size, DWORD timeout_ms, DWORD max, void (*progress)(DWORD done, DWORD total));
 BOOL upd_json_str(const char *from, const char *end, const char *key, char *out, size_t n);
 BOOL upd_sha256(const BYTE *data, DWORD len, BYTE out[32]);
 int upd_zip_read(const BYTE *z, DWORD n, ZFile *files);
@@ -29,14 +30,14 @@ BOOL upd_dll_ok(const ZFile *f, const char *version);
 BOOL upd_dll_bytes_ok(const BYTE *p, DWORD size, const char *version);
 
 /* Results of upd_fetch */
-enum { UPD_FAILED = -1, UPD_CURRENT = 0, UPD_GOT = 1, UPD_OFFLINE = -2 };
+enum { UPD_FAILED = -1, UPD_CURRENT = 0, UPD_GOT = 1, UPD_OFFLINE = -2, UPD_FOUND = 2 };
 
 /* Asks `api` (one release object, or a list of them) for the newest release above `current` that has a
  * gta2-online-<version>.zip, downloads it (when `found` is given, it is called first with the version, e.g. to
- * show a window), checks GitHub's SHA-256 digest, every entry's CRC and the marker in its dplayx.dll. UPD_GOT:
+ * show a window; FALSE from it: only look, UPD_FOUND with `version`), `progress` follows the download, checks GitHub's SHA-256 digest, every entry's CRC and the marker in its dplayx.dll. UPD_GOT:
  * `files` (*nf of them, free each .data) and `version` hold the release. */
 int upd_fetch(const char *api, const char *current, char version[32], ZFile files[MAX_FILES], int *nf,
-              DWORD api_timeout_ms, void (*found)(const char *version));
+              DWORD api_timeout_ms, BOOL (*found)(const char *version), void (*progress)(DWORD done, DWORD total));
 
 /* The one-file GTA2.exe keeps downloaded versions in <root>\<version>\ (dplayx.dll, steam_api.dll), root =
  * Documents\My Games\GTA2\update. store: written to a temporary folder, then renamed (never half there).

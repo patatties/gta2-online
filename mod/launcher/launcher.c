@@ -10,8 +10,10 @@
  * patatties/gta2-online (pre-releases included; mod/release-full.ps1 publishes one for every build). A newer
  * gta2-online-<version>.zip is downloaded and checked (GitHub's SHA-256 digest, CRCs, the version marker in its
  * dplayx.dll; mod/dplay/updcore.c) and its dplayx.dll and steam_api.dll are kept in
- * Documents\My Games\GTA2\update\<version>. The newest kept version above our own replaces those two files in the
- * run folder, so the update applies at once, offline too once downloaded. Rockstar's files never come from the
+ * Documents\My Games\GTA2\update\<version>. The newest kept version above our own (the marker in the exe's own
+ * dplayx.dll) is then written into this exe itself (rewrite_exe: GTA2.exe.gta2online-new, swapped in by renaming),
+ * so GTA2.exe is that version from then on; where the exe cannot be changed, those two files go over the run
+ * folder's instead. Either way the update applies at once, offline too once downloaded. Rockstar's files never come from the
  * internet: they stay the ones inside this exe. A window says so while a download runs; offline or slow (4 s),
  * the game starts as it is. Off: a file "no-update" in Documents\My Games\GTA2, GTA2_NOUPDATE=1, test mode
  * (GTA2_TEST=1) unless GTA2_UPDATE_URL points at a test server. GTA2 Manager's "Install update" button
@@ -186,10 +188,34 @@ static BOOL env_is(const char *name, const char *val)
     return n && n < sizeof v && !strcmp(v, val);
 }
 
-static void on_found(const char *version)       /* worker thread: the main thread shows the window */
+static BOOL on_found(const char *version)       /* worker thread: the main thread shows the window */
 {
     lstrcpynA(g_found_ver, version, sizeof g_found_ver);
     PostThreadMessageA(g_main_tid, WM_UPD_FOUND, 0, 0);
+    return TRUE;
+}
+
+/* the version of the gta2-online inside this exe: the marker in its dplayx.dll (an update rewrites that), else
+ * the launcher's own */
+static char g_own_ver[32] = GTA2_VERSION;
+static void own_version(void)
+{
+    for (uint32_t i = 0; i < g_ft.count; i++) {
+        if (_stricmp(g_name[i], "dplayx.dll") || g_ent[i].size > MAX_ZIP) continue;
+        uint8_t *b = malloc(g_ent[i].size + 1);
+        if (b && read_at(g_ent[i].data_off, b, g_ent[i].size)) {
+            static const char key[] = "GTA2ONLINE-VERSION=";
+            for (uint32_t k = 0; k + sizeof key + 1 < g_ent[i].size; k++) {
+                if (b[k] != 'G' || memcmp(b + k, key, sizeof key - 1)) continue;
+                const char *v = (const char *)b + k + sizeof key - 1;
+                size_t n = 0;
+                while (n < 20 && k + sizeof key - 1 + n < g_ent[i].size && ((v[n] >= '0' && v[n] <= '9') || v[n] == '.')) n++;
+                if (n && n < 20 && v[n] == 0) { memcpy(g_own_ver, v, n); g_own_ver[n] = 0; break; }
+            }
+        }
+        free(b);
+        break;
+    }
 }
 
 static int g_fetch_result = UPD_FAILED;
@@ -201,8 +227,8 @@ static DWORD WINAPI fetch_thread(void *arg)
     if (upd_allow_http) GetEnvironmentVariableA("GTA2_UPDATE_URL", api, sizeof api);
     ZFile files[MAX_FILES]; int nf = 0;
     char have[32];                                /* a version kept already is not downloaded again */
-    if (!upd_cache_best(g_upd_root, GTA2_VERSION, have)) lstrcpynA(have, GTA2_VERSION, sizeof have);
-    g_fetch_result = upd_fetch(api, have, version, files, &nf, 4000, on_found);
+    if (!upd_cache_best(g_upd_root, g_own_ver, have)) lstrcpynA(have, g_own_ver, sizeof have);
+    g_fetch_result = upd_fetch(api, have, version, files, &nf, 4000, on_found, NULL);
     if (g_fetch_result == UPD_GOT) {
         if (!upd_cache_store(g_upd_root, version, files, nf)) g_fetch_result = UPD_FAILED;
         for (int i = 0; i < nf; i++) free(files[i].data);
@@ -242,7 +268,7 @@ static void upd_clean(void)
             BOOL alive = p && WaitForSingleObject(p, 0) == WAIT_TIMEOUT;
             if (p) CloseHandle(p);
             if (!alive) delete_tree(d);
-        } else if (upd_version_ok(fd.cFileName) && upd_version_cmp(fd.cFileName, GTA2_VERSION) <= 0) delete_tree(d);
+        } else if (upd_version_ok(fd.cFileName) && upd_version_cmp(fd.cFileName, g_own_ver) <= 0) delete_tree(d);
     } while (FindNextFileA(f, &fd));
     FindClose(f);
 }
@@ -263,7 +289,7 @@ static void self_update(char use[32])
     snprintf(p, sizeof p, "%s\\update.log", g_upd_root);
     g_upd_logf = fopen(p, "w");
     upd_log = upd_file_log;
-    upd_file_log("GTA2.exe %s, checking for updates", GTA2_VERSION);
+    upd_file_log("GTA2.exe %s (launcher %s), checking for updates", g_own_ver, GTA2_VERSION);
 
     upd_clean();
 
@@ -297,11 +323,137 @@ static void self_update(char use[32])
     if (wnd) DestroyWindow(wnd);
 
     char best[32];
-    if (upd_cache_best(g_upd_root, GTA2_VERSION, best)) lstrcpynA(use, best, 32);
+    if (upd_cache_best(g_upd_root, g_own_ver, best)) lstrcpynA(use, best, 32);
     if (use[0]) snprintf(g_upd_status, sizeof g_upd_status, "On (updated to %s)", use);
     else if (g_fetch_result == UPD_OFFLINE) lstrcpynA(g_upd_status, "On (no answer)", sizeof g_upd_status);
     else if (g_fetch_result == UPD_FAILED) lstrcpynA(g_upd_status, "On (update failed, see update.log)", sizeof g_upd_status);
     else lstrcpynA(g_upd_status, "On (up to date)", sizeof g_upd_status);
+}
+
+/* Rewrites this exe with the kept version's dplayx.dll and steam_api.dll in its archive: GTA2.exe itself is then
+ * that version (also on a USB stick, without the cache). Written next to it as GTA2.exe.gta2online-new, then
+ * swapped in (a running exe can be renamed: this one becomes GTA2.exe.<pid>.gta2online-old, deleted at a later
+ * start). The launcher part and Rockstar's files are copied as they are. FALSE: this exe is unchanged. */
+static BOOL rewrite_exe(const char *version)
+{
+    static const char *names[] = { "dplayx.dll", "steam_api.dll" };
+    uint8_t *repl[2] = { 0 }; DWORD repl_size[2] = { 0 };
+    for (int i = 0; i < 2; i++) {
+        char from[MAX_PATH]; snprintf(from, sizeof from, "%s\\%s\\%s", g_upd_root, version, names[i]);
+        HANDLE f = CreateFileA(from, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        if (f == INVALID_HANDLE_VALUE) continue;
+        DWORD n = GetFileSize(f, NULL), got = 0;
+        if (n != INVALID_FILE_SIZE && n <= MAX_ZIP && (repl[i] = malloc(n ? n : 1)) && ReadFile(f, repl[i], n, &got, NULL) && got == n) repl_size[i] = n;
+        else { free(repl[i]); repl[i] = NULL; }
+        CloseHandle(f);
+    }
+    if (!repl[0] || !upd_dll_bytes_ok(repl[0], repl_size[0], version)) { free(repl[0]); free(repl[1]); return FALSE; }
+
+    char neu[MAX_PATH], old[MAX_PATH];
+    snprintf(neu, sizeof neu, "%s.gta2online-new", g_self);
+    snprintf(old, sizeof old, "%s.%lu.gta2online-old", g_self, GetCurrentProcessId());
+    HANDLE out = CreateFileA(neu, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (out == INVALID_HANDLE_VALUE) {
+        upd_file_log("update: cannot write %s (error %lu): the update runs from the cache", neu, GetLastError());
+        free(repl[0]); free(repl[1]); return FALSE;
+    }
+    BOOL ok = TRUE;
+    uint64_t pos = 0, first = (uint64_t)-1;
+    for (uint32_t i = 0; i < g_ft.count; i++) if (g_ent[i].data_off < first) first = g_ent[i].data_off;
+    for (uint32_t i = 0; i < g_ft.count; i++) if (g_ent[i].name_off < first) first = g_ent[i].name_off;
+    const DWORD BUF = 1u << 20;
+    uint8_t *buf = malloc(BUF);
+    #define PUT(p, n) do { DWORD w_ = 0; if (ok && !(WriteFile(out, (p), (n), &w_, NULL) && w_ == (n))) ok = FALSE; pos += (n); } while (0)
+    #define COPY(off, n) do { uint64_t o_ = (off), left_ = (n); while (ok && left_) { DWORD k_ = left_ > BUF ? BUF : (DWORD)left_; \
+        if (!read_at(o_, buf, k_)) { ok = FALSE; break; } PUT(buf, k_); o_ += k_; left_ -= k_; } } while (0)
+    ok = buf != NULL;
+    COPY(0, first);                                            /* the launcher */
+    pak_entry *ne = malloc(g_ft.count * sizeof *ne);
+    if (!ne) ok = FALSE;
+    for (uint32_t i = 0; ok && i < g_ft.count; i++) {          /* the files, two of them new */
+        ne[i] = g_ent[i];
+        ne[i].data_off = pos;
+        int r = !_stricmp(g_name[i], names[0]) ? 0 : !_stricmp(g_name[i], names[1]) ? 1 : -1;
+        if (r >= 0 && repl[r]) { PUT(repl[r], repl_size[r]); ne[i].data_size = ne[i].size = repl_size[r]; }
+        else COPY(g_ent[i].data_off, g_ent[i].size);
+    }
+    for (uint32_t i = 0; ok && i < g_ft.count; i++) {          /* names */
+        ne[i].name_off = (uint32_t)pos;
+        PUT(g_name[i], g_ent[i].name_len);
+    }
+    pak_footer ft = g_ft;
+    ft.entries = pos;
+    if (ok) PUT(ne, g_ft.count * sizeof *ne);
+    if (ok) PUT(&ft, sizeof ft);
+    #undef PUT
+    #undef COPY
+    if (ok && !FlushFileBuffers(out)) ok = FALSE;
+    CloseHandle(out);
+    free(buf); free(ne); free(repl[0]); free(repl[1]);
+    if (ok) {                                                  /* read back: footer, table and the new DLL */
+        HANDLE in = CreateFileA(neu, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        ok = in != INVALID_HANDLE_VALUE;
+        if (ok) {
+            LARGE_INTEGER sz; pak_footer f2; DWORD got = 0;
+            OVERLAPPED ov = { 0 };
+            ok = GetFileSizeEx(in, &sz) && (uint64_t)sz.QuadPart == pos;
+            uint64_t at = pos - sizeof f2; ov.Offset = (DWORD)at; ov.OffsetHigh = (DWORD)(at >> 32);
+            ok = ok && ReadFile(in, &f2, sizeof f2, &got, &ov) && got == sizeof f2 && !memcmp(f2.magic, PAK_MAGIC, 8) && f2.count == g_ft.count;
+            pak_entry *e2 = ok ? malloc(f2.count * sizeof *e2) : NULL;
+            ov.Offset = (DWORD)f2.entries; ov.OffsetHigh = (DWORD)(f2.entries >> 32);
+            ok = ok && e2 && ReadFile(in, e2, f2.count * sizeof *e2, &got, &ov) && got == f2.count * sizeof *e2;
+            for (uint32_t i = 0; ok && i < f2.count; i++) {
+                if (e2[i].data_off + e2[i].size > f2.entries || e2[i].name_len != g_ent[i].name_len) ok = FALSE;
+                else if (!_stricmp(g_name[i], "dplayx.dll")) {
+                    uint8_t *d = malloc(e2[i].size ? e2[i].size : 1);
+                    ov.Offset = (DWORD)e2[i].data_off; ov.OffsetHigh = (DWORD)(e2[i].data_off >> 32);
+                    ok = d && ReadFile(in, d, e2[i].size, &got, &ov) && got == e2[i].size && upd_dll_bytes_ok(d, e2[i].size, version);
+                    free(d);
+                }
+            }
+            free(e2);
+            CloseHandle(in);
+        }
+        if (!ok) SetLastError(ERROR_INVALID_DATA);
+    }
+    if (!ok) { upd_file_log("update: writing %s failed (error %lu): the update runs from the cache", neu, GetLastError()); DeleteFileA(neu); return FALSE; }
+    if (!MoveFileExA(g_self, old, 0)) {
+        upd_file_log("update: cannot rename %s (error %lu): the update runs from the cache", g_self, GetLastError());
+        DeleteFileA(neu); return FALSE;
+    }
+    if (!MoveFileExA(neu, g_self, 0)) {
+        upd_file_log("update: cannot put the new exe in place (error %lu): the update runs from the cache", GetLastError());
+        MoveFileExA(old, g_self, 0); DeleteFileA(neu); return FALSE;
+    }
+    SetFileAttributesA(old, FILE_ATTRIBUTE_HIDDEN);
+    upd_file_log("update: %s is now gta2-online %s", g_self, version);
+    return TRUE;
+}
+
+/* GTA2.exe.<pid>.gta2online-old left by earlier updates (in use while that launcher still ran) */
+static void delete_old_exes(void)
+{
+    char pat[MAX_PATH], dir[MAX_PATH];
+    snprintf(dir, sizeof dir, "%s", g_self);
+    char *slash = strrchr(dir, '\\'); if (!slash) return; *slash = 0;
+    snprintf(pat, sizeof pat, "%s.*.gta2online-old", g_self);
+    WIN32_FIND_DATAA fd; HANDLE f = FindFirstFileA(pat, &fd);
+    if (f == INVALID_HANDLE_VALUE) return;
+    do {
+        char p[MAX_PATH]; snprintf(p, sizeof p, "%s\\%s", dir, fd.cFileName);
+        SetFileAttributesA(p, FILE_ATTRIBUTE_NORMAL);
+        if (!DeleteFileA(p)) SetFileAttributesA(p, FILE_ATTRIBUTE_HIDDEN);
+    } while (FindNextFileA(f, &fd));
+    FindClose(f);
+    char neu[MAX_PATH]; snprintf(neu, sizeof neu, "%s.gta2online-new", g_self); DeleteFileA(neu);   /* cut off */
+}
+
+static void close_pak(void)
+{
+    CloseHandle(g_pak);
+    for (uint32_t i = 0; i < g_ft.count; i++) free(g_name[i]);
+    free(g_name); free(g_ent);
+    g_name = NULL; g_ent = NULL;
 }
 
 /* puts the kept version's files over the run folder's; FALSE leaves (or puts back) the exe's own */
@@ -322,7 +474,7 @@ static BOOL apply_update(const char *version)
             return FALSE;
         }
     }
-    upd_file_log("update: running gta2-online %s (this exe has %s)", version, GTA2_VERSION);
+    upd_file_log("update: running gta2-online %s (this exe has %s)", version, g_own_ver);
     return TRUE;
 }
 
@@ -339,8 +491,22 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     if (GetEnvironmentVariableA("GTA2_SAVES", given, sizeof given) && given[0]) snprintf(g_saves, sizeof g_saves, "%s", given);
     char probe[MAX_PATH]; snprintf(probe, sizeof probe, "%s\\player\\x", g_saves); mkdirs(probe);
 
+    own_version();
+    delete_old_exes();
     char use[32];
     self_update(use);
+    if (use[0]) {                               /* GTA2.exe itself becomes the new version */
+        HWND wnd = show_updating(use);
+        MSG m; while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&m);
+        BOOL done = !env_is("GTA2_UPDATE_INPLACE", "0") && rewrite_exe(use);
+        if (wnd) DestroyWindow(wnd);
+        if (done) {
+            close_pak();
+            open_pak();
+            own_version();
+            use[0] = 0;                         /* nothing to put over the run folder: the exe has it */
+        }
+    }
 
     char temp[MAX_PATH]; GetTempPathA(sizeof temp, temp);
     char tv[4];

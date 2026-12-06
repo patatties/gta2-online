@@ -14,6 +14,7 @@
 #define COBJMACROS
 #include "gta2online.h"
 #include <shobjidl.h>
+#include <commctrl.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -265,11 +266,12 @@ static void tidy(HWND page)
 }
 
 /* bottom left of the property sheet, level with GTA2 / Quit: the update button (update.c), then our version in
- * small grey text */
+ * small grey text. While the button downloads, a progress bar (0-100%) takes its place. */
 #define ID_VERSION 0x7A21
 #define ID_UPDATE_BTN 0x7A22
+#define ID_UPDATE_BAR 0x7A23
 #define UPDATE_BTN_W 120
-static HWND g_version, g_update_btn;
+static HWND g_version, g_update_btn, g_update_bar, g_sheet;
 
 /* the button's text from update.c; any thread (a message with a timeout) */
 static void update_button_refresh(void)
@@ -285,6 +287,7 @@ static void version_label(HWND sheet)
     HWND play = GetDlgItem(sheet, IDOK), tabs = GetDlgItem(sheet, 12320);
     if (!play || !tabs || GetDlgItem(sheet, ID_VERSION)) return;
     improvements_add(sheet);                     /* once per sheet: the "Improvements" tab (improvements.c) */
+    g_sheet = sheet;
     RECT b = rect_of(sheet, play), t = rect_of(sheet, tabs);
     HFONT font = (HFONT)SendMessageA(sheet, WM_GETFONT, 0, 0);
     char text[64];
@@ -292,7 +295,17 @@ static void version_label(HWND sheet)
     HWND u = CreateWindowExA(0, "BUTTON", text, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                              t.left, b.top, UPDATE_BTN_W, b.bottom - b.top, sheet, (HMENU)ID_UPDATE_BTN, NULL, NULL);
     int x = t.left + 2;
-    if (u) { SendMessageA(u, WM_SETFONT, (WPARAM)font, FALSE); g_update_btn = u; x = t.left + UPDATE_BTN_W + 8; }
+    if (u) {
+        SendMessageA(u, WM_SETFONT, (WPARAM)font, FALSE); g_update_btn = u; x = t.left + UPDATE_BTN_W + 8;
+        /* comctl32 as GTA2 Manager loaded it (no import of our own: improvements.c does the same) */
+        HMODULE cc = GetModuleHandleA("comctl32.dll");
+        BOOL (WINAPI *init)(const INITCOMMONCONTROLSEX *) = cc ? (void *)GetProcAddress(cc, "InitCommonControlsEx") : NULL;
+        INITCOMMONCONTROLSEX icc = { sizeof icc, ICC_PROGRESS_CLASS };
+        if (init) init(&icc);
+        g_update_bar = CreateWindowExA(0, PROGRESS_CLASSA, "", WS_CHILD | PBS_SMOOTH,
+                                       t.left, b.top, UPDATE_BTN_W, b.bottom - b.top, sheet, (HMENU)ID_UPDATE_BAR, NULL, NULL);
+        if (g_update_bar) SendMessageA(g_update_bar, PBM_SETRANGE32, 0, 100);
+    }
     HWND h = CreateWindowExA(0, "STATIC", "gta2-online " GTA2_VERSION, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
                              x, b.top, b.left - x - 10, b.bottom - b.top, sheet, (HMENU)ID_VERSION, NULL, NULL);
     if (!h) return;
@@ -301,21 +314,50 @@ static void version_label(HWND sheet)
     g_version = h;
 }
 
-/* update.c: its state changed (a check started or ended, a version is ready) */
-void managerui_update_notice(void) { update_button_refresh(); }
+/* update.c: its state changed (a check started or ended, a version is ready); any thread */
+void managerui_update_notice(void)
+{
+    if (g_update_bar && IsWindow(g_update_bar) && IsWindowVisible(g_update_bar)) {   /* the download ended */
+        ShowWindowAsync(g_update_bar, SW_HIDE);
+        if (g_update_btn) ShowWindowAsync(g_update_btn, SW_SHOWNA);
+    }
+    update_button_refresh();
+    if (g_version && IsWindow(g_version))
+        SendMessageTimeoutA(g_version, WM_SETTEXT, 0, (LPARAM)"gta2-online " GTA2_VERSION, SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, NULL);
+}
+
+/* update.c: the download's progress, 0-100; any thread */
+void managerui_update_progress(int pct)
+{
+    if (g_update_bar && IsWindow(g_update_bar)) {
+        PostMessageA(g_update_bar, PBM_SETPOS, pct, 0);
+        if (!IsWindowVisible(g_update_bar)) {
+            ShowWindowAsync(g_update_bar, SW_SHOWNA);
+            if (g_update_btn) ShowWindowAsync(g_update_btn, SW_HIDE);
+        }
+    } else update_button_refresh();              /* no bar: "Downloading 45%" on the button */
+    char text[64];
+    snprintf(text, sizeof text, "Downloading update: %d%%", pct);
+    if (g_version && IsWindow(g_version))
+        SendMessageTimeoutA(g_version, WM_SETTEXT, 0, (LPARAM)text, SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, NULL);
+}
+
+/* update.c: the new version starts; GTA2 Manager closes ("Quit") */
+void managerui_update_close(void)
+{
+    if (!g_sheet || !IsWindow(g_sheet)) return;
+    if (g_version && IsWindow(g_version))
+        SendMessageTimeoutA(g_version, WM_SETTEXT, 0, (LPARAM)"Starting the new version...", SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, NULL);
+    HWND quit = GetDlgItem(g_sheet, IDCANCEL);
+    if (quit) PostMessageA(g_sheet, WM_COMMAND, MAKEWPARAM(IDCANCEL, BN_CLICKED), (LPARAM)quit);
+    else PostMessageA(g_sheet, WM_CLOSE, 0, 0);
+}
 
 static void update_clicked(HWND sheet)
 {
-    if (!update_button_pressed()) {              /* a check started (or nothing to do): the text says which */
-        update_button_refresh();
-        if (update_ready())                      /* "Install update" could not start the new version */
-            MessageBoxA(sheet, "The update could not be started. Close GTA2 Manager and start it again to update.", "GTA2", MB_OK | MB_ICONWARNING);
-        return;
-    }
-    EnableWindow(g_update_btn, FALSE);
-    HWND quit = GetDlgItem(sheet, IDCANCEL);     /* "Quit" */
-    if (quit) PostMessageA(sheet, WM_COMMAND, MAKEWPARAM(IDCANCEL, BN_CLICKED), (LPARAM)quit);
-    else PostMessageA(sheet, WM_CLOSE, 0, 0);
+    (void)sheet;
+    update_button_pressed();                     /* its thread downloads, then closes GTA2 Manager */
+    update_button_refresh();
 }
 
 static LRESULT CALLBACK ret_hook(int code, WPARAM w, LPARAM l)

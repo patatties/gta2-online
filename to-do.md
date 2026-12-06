@@ -271,6 +271,12 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
 - [x] 0.4.41: GTA2 Manager's update button is always there (user's wish, 2026-12-06): "Check for updates" (one
       look now), "Checking...", "Up to date", "Updates off", or "Install update <version>"; our version stays next to it
 - [x] 0.4.42: README, package README and the Improvements tab describe the self-update and the update button (user's wish: keep READMEs and Improvements tab up to date with new features)
+- [x] 0.4.46: update button downloads with a progress bar (0-100%) in its place, then GTA2 Manager closes and the
+      new version starts (user's wish, 2026-12-06); GTA2 Manager's 15-minute look no longer downloads, it only finds
+      ("Install update x"). GTA2.exe rewrites itself in place with the new dplayx.dll/steam_api.dll (rewrite_exe:
+      GTA2.exe.gta2online-new, read back and checked, then swapped in by renaming; the old one is deleted at a later
+      start); its version is the marker in its own dplayx.dll. Read-only folder: runs from the cache as before.
+      GTA2_UPDATE_INPLACE=0 turns the rewrite off (tests)
 - [ ] Updates of the launcher itself, dgVoodoo or Rockstar's files cannot reach an existing GTA2.exe (only
       dplayx.dll and steam_api.dll are updated); a new launcher needs the new exe from OneDrive
 - [ ] Auto-update: installs of v0.3.0 and older have no updater; players must install the first release with update.c by hand once (say so in its release notes)

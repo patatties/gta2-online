@@ -98,7 +98,9 @@ void unlock_levels(const char *dir);
 
 /* managerui.c */
 void managerui_init(void);
-void managerui_update_notice(void);   /* an update was installed: the version label says so */
+void managerui_update_notice(void);   /* update.c: its state changed (the update button shows it) */
+void managerui_update_progress(int pct);   /* update.c: download progress 0-100 (progress bar) */
+void managerui_update_close(void);    /* update.c: the new version starts, GTA2 Manager closes */
 
 /* update.c: the public mod updates itself from the latest GitHub release (background thread, next start) */
 void update_init(void);
@@ -107,7 +109,7 @@ const char *update_ready(void);       /* newer version ready ("Install update"),
 BOOL update_on(void);                 /* the mod updates itself at a next start (not switched off) */
 BOOL update_install_now(void);         /* "Install update" pressed: TRUE when GTA2 Manager should close */
 void update_button_text(char *out, size_t cap);   /* GTA2 Manager's update button */
-BOOL update_button_pressed(void);      /* TRUE: an update starts, GTA2 Manager should close; else a check may start */
+BOOL update_button_pressed(void);      /* look, download (progress bar), then start the new version; FALSE: nothing started */
 
 /* improvements.c: GTA2 Manager's "Improvements" tab (what this mod adds, and what is on now) */
 void improvements_add(HWND sheet);

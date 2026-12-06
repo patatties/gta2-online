@@ -62,16 +62,17 @@ the game simply starts. To turn it off, create an empty file named **`no-update`
 set `GTA2_NOUPDATE=1`). The folder mod follows full releases only; pre-releases are for the one-file
 `GTA2.exe`.
 
-GTA2 Manager has an update button at the bottom left, next to the version: **Up to date**, **Check for
-updates** (look now) or **Install update x.y.z**, which closes GTA2 Manager and starts it again with the new
-version. A running game is never updated.
+GTA2 Manager has an update button at the bottom left, next to the version: **Up to date** / **Check for
+updates** (look now) or **Install update x.y.z**. Pressed, it downloads with a progress bar (0-100%) in its
+place, then GTA2 Manager closes and starts again with the new version. A running game is never updated.
 
 The one-file `GTA2.exe` (built with `mod\build.ps1`, for your own use) updates itself before the game
 starts: it looks at the releases here (pre-releases too), downloads a newer `gta2-online-<version>.zip`,
-checks it the same way and runs its `dplayx.dll` and `steam_api.dll` straight away. They are kept in
-`Documents\My Games\GTA2\update`, so the update also works offline afterwards; Rockstar's files inside the
-exe are never downloaded or changed. Off: an empty file `no-update` in `Documents\My Games\GTA2`. Log:
-`Documents\My Games\GTA2\update\update.log`.
+checks it the same way and writes its `dplayx.dll` and `steam_api.dll` into the exe itself, so the exe is the
+new version from then on (also when you copy it to a USB stick). The download is also kept in
+`Documents\My Games\GTA2\update`; where the exe cannot be changed (read-only folder), it runs from there.
+Rockstar's files inside the exe are never downloaded or changed. Off: an empty file `no-update` in
+`Documents\My Games\GTA2`. Log: `Documents\My Games\GTA2\update\update.log`.
 
 To remove the mod, double-click **`uninstall.cmd`**: it puts back what was replaced. Your saves (`player\`)
 and `gta2-settings.ini` stay.
