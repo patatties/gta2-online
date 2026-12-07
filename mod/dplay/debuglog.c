@@ -1,6 +1,6 @@
 /* Debug log: crash reports, minidumps and freeze detection.
  *
- * GTA2 Manager > Video > Log file > "Debug log (crash reports)" (setting DebugLog in our key, off by default;
+ * GTA2 Manager > Welcome > Log file > "Debug log (crash reports)" (setting DebugLog in our key, off by default;
  * GTA2_DEBUGLOG=1 turns it on too). Read once when the DLL loads, so it counts from the next start.
  *
  * Always (also with the switch off): a crash that ends the program (an exception nobody handles) gets a
@@ -276,7 +276,7 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep)
         Report r = { "crash", ep, ep->ContextRecord, GetCurrentThreadId() };
         report(&r);
         gl_log("crash report %s%s", r.txt, r.dump_ok ? " (+ .dmp)" : " (no minidump)");
-    } else gl_log("(switch on the debug log in GTA2 Manager > Video > Log file for a crash report)");
+    } else gl_log("(switch on the debug log in GTA2 Manager > Welcome > Log file for a crash report)");
     if (g_marker[0]) DeleteFileA(g_marker);    /* reported here: no "no clean exit" at the next start */
     return g_next_filter ? g_next_filter(ep) : EXCEPTION_CONTINUE_SEARCH;
 }

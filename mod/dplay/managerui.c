@@ -139,14 +139,13 @@ static void log_text_update(HWND p)
     EnableWindow(item(p, ID_LOG_DEFAULT), dir[0] != 0);
 }
 
-/* a "Log file" box in the right column, under Display Mode (where "Having video problems?" was) */
-static void log_box(HWND p, HFONT font)
+/* a "Log file" box at left, top .. right (Welcome tab, next to Text Speed) */
+static void log_box(HWND p, HFONT font, int left, int top, int right)
 {
-    RECT m = rect_of(p, item(p, V_MODE_GRP)), r = rect_of(p, item(p, V_RES));
-    if (m.right <= m.left) return;
-    int x = r.left, w = m.right - 10 - x, top = m.bottom + 10;
+    if (right <= left || item(p, ID_LOG_GRP)) return;
+    int x = left + 12, w = right - 10 - x;
     HWND g = CreateWindowExA(0, "BUTTON", "Log file", WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
-                             m.left, top, m.right - m.left, 92, p, (HMENU)ID_LOG_GRP, NULL, NULL);
+                             left, top, right - left, 92, p, (HMENU)ID_LOG_GRP, NULL, NULL);
     HWND t = CreateWindowExA(0, "STATIC", "", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_PATHELLIPSIS | SS_NOPREFIX,
                              x, top + 19, w, 14, p, (HMENU)ID_LOG_TEXT, NULL, NULL);
     int bw = (w - 6) / 2;
@@ -233,12 +232,36 @@ static void video_switches(HWND p)
     SendMessageA(g, WM_SETFONT, (WPARAM)font, FALSE);
     for (int i = 0; i < n; i++) {
         HWND c = CreateWindowExA(0, "BUTTON", g_switches[i].text, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                                 ex.left, top + 18 + i * row, ex.right - ex.left + 20, ex.bottom - ex.top, p,
+                                 ex.left, top + 18 + i * row, opt.right - 8 - ex.left, ex.bottom - ex.top, p,   /* inside the box's border */
                                  (HMENU)(INT_PTR)g_switches[i].id, NULL, NULL);
         SendMessageA(c, WM_SETFONT, (WPARAM)font, FALSE);
         SendMessageA(c, BM_SETCHECK, portreg_get_own(g_switches[i].setting, g_switches[i].def) ? BST_CHECKED : BST_UNCHECKED, 0);
     }
-    log_box(p, font);
+}
+
+/* Welcome tab: the Language box shrinks to its flags (it was mostly empty), Text Speed moves up under it and the
+ * "Log file" box goes beside Text Speed, above the GTA2 picture */
+enum { W_LANG_GRP = 1375, W_SPEED_GRP = 1327, W_SPEED = 1326 };
+static const int g_flags[] = { 1124, 1125, 1126, 1127, 1128, 1129, 1130 };
+
+static void welcome_layout(HWND p)
+{
+    RECT lang = rect_of(p, item(p, W_LANG_GRP)), speed = rect_of(p, item(p, W_SPEED_GRP));
+    if (lang.right <= lang.left || speed.right <= speed.left) return;
+    int flags_bottom = 0;                /* every flag button, also the hidden ones of other language versions */
+    for (size_t i = 0; i < sizeof g_flags / sizeof *g_flags; i++) {
+        HWND f = item(p, g_flags[i]);
+        if (f) { RECT r = rect_of(p, f); if (r.bottom > flags_bottom) flags_bottom = r.bottom; }
+    }
+    if (flags_bottom && flags_bottom + 12 < lang.bottom) {
+        lang.bottom = flags_bottom + 12;
+        SetWindowPos(item(p, W_LANG_GRP), NULL, 0, 0, lang.right - lang.left, lang.bottom - lang.top,
+                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    int dy = lang.bottom + 10 - speed.top;
+    move_id(p, W_SPEED_GRP, 0, dy); move_id(p, W_SPEED, 0, dy);
+    InvalidateRect(p, NULL, TRUE);
+    log_box(p, (HFONT)SendMessageA(p, WM_GETFONT, 0, 0), speed.right + 10, speed.top + dy, lang.right);
 }
 
 static void switch_clicked(HWND page, int id)
@@ -272,6 +295,8 @@ static void tidy(HWND page)
         if (first_time(page)) video_layout(page); else video_hide(page);
     } else if (item(page, A_3D) && item(page, A_SFX_GRP)) {
         audio_hide(page);
+    } else if (item(page, W_LANG_GRP) && item(page, W_SPEED_GRP)) {
+        if (first_time(page)) welcome_layout(page);
     }
 }
 

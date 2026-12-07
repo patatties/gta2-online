@@ -18,7 +18,7 @@ version. A running game is never updated.
 
 Uninstall: double-click uninstall.cmd (your saves and settings stay).
 Problems: the log is gta2-online.log in the GTA2 folder. For crashes and freezes, tick
-"Debug log (crash reports)" in GTA2 Manager > Video > Log file: a crash then leaves a report and a
+"Debug log (crash reports)" in GTA2 Manager > Welcome > Log file: a crash then leaves a report and a
 minidump in the "crashes" folder next to the log.
 
 The mod's own code is MIT licensed (LICENSE). steam_api.dll is Valve's redistributable Steamworks file;
