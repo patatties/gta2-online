@@ -31,7 +31,7 @@ static WORD g_tcp_port;
  * GTA2_TEST_LAG=<ms> (test mode only): every message on a session connection goes out that much later (one-way
  * delay, e.g. 60 for a 120 ms round trip), alone or with the send cap. */
 #define SIM_BUF (512 * 1024)
-static DWORD g_simcap, g_simlag;
+static DWORD g_simcap, g_simlag, g_simjit;   /* GTA2_TEST_JITTER=<ms>: each message 0..ms later still (order kept) */
 static struct { BYTE *q; DWORD len, cap, last, refused; double credit; } g_sim[MAX_PEERS];
 
 static BOOL sim_queue(int peer, const void *data, DWORD len)
@@ -39,7 +39,7 @@ static BOOL sim_queue(int peer, const void *data, DWORD len)
     EnterCriticalSection(&g_send_lock);
     BOOL ok = g_sim[peer].len + 8 + len <= SIM_BUF;
     if (ok) {
-        DWORD now = timeGetTime();
+        DWORD now = timeGetTime() + (g_simjit ? (DWORD)rand() % (g_simjit + 1) : 0);
         if (g_sim[peer].len + 8 + len > g_sim[peer].cap) { g_sim[peer].cap = g_sim[peer].len + 8 + len + 65536; g_sim[peer].q = realloc(g_sim[peer].q, g_sim[peer].cap); }
         memcpy(g_sim[peer].q + g_sim[peer].len, &len, 4);
         memcpy(g_sim[peer].q + g_sim[peer].len + 4, &now, 4);     /* queued at (test lag) */
@@ -65,7 +65,7 @@ static BOOL sim_drain(void)
         DWORD tnow = timeGetTime();
         while (at + 8 <= g_sim[i].len && g_sim[i].credit > 0) {
             DWORD flen = *(DWORD *)(g_sim[i].q + at), queued = *(DWORD *)(g_sim[i].q + at + 4);
-            if (g_simlag && tnow - queued < g_simlag) break;           /* not due yet (test lag) */
+            if (g_simlag && (long)(tnow - queued) < (long)g_simlag) break;   /* not due yet (test lag, jitter) */
             send(g_peers[i].s, (const char *)g_sim[i].q + at, 4, 0);
             send(g_peers[i].s, (const char *)g_sim[i].q + at + 8, (int)flen, 0);
             at += 8 + flen;
@@ -187,7 +187,8 @@ BOOL net_lan_start(void)
     if (loopback_only() && GetEnvironmentVariableA("GTA2_TEST_LAG", cap, sizeof cap) && atoi(cap) > 0) {
         g_simlag = (DWORD)atoi(cap);
         if (!g_simcap) g_simcap = 100u << 20;                    /* the queue only for the delay */
-        gl_log("net: test lag: every session message goes out %lu ms late", g_simlag);
+        if (GetEnvironmentVariableA("GTA2_TEST_JITTER", cap, sizeof cap) && atoi(cap) > 0) g_simjit = (DWORD)atoi(cap);
+        gl_log("net: test lag: every session message goes out %lu ms late (jitter up to %lu ms more)", g_simlag, g_simjit);
     }
     DWORD bind_ip = loopback_only() ? htonl(INADDR_LOOPBACK) : INADDR_ANY;
 

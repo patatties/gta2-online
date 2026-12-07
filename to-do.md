@@ -185,7 +185,11 @@ sends, no slot events, no sync probe.
 - [x] Tests (LAN, scripted keys, -Sync): prediction lag 0/20/60/120, clients only, drop-in, leave+rejoin,
       3 players: all in sync. Own ped predicted vs confirmed: ~95% exact (lag 60/120); other players 55-80%
 - [x] 21 min drop-in run, lag 60, prediction on: 322 checkpoints in sync, 25 ticks/s, memory +4-8 MB, host 51 draws/s
-- [ ] Edge cases on screen (explosions, cars in/out,
+- [x] Jitter (GTA2_TEST_JITTER=<ms>, test mode: each message up to that much later, order kept): lag 40 + jitter 50,
+      prediction on: in sync, client lead settles at 6, 55 draws/s; off: in sync
+- [x] Enter-car and fire keys in the key script (buttons 010/020 read; a car nearby not verified), lag 60, prediction
+      on: in sync, screenshots normal. Other players mispredicted by up to half a block while moving
+- [ ] Edge cases on screen (explosions, really in and out of a car,
       dying/respawn, snapping of mispredicted players)
 - [ ] Steam user test, then default on; prediction for a drop-in joiner only starts after its catch-up
 
