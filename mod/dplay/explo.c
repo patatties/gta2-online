@@ -525,8 +525,8 @@ static void add_ember(const Vert *v, int tex_w)
     }
     float texel = ((x1 - x0) > (y1 - y0) ? (x1 - x0) : (y1 - y0)) / (tex_w > 0 ? tex_w : 1);
     if (texel < 0.5f) return;
-    float rad = texel * 7;                          /* about half a ped wide around the tip */
-    if (rad < 6) rad = 6;
+    float rad = texel * 20;                         /* a little more than a ped wide around the tip */
+    if (rad < 18) rad = 18;
     if (rad > 220) rad = 220;
     Light *l = &g_src[g_nsrc++];
     l->x = (x0 + x1) / 2; l->y = (y0 + y1) / 2; l->r = rad; l->i = 1; l->m = 1; l->ember = 1;
@@ -559,7 +559,7 @@ static void make_ember_tex(void)                    /* full in the middle (the t
     for (int y = 0; y < N; y++)
         for (int x = 0; x < N; x++) {
             float dx = (x + 0.5f) / N * 2 - 1, dy = (y + 0.5f) / N * 2 - 1, d = sqrtf(dx * dx + dy * dy);
-            float f = d >= 1 ? 0 : (1 - d) * (1 - d);
+            float f = d >= 1 ? 0 : powf(1 - d, 1.6f);
             int c = (int)(f * 255 + 0.5f);
             px[y * N + x] = 0xFF000000u | (DWORD)c * 0x010101u;
         }
@@ -670,8 +670,8 @@ static void draw_lights(void)
             const Light *l = &src[i];
             if (l->ember != 1) continue;
             float rad = l->r;
-            /* dim red: what is under it gets at most about 45% redder, little green/blue (a warm, not orange glow) */
-            DWORD c = 0xFF000000u | 115u << 16 | 18u << 8 | 8u;
+            /* red: what is under it gets up to twice as red at the centre, a little green/blue (warm, not orange) */
+            DWORD c = 0xFF000000u | 250u << 16 | 45u << 8 | 20u;
             Vert v[4] = {
                 { l->x - rad, l->y - rad, 0, 1, c, 0, 0, 0 }, { l->x + rad, l->y - rad, 0, 1, c, 0, 1, 0 },
                 { l->x + rad, l->y + rad, 0, 1, c, 0, 1, 1 }, { l->x - rad, l->y + rad, 0, 1, c, 0, 0, 1 } };

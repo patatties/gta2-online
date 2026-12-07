@@ -566,6 +566,8 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       0.4.35 (the user: it may be bright, understated does not fit GTA2): a burning person is now a bright torch of
       its own: the fire light twice at full strength (what is under it up to about 3x brighter, warm), plus an
       additive orange halo (about 2.6 flame sizes) that also shows on light surfaces by day
+- [x] The cigarette glow was too small to see (0.4.57, the user: "Ik zag het niet"): radius 20 texels (was 7, at
+      least 18 px), softer falloff, up to twice as red at the centre (was +45%)
 - [x] The cigarette of the idling player should cast a little red light on the ground, with the glowing tip
       (0.4.33, the user). Found with the test probe GTA2_TEST_SPRLOG=1 (explo.c logs every sprite first drawn after
       tick 300): the tip is a 1x1 red type-8 sprite, object definition 112 base +3, drawn solid next to the head
