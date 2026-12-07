@@ -15,8 +15,38 @@ static char g_log[MAX_PATH];
 static CRITICAL_SECTION g_log_lock;
 static char g_proc[64];
 
+/* Keep the log under 2 MB: past that it is cut in place to its newest ~1 MB (from a whole line on), so the lines
+ * before a crash survive. Several processes write the same log (GTA2 Manager + the game, LAN tests): the file is
+ * opened with full sharing; a line another process appends during the cut may be lost, nothing worse. */
+#define LOG_MAX (2u << 20)
+#define LOG_KEEP (1u << 20)
+
+static void log_trim(const char *path)
+{
+    HANDLE h = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD size = GetFileSize(h, NULL);
+    char *buf = size != INVALID_FILE_SIZE && size > LOG_MAX ? HeapAlloc(GetProcessHeap(), 0, LOG_KEEP) : NULL;
+    DWORD got = 0;
+    if (buf && SetFilePointer(h, (LONG)(size - LOG_KEEP), NULL, FILE_BEGIN) != INVALID_SET_FILE_POINTER &&
+        ReadFile(h, buf, LOG_KEEP, &got, NULL) && got) {
+        DWORD from = 0;
+        while (from < got && buf[from] != '\n') from++;   /* the first whole line */
+        if (from < got) from++;
+        static const char head[] = "(older lines removed to keep the log under 2 MB)\r\n";
+        DWORD w1 = 0, w2 = 0;
+        SetFilePointer(h, 0, NULL, FILE_BEGIN);
+        if (WriteFile(h, head, sizeof head - 1, &w1, NULL) && WriteFile(h, buf + from, got - from, &w2, NULL))
+            SetEndOfFile(h);
+    }
+    if (buf) HeapFree(GetProcessHeap(), 0, buf);
+    CloseHandle(h);
+}
+
 void gl_log(const char *fmt, ...)
 {
+    static LONG lines;
     char buf[2048];
     va_list ap;
     va_start(ap, fmt);
@@ -29,10 +59,9 @@ void gl_log(const char *fmt, ...)
         GetLocalTime(&t);
         fprintf(f, "%02d:%02d:%02d.%03d %s[%lu] %s\r\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds,
                 g_proc, GetCurrentProcessId(), buf);
+        long size = ++lines % 64 == 0 ? ftell(f) : 0;   /* the size now and then (append mode: the end) */
         fclose(f);
-        char line[256];
-        snprintf(line, sizeof line, "%02d:%02d:%02d.%03d %s", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, buf);
-        debuglog_ring(line);            /* the last lines, for a crash report (debuglog.c) */
+        if (size > (long)LOG_MAX) log_trim(g_log);
     }
     LeaveCriticalSection(&g_log_lock);
 }
@@ -51,12 +80,6 @@ void gl_log_dir_now(char *out, size_t cap)
     LeaveCriticalSection(&g_log_lock);
     char *slash = strrchr(out, '\\');
     if (slash) *slash = 0;
-}
-
-static void log_trim(const char *path)       /* keep the log small */
-{
-    WIN32_FILE_ATTRIBUTE_DATA fa;
-    if (GetFileAttributesExA(path, GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 2u << 20) DeleteFileA(path);
 }
 
 void gl_log_folder_apply(void)

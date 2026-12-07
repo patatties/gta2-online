@@ -671,8 +671,6 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       Default, "Debug log (crash reports)") moved from the Video tab to the Welcome tab (managerui.c welcome_layout:
       the mostly empty Language box shrinks to its flags, Text Speed moves up under it, Log file beside Text Speed,
       the GTA2 picture stays). Video tab: the gta2-online check boxes no longer cut the box's right border.
-- [ ] Test point for the user (0.4.54): tick the debug log; if the game crashes or freezes, send the files in
-      the "crashes" folder next to gta2-online.log
 - [x] Crash in the intro movie (a friend's crash report, 0.4.56, 2026-12-07: access violation at 0 inside DDraw.dll,
       called from BinkBufferLock): gta2.exe sets the video mode up again (sub_4CC5C0: Vid_CloseScreen + Vid_SetMode)
       when a screen setting changes in the settings file (read every frame: start_mode, tripple_buffer, sizes), on
@@ -684,3 +682,12 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       window (WM_SYSCOMMAND SC_MAXIMIZE) during the movie: "movie stopped first" in the log, menu follows.
 - [ ] If the friend's gta2-online.log / gta2-settings.ini confirm it: stop GTA2 Manager and gta2.exe from writing
       start_mode back and forth (Manager open while the game falls back to fullscreen)
+- [x] 0.4.59 (Peter: "alle logs in 1 bestand ... max 2 Mb"): everything in the one gta2-online.log. Crash and hang
+      reports are blocks in the log ("CRASH REPORT" ... "END CRASH REPORT": exception, registers, call chain,
+      stack scan, modules); no .txt reports any more. The minidump stays (crashes\, newest 3, its path in the log).
+      Debug log on: the settings at every start (gta2-settings.ini per key, passwords masked, binary values left
+      out; the main dgVoodoo.conf keys). Size: past 2 MB the log is cut in place to its newest ~1 MB from a whole
+      line ("(older lines removed to keep the log under 2 MB)"), at start and every 64 lines while running (main.c
+      log_trim, shared file access: manager + game); before, a log over 2 MB was deleted at start.
+- [ ] Test point for the user (0.4.54, 0.4.59): tick the debug log; if the game crashes or freezes, send
+      gta2-online.log (the report is in it since 0.4.59)

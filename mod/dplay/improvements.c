@@ -78,7 +78,7 @@ static const Row g_rows[] = {
     { "One file, no install", "The whole game in one GTA2.exe. Nothing to install, nothing in the registry: take it to a LAN party on a USB stick.", st_single },
     { "Your saves and settings", g_saves_line, NULL },
     { "Updates itself", "Always the latest version: a new release is downloaded when you start the game, and GTA2.exe updates itself in place. The button at the bottom left of GTA2 Manager says \"Up to date\", or downloads a new version with a progress bar and restarts with it. Everyone in a game needs the same version.", st_update },
-    { "Debug log", "When something goes wrong: switch on \"Debug log (crash reports)\" on the Welcome tab (Log file). A crash or a freeze then leaves a report and a minidump in the crashes folder next to gta2-online.log. Send those files with your bug report.", st_debuglog },
+    { "Debug log", "When something goes wrong: switch on \"Debug log (crash reports)\" on the Welcome tab (Log file). A crash or a freeze then writes a report into gta2-online.log, with your settings at every start: send that one file with your bug report.", st_debuglog },
     { "gta2-online version", "The version of this mod.", st_version },
 };
 #define ROW_COUNT (int)(sizeof g_rows / sizeof *g_rows)

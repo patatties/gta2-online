@@ -643,6 +643,8 @@ static void movie_default_off(void)
     save_file();
 }
 
+const char *portreg_file(void) { return g_file; }
+
 void portreg_init(const char *game_dir)
 {
     InitializeCriticalSection(&g_lock);

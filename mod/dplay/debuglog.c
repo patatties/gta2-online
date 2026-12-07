@@ -6,12 +6,14 @@
  * Always (also with the switch off): a crash that ends the program (an exception nobody handles) gets a
  * "CRASH" line in gta2-online.log, after the FAULT line and stack scan of main.c's fault logger.
  *
- * With the debug log on, also:
- *  - a crash report (crashes\crash-<exe>-<date>.txt next to gta2-online.log): exception, registers, the call
- *    chain (frame pointers) and a stack scan, every loaded module, the last lines of the log; plus a minidump
- *    (.dmp, dbghelp from System32) that a debugger opens. The newest 5 reports are kept.
+ * Everything goes into the one gta2-online.log (players send one file). With the debug log on, also:
+ *  - a crash report in the log ("CRASH REPORT" ... "END CRASH REPORT"): exception, registers, the call chain
+ *    (frame pointers) and a stack scan, every loaded module. Plus a minidump (.dmp, dbghelp from System32) in
+ *    crashes\ next to the log for a developer's debugger (optional, the newest 3 are kept).
  *  - freeze detection: when the main window has not answered for 15 s (IsHungAppWindow) the main thread's place
- *    and stack go into the log ("HANG"), with a report and a minidump; once per freeze, "hang over" when it ends.
+ *    and stack go into the log ("HANG", "HANG REPORT") with a minidump; once per freeze, "hang over" when it ends.
+ *  - the settings at every start: gta2-settings.ini (passwords masked, binary values left out) and the main
+ *    dgVoodoo.conf keys.
  *  - an exit check: a run that ended without a clean exit (killed, power loss, or a crash past every handler)
  *    is reported at the next start of the same program.
  *  - system information at start and a health line every minute (memory, handles, threads), every hard fault
@@ -23,6 +25,7 @@
 #include "gta2online.h"
 #include <stdio.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
 #include <dbghelp.h>
 
@@ -48,18 +51,31 @@ void gl_dbg(const char *fmt, ...)
     gl_log("debug: %s", buf);
 }
 
-/* ---------------------------------------------------------------- the last log lines, for crash reports */
+/* ---------------------------------------------------------------- report text, collected before it is logged */
 
-#define RING_N 48
-#define RING_W 240
-static char g_ring[RING_N][RING_W];
-static volatile LONG g_ring_at;
+typedef struct { char *s; size_t n, cap; } Buf;
 
-void debuglog_ring(const char *line)
+static void bp(Buf *b, const char *fmt, ...)
 {
-    if (!g_on) return;
-    LONG i = InterlockedIncrement(&g_ring_at) - 1;
-    lstrcpynA(g_ring[i % RING_N], line, RING_W);
+    if (b->n + 1 >= b->cap) return;
+    va_list ap;
+    va_start(ap, fmt);
+    int k = vsnprintf(b->s + b->n, b->cap - b->n, fmt, ap);
+    va_end(ap);
+    if (k > 0) b->n += (size_t)k < b->cap - b->n ? (size_t)k : b->cap - b->n - 1;
+}
+
+/* every line of the text into gta2-online.log, between a head and an end line */
+static void log_block(const char *head, const char *text)
+{
+    gl_log("%s", head);
+    const char *p = text;
+    while (*p) {
+        const char *e = strchr(p, '\n');
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        gl_log("  %.*s", (int)len, p);
+        p += len + (e ? 1 : 0);
+    }
 }
 
 /* ---------------------------------------------------------------- files */
@@ -134,7 +150,7 @@ static BOOL readable(const void *p, size_t n)
 }
 
 /* the call chain through saved frame pointers (gta2.exe and most DLLs keep ebp frames) */
-static void frame_chain(FILE *f, const CONTEXT *c)
+static void frame_chain(Buf *f, const CONTEXT *c)
 {
     DWORD *fp = (DWORD *)c->Ebp;
     char w[MAX_PATH + 16];
@@ -143,14 +159,14 @@ static void frame_chain(FILE *f, const CONTEXT *c)
         DWORD ret = fp[1];
         if (!ret) break;
         where((void *)ret, w, sizeof w);
-        fprintf(f, "  #%-2d %08lX %s\r\n", i + 1, ret, w);
+        bp(f, "  #%-2d %08lX %s\n", i + 1, ret, w);
         DWORD *up = (DWORD *)fp[0];
         if (up <= fp) break;
         fp = up;
     }
 }
 
-static void modules(FILE *f)
+static void modules(Buf *f)
 {
     HMODULE mods[256];
     DWORD need = 0;
@@ -164,7 +180,7 @@ static void modules(FILE *f)
         GetModuleFileNameA(mods[i], p, sizeof p);
         BYTE *b = (BYTE *)mods[i];
         IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
-        fprintf(f, "  %08lX %08lX %08lX %s\r\n", (DWORD)b, nt->OptionalHeader.SizeOfImage, nt->FileHeader.TimeDateStamp, p);
+        bp(f, "  %08lX %08lX %08lX %s\n", (DWORD)b, nt->OptionalHeader.SizeOfImage, nt->FileHeader.TimeDateStamp, p);
     }
 }
 
@@ -198,69 +214,71 @@ typedef struct {
     EXCEPTION_POINTERS *ep;             /* crash: the exception; hang: NULL */
     CONTEXT *ctx;                       /* the thread's registers */
     DWORD tid;
-    char txt[MAX_PATH], dmp[MAX_PATH];
+    char dmp[MAX_PATH];
     BOOL dump_ok;
+    Buf text;                           /* the report, logged by the caller */
 } Report;
 
+static char g_report_text[48 * 1024];   /* one report at a time (a crash ends the program, one hang report) */
+
+/* the report text (it goes into gta2-online.log) and a minidump in crashes\ (the newest 3 are kept) */
 static void report_write(Report *r)
 {
-    char dir[MAX_PATH], stamp[32];
+    Buf *f = &r->text;
+    f->s = g_report_text; f->cap = sizeof g_report_text; f->n = 0; f->s[0] = 0;
+    char w[MAX_PATH + 16];
+    if (r->ep) {
+        EXCEPTION_RECORD *er = r->ep->ExceptionRecord;
+        where(er->ExceptionAddress, w, sizeof w);
+        bp(f, "exception %08lX (%s) at %p %s, thread %lu%s\n", er->ExceptionCode, code_name(er->ExceptionCode),
+           er->ExceptionAddress, w, r->tid, r->tid == g_main_tid ? " (main)" : "");
+        if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2)
+            bp(f, "  %s address %p\n", er->ExceptionInformation[0] == 0 ? "reading" :
+               er->ExceptionInformation[0] == 8 ? "executing" : "writing", (void *)er->ExceptionInformation[1]);
+    } else {
+        where((void *)r->ctx->Eip, w, sizeof w);
+        bp(f, "the main window did not answer for %d s; main thread at %08lX %s\n", g_hang_secs, r->ctx->Eip, w);
+    }
+    CONTEXT *c = r->ctx;
+    bp(f, "registers: eax=%08lX ebx=%08lX ecx=%08lX edx=%08lX esi=%08lX edi=%08lX\n"
+          "  eip=%08lX esp=%08lX ebp=%08lX eflags=%08lX\n",
+       c->Eax, c->Ebx, c->Ecx, c->Edx, c->Esi, c->Edi, c->Eip, c->Esp, c->Ebp, c->EFlags);
+    bp(f, "call chain (frame pointers):\n");
+    frame_chain(f, c);
+    char scan[1024];
+    gl_stack_scan(c->Esp, scan, sizeof scan);
+    bp(f, "stack scan (values that point into modules):%s\n", scan);
+    bp(f, "modules (base size timestamp path):\n");
+    modules(f);
+
+    char dir[MAX_PATH], exe[64];
     crash_dir(dir, sizeof dir);
     SYSTEMTIME t;
     GetLocalTime(&t);
-    snprintf(stamp, sizeof stamp, "%04d%02d%02d-%02d%02d%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-    char exe[64];
     lstrcpynA(exe, g_exe, sizeof exe);
     for (char *s = exe; *s; s++) if (*s == ' ' || *s == '.') *s = '-';
-    snprintf(r->txt, sizeof r->txt, "%s\\%s-%s-%s-%lu.txt", dir, r->kind, exe, stamp, GetCurrentProcessId());
-    snprintf(r->dmp, sizeof r->dmp, "%s\\%s-%s-%s-%lu.dmp", dir, r->kind, exe, stamp, GetCurrentProcessId());
-
-    FILE *f = fopen(r->txt, "wb");
-    if (f) {
-        fprintf(f, "gta2-online %s %s report, %s (pid %lu, thread %lu%s)\r\n", GTA2_VERSION, r->kind, g_exe,
-                GetCurrentProcessId(), r->tid, r->tid == g_main_tid ? ", main thread" : "");
-        fprintf(f, "time %04d-%02d-%02d %02d:%02d:%02d\r\n\r\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-        char w[MAX_PATH + 16];
-        if (r->ep) {
-            EXCEPTION_RECORD *er = r->ep->ExceptionRecord;
-            where(er->ExceptionAddress, w, sizeof w);
-            fprintf(f, "exception %08lX (%s) at %p %s\r\n", er->ExceptionCode, code_name(er->ExceptionCode), er->ExceptionAddress, w);
-            if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2)
-                fprintf(f, "  %s address %p\r\n", er->ExceptionInformation[0] == 0 ? "reading" :
-                        er->ExceptionInformation[0] == 8 ? "executing" : "writing", (void *)er->ExceptionInformation[1]);
-        } else {
-            where((void *)r->ctx->Eip, w, sizeof w);
-            fprintf(f, "the main window did not answer for %d s; main thread at %08lX %s\r\n", g_hang_secs, r->ctx->Eip, w);
-        }
-        CONTEXT *c = r->ctx;
-        fprintf(f, "\r\nregisters\r\n  eax=%08lX ebx=%08lX ecx=%08lX edx=%08lX esi=%08lX edi=%08lX\r\n"
-                   "  eip=%08lX esp=%08lX ebp=%08lX eflags=%08lX\r\n",
-                c->Eax, c->Ebx, c->Ecx, c->Edx, c->Esi, c->Edi, c->Eip, c->Esp, c->Ebp, c->EFlags);
-        fprintf(f, "\r\ncall chain (frame pointers)\r\n");
-        frame_chain(f, c);
-        char scan[1024];
-        gl_stack_scan(c->Esp, scan, sizeof scan);
-        fprintf(f, "\r\nstack scan (values that point into modules)\r\n %s\r\n", scan);
-        fprintf(f, "\r\nmodules (base size timestamp path)\r\n");
-        modules(f);
-        fprintf(f, "\r\nlast log lines\r\n");
-        LONG end = g_ring_at, start = end > RING_N ? end - RING_N : 0;
-        for (LONG i = start; i < end; i++) fprintf(f, "  %s\r\n", g_ring[i % RING_N]);
-        fclose(f);
-    }
+    snprintf(r->dmp, sizeof r->dmp, "%s\\%s-%s-%04d%02d%02d-%02d%02d%02d-%lu.dmp", dir, r->kind, exe,
+             t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, GetCurrentProcessId());
     r->dump_ok = write_dump(r->dmp, r->ep, r->tid);
-    prune(dir, "*.txt", 5);
-    prune(dir, "*.dmp", 5);
+    prune(dir, "*.dmp", 3);
 }
 
 static DWORD WINAPI report_thread(void *p) { report_write((Report *)p); return 0; }
 
-/* the crashing thread may have no stack left (stack overflow): the report is written by a new thread */
+/* the crashing thread may have no stack left (stack overflow): the report is made by a new thread. The lines go
+ * into the log from the crashing thread afterwards (it may hold the log's lock itself) */
 static void report(Report *r)
 {
     HANDLE h = CreateThread(NULL, 256 * 1024, report_thread, r, 0, NULL);
     if (h) { WaitForSingleObject(h, 60000); CloseHandle(h); }
     else report_write(r);
+}
+
+static void report_log(Report *r, const char *head, const char *end)
+{
+    if (r->text.s) log_block(head, r->text.s);
+    if (r->dump_ok) gl_log("  minidump (for a developer, optional): %s", r->dmp);
+    gl_log("%s", end);
 }
 
 static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep)
@@ -275,7 +293,7 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep)
     if (g_on) {
         Report r = { "crash", ep, ep->ContextRecord, GetCurrentThreadId() };
         report(&r);
-        gl_log("crash report %s%s", r.txt, r.dump_ok ? " (+ .dmp)" : " (no minidump)");
+        report_log(&r, "CRASH REPORT gta2-online " GTA2_VERSION, "END CRASH REPORT");
     } else gl_log("(switch on the debug log in GTA2 Manager > Welcome > Log file for a crash report)");
     if (g_marker[0]) DeleteFileA(g_marker);    /* reported here: no "no clean exit" at the next start */
     return g_next_filter ? g_next_filter(ep) : EXCEPTION_CONTINUE_SEARCH;
@@ -319,7 +337,7 @@ static void hang_report(int secs)
     g_hang_secs = secs;
     Report r = { "hang", NULL, &c, g_main_tid };
     report_write(&r);
-    gl_log("hang report %s%s", r.txt, r.dump_ok ? " (+ .dmp)" : " (no minidump)");
+    report_log(&r, "HANG REPORT gta2-online " GTA2_VERSION, "END HANG REPORT");
 }
 
 static void health(void)
@@ -425,6 +443,79 @@ static void sysinfo(void)
     gl_dbg("command line: %s", cmd);
 }
 
+/* ---------------------------------------------------------------- the settings, at every start */
+
+/* "PlayerName"="x" / "gamma"=dword:0000000a / "UseConnectiond"=hex:... as name=value; passwords masked */
+static void setting_value(Buf *b, const char *line)
+{
+    char name[64];
+    const char *p = line + 1, *q = strchr(p, '"');
+    if (!q || q[1] != '=') return;
+    size_t len = (size_t)(q - p) < sizeof name - 1 ? (size_t)(q - p) : sizeof name - 1;
+    memcpy(name, p, len);
+    name[len] = 0;
+    const char *v = q + 2;
+    char low[64];
+    lstrcpynA(low, name, sizeof low);
+    CharLowerA(low);
+    if (strstr(low, "pass")) bp(b, " %s=***", name);              /* a game password never goes into a log */
+    else if (!strncmp(v, "dword:", 6)) bp(b, " %s=%lu", name, strtoul(v + 6, NULL, 16));
+    else if (!strncmp(v, "hex", 3)) bp(b, " %s=(binary)", name);
+    else if (*v == '"') {
+        const char *e = strrchr(v + 1, '"');
+        bp(b, " %s=%.*s", name, e ? (int)(e - v - 1) : 0, v + 1);
+    }
+}
+
+static void settings_dump(void)
+{
+    /* the portable registry: one line per key ([...\GTA2\Screen] -> "settings Screen: ...") */
+    const char *file = portreg_file();
+    FILE *f = file && file[0] ? fopen(file, "rb") : NULL;
+    if (f) {
+        gl_dbg("settings from %s:", file);
+        char line[1024], key[96] = "";
+        static char text[4096];
+        Buf b = { text, 0, sizeof text };
+        text[0] = 0;
+        while (fgets(line, sizeof line, f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (line[0] == '[') {
+                if (b.n) gl_dbg("  %s:%s", key, text);
+                b.n = 0; text[0] = 0;
+                char *e = strrchr(line, ']'), *s;
+                if (e) *e = 0;
+                s = strstr(line, "\\GTA2\\");   /* DMA Design Ltd\GTA2\Screen -> Screen */
+                lstrcpynA(key, s ? s + 6 : (strrchr(line, '\\') ? strrchr(line, '\\') + 1 : line + 1), sizeof key);
+            } else if (line[0] == '"') {
+                setting_value(&b, line);
+                if (b.n > 1500) { gl_dbg("  %s:%s", key, text); b.n = 0; text[0] = 0; }
+            }
+        }
+        if (b.n) gl_dbg("  %s:%s", key, text);
+        fclose(f);
+    } else gl_dbg("settings: no settings file yet");
+
+    /* dgVoodoo (the DirectX wrapper): the keys our build sets and a few that matter for the picture */
+    static const char *dgv[][2] = {
+        { "General", "OutputAPI" }, { "General", "ScalingMode" }, { "General", "KeepWindowAspectRatio" },
+        { "General", "CaptureMouse" }, { "General", "FullScreenOutput" },
+        { "DirectX", "VideoCard" }, { "DirectX", "VRAM" }, { "DirectX", "Filtering" }, { "DirectX", "Antialiasing" },
+        { "DirectX", "Resolution" }, { "DirectX", "AppControlledScreenMode" },
+        { "DirectX", "DisableAltEnterToToggleScreenMode" }, { "DirectX", "dgVoodooWatermark" },
+        { "DirectXExt", "ExtraEnumeratedResolutions" },
+    };
+    char conf[MAX_PATH], v[256], out[1500] = "";
+    snprintf(conf, sizeof conf, "%s\\dgVoodoo.conf", g_game_dir);
+    if (GetFileAttributesA(conf) == INVALID_FILE_ATTRIBUTES) { gl_dbg("settings: no dgVoodoo.conf"); return; }
+    size_t n = 0;
+    for (size_t i = 0; i < sizeof dgv / sizeof *dgv && n < sizeof out - 300; i++) {
+        GetPrivateProfileStringA(dgv[i][0], dgv[i][1], "?", v, sizeof v, conf);
+        n += snprintf(out + n, sizeof out - n, " %s=%s", dgv[i][1], v);
+    }
+    gl_dbg("  dgVoodoo.conf:%s", out);
+}
+
 /* ---------------------------------------------------------------- test helpers */
 
 static DWORD g_test_delay, g_test_at, g_test_hang;   /* g_test_at: tick count when it happens, 0 not yet set */
@@ -481,6 +572,7 @@ void debuglog_init(void)
     test_init();
     if (!g_on) return;
     sysinfo();
+    settings_dump();
     exit_check();
     if (_stricmp(g_exe, "gta2.exe") != 0) return;    /* the freeze watchdog only in the game itself */
     HANDLE t = CreateThread(NULL, 64 * 1024, watchdog, NULL, 0, NULL);

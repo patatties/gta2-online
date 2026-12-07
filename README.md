@@ -117,9 +117,11 @@ and `gta2-settings.ini` stay.
 - **Anything else**: the mod writes `gta2-online.log` in the game folder (single `GTA2.exe`: in
   `Documents\My Games\GTA2`, or the folder chosen in GTA2 Manager > Welcome > Log file); please attach it to an issue.
 - **Crashes and freezes**: tick *Debug log (crash reports)* in GTA2 Manager > Welcome > Log file and play until it
-  happens again. A crash or a freeze of 15 s then leaves a report (`.txt`: exception, call chain, modules, the last
-  log lines) and a minidump (`.dmp`) in the `crashes` folder next to `gta2-online.log`; attach those too. The debug
-  log also notes a run that ended without a clean exit and adds a health line (memory, handles) every minute.
+  happens again. A crash or a freeze of 15 s then writes a report into `gta2-online.log` itself (exception, call
+  chain, modules), so that one file is all you need to send. The debug log also writes your settings at every start
+  (passwords left out), notes a run that ended without a clean exit and adds a health line (memory, handles) every
+  minute. A minidump (`.dmp`, for a developer's debugger) goes into the `crashes` folder; send it only if asked.
+  The log stays under 2 MB: past that the oldest half is cut off.
 
 ## Build from source
 

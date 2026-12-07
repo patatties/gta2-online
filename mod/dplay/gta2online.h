@@ -47,10 +47,9 @@ void gl_log_folder_apply(void);         /* main.c: log to the LogFolder setting 
 const char *gl_log_default_dir(void);
 void gl_log_dir_now(char *out, size_t cap);   /* main.c: the folder gta2-online.log is written to now */
 void gl_stack_scan(DWORD esp, char *line, size_t cap);   /* main.c: " module+offset" for return addresses on a stack */
-/* debuglog.c: crash handler, and with the debug log on (GTA2 Manager > Video > Log file) crash/hang reports */
+/* debuglog.c: crash handler, and with the debug log on (GTA2 Manager > Welcome > Log file) crash/hang reports */
 void debuglog_init(void);
 void debuglog_exit(void);
-void debuglog_ring(const char *line);
 BOOL gl_debug_on(void);
 void gl_dbg(const char *fmt, ...);            /* a log line only with the debug log on */
 
@@ -65,6 +64,7 @@ void portreg_init(const char *game_dir);
 void portreg_shutdown(void);
 void portreg_override_dword(const char *key, const char *name, DWORD value);
 void portreg_set_volatile(void);
+const char *portreg_file(void);         /* the settings file (gta2-settings.ini; test runs: gta2-test-settings.ini) */
 DWORD portreg_get_own(const char *name, DWORD def);   /* gta2-online switches: Smooth60fps, SmoothTextures */
 void portreg_set_own(const char *name, DWORD value);
 void portreg_get_own_str(const char *name, char *out, size_t cap);   /* LogFolder */
