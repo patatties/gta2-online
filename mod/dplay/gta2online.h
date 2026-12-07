@@ -37,7 +37,7 @@ void rb_proof_tick(DWORD tick);
 void inlat_observe(void);               /* slots.c, tests (GTA2_TEST_INPUTLAT): key change sampled -> used */
 int rb_active(void);                    /* rollback.c: prediction runs in this network game */
 int rb_wanted(void);
-#define ROLLBACK_DEFAULT 0          /* "Instant controls online" when never switched (managerui.c, rollback.c) */
+#define ROLLBACK_DEFAULT 0          /* "Instant controls" (Network tab) when never switched (managerui.c, rollback.c) */
 int rb_setting(void);
 void rb_tick_start(void);
 void rb_tick_end(DWORD frame, BOOL exiting);

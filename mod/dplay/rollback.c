@@ -456,7 +456,7 @@ void rb_drop(void)
     g_predicted = 0; g_have = 0;
 }
 
-/* GTA2_ROLLBACK (0 off, 1 on, 2 clients only), else the "Instant controls online" switch (GTA2 Manager, Video tab) */
+/* GTA2_ROLLBACK (0 off, 1 on, 2 clients only), else the "Instant controls" switch (GTA2 Manager, Network tab) */
 int rb_setting(void)
 {
     char v[16];

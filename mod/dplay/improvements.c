@@ -68,7 +68,7 @@ static const Row g_rows[] = {
     { "LAN parties", "Games on the local network show up by themselves.", NULL },
     { "Start with any number of players", "No waiting for a full map: start with whoever is there.", NULL },
     { "Less lag", "Faster network code: your keys reach the game a whole tick sooner than in the original, for the host and for every other player.", NULL },
-    { "Instant controls", "Your character and car react the moment you press a key, even far from the host: your PC plays a few ticks ahead and quietly corrects itself when the other players' moves arrive (rollback netcode). Switch: Video tab.", st_rollback },
+    { "Instant controls", "Your character and car react the moment you press a key, even far from the host: your PC plays a few ticks ahead and quietly corrects itself when the other players' moves arrive (rollback netcode). Switch: Network tab.", st_rollback },
 
     { NULL, "Single player" },
     { "All levels unlocked", "All three districts and their bonus stages are open from the start.", NULL },

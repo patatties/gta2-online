@@ -175,7 +175,7 @@ sends, no slot events, no sync probe.
 - [x] Late input step (fps.c, GTA2_LATEINPUT: 1 default, 0 off, 2 clients only): the input step right before the
       tick instead of 40 ms earlier, same call order (the first tick of a game has none). Key read -> used, lag 20:
       host 39 -> 0.3 ms, client 99 -> 86 ms; lag 0 client 8 ms. Drop-in, rejoin, 3 players: in sync
-- [x] Client prediction (GTA2_ROLLBACK / switch "Instant controls online", Video tab, off by default): M_INPUT
+- [x] Client prediction (GTA2_ROLLBACK / switch "Instant controls", Network tab since 0.4.53, off by default): M_INPUT
       carries a target frame (client lead D, adapts 1..8 to the late inputs it sees); after each confirmed tick the
       state is saved and P = D + run-ahead (1) ticks are predicted with the own input and the others' last input
       (key events stripped); the next tick restores first. Host: P = 1 (run-ahead only). Cost per tick: host
