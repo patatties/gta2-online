@@ -2233,13 +2233,19 @@ static void lead_check(DWORD frame, DWORD echo)
     g_lead_miss = g_lead_frames = 0;
 }
 
+/* lock held: a host-paced client's input for `frame` goes to the host and waits for the host's frame */
+static BOOL live_on(DWORD frame)
+{
+    return g_pace && !S.host && S.open && S.host_peer >= 0 && dyn_on() && frame >= 1 && !g_pace_gave_up &&
+           (!g_dropin || (g_handover && frame >= g_handover));
+}
+
 /* slots.c, client's game thread: its input for `frame` in a host-paced game: `real` goes to the host, the input
  * is what the host made of it (TRUE); FALSE when not host-paced (or catching up: ses_replay_input) */
 BOOL ses_live_input(DWORD frame, DWORD real, DWORD *input)
 {
     EnterCriticalSection(&S.lock);
-    BOOL on = g_pace && !S.host && S.open && S.host_peer >= 0 && dyn_on() && frame >= 1 && !g_pace_gave_up &&
-              (!g_dropin || (g_handover && frame >= g_handover));
+    BOOL on = live_on(frame);
     if (on) {
         WBuf b = w_begin(M_INPUT); w_u32(&b, frame); w_u32(&b, real);
         if (g_lead) { DWORD t = frame + g_lead; w_u32(&b, t); g_sent[t & 63] = real; g_sent_f[t & 63] = t; }   /* rollback.c */
@@ -2557,7 +2563,7 @@ BOOL ses_host_paced(void) { return g_pace; }
 BOOL ses_input_ready(DWORD frame)
 {
     EnterCriticalSection(&S.lock);
-    BOOL wait = g_pace && !S.host && S.open && S.host_peer >= 0 && !g_pace_gave_up && !g_dropin && frame >= g_nhist;
+    BOOL wait = live_on(frame) && frame >= g_nhist;
     LeaveCriticalSection(&S.lock);
     return !wait;
 }

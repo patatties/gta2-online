@@ -139,7 +139,7 @@ static long long g_render_cost = 2000;  /* the same without the time inside the 
 static long long g_flip_us;            /* time inside the flip during the current draw */
 static long long g_vsync_backoff_until;
 static int g_flip_hooked;
-static struct { DWORD ticks, draws, extra, sleeps, sprites, snaps, misses, late, recv_draws, skipped, backoffs, nd_extra, nd_time; long long nd_to, prewait_us; long long draw_max, recv_us, flip_us; } g_st;
+static struct { DWORD ticks, draws, extra, sleeps, sprites, snaps, misses, late, recv_draws, skipped, backoffs, nd_extra, nd_time; long long nd_to, prewait_us, tick_us, tick_max; long long draw_max, recv_us, flip_us; } g_st;
 static long long g_st_start;
 
 static long long now_us(void)
@@ -317,10 +317,11 @@ static void stats(void)
            g_st.backoffs, g_st.sprites, g_st.snaps, g_st.misses);
     if (G_NETGAME && G_GAME)
         gl_log("fps: network: frame %d ms, tick interval %lu us, waiting for players %lu ms/s, draws while waiting %lu, per-tick draws skipped %lu, "
-               "no extra draw: catch-up %lu, too close to the tick %lu (avg %ld ms to go), rollback wait for the host %lu ms/s",
+               "no extra draw: catch-up %lu, too close to the tick %lu (avg %ld ms to go), rollback wait for the host %lu ms/s, tick step avg %lu us max %lu us",
                ((FrameMs_t)A_FRAMEMS)(G_GAME), (unsigned long)g_net_period, (unsigned long)(g_st.recv_us / ms),
                g_st.recv_draws, g_st.skipped, g_st.nd_extra, g_st.nd_time,
-               g_st.nd_time ? (long)(g_st.nd_to / g_st.nd_time) : 0L, (unsigned long)(g_st.prewait_us / ms));
+               g_st.nd_time ? (long)(g_st.nd_to / g_st.nd_time) : 0L, (unsigned long)(g_st.prewait_us / ms),
+               (unsigned long)(g_st.ticks ? g_st.tick_us / g_st.ticks : 0), (unsigned long)g_st.tick_max);
 #undef PER_S10
     memset(&g_st, 0, sizeof g_st);
     g_st_start = t;
@@ -477,6 +478,7 @@ static BOOL __cdecl net_run_frame(void)
 
     if (time >= G_NEXT_TICK) {
         if ((long)(time - G_NEXT_TICK) > 2) g_st.late++;        /* tick started more than 2 ms late */
+        long long tk0 = now_us();
         /* late input step: the inputs of the next tick are read, sent and received right before that tick instead
            of right after the previous one (40 ms earlier). The calls stay in the same order (ExecuteGame, input
            step, ExecuteGame, ...): the very first tick of a game still has no input step before it. */
@@ -526,6 +528,9 @@ static BOOL __cdecl net_run_frame(void)
         }
         G_NEXT_TICK = time + ((FrameMs_t)A_FRAMEMS)(G_GAME);
         g_net_deadline = G_NEXT_TICK;
+        long long tk = now_us() - tk0;
+        g_st.tick_us += tk;
+        if (tk > g_st.tick_max) g_st.tick_max = tk;
     } else {
         g_net_deadline = G_NEXT_TICK;
         if (!net_try_draw(0)) {

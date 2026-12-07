@@ -180,11 +180,12 @@ sends, no slot events, no sync probe.
       state is saved and P = D + run-ahead (1) ticks are predicted with the own input and the others' last input
       (key events stripped); the next tick restores first. Host: P = 1 (run-ahead only). Cost per tick: host
       ~1.2 ms + 2 ms restore; client lag 60: ~2.7 ms + 2 ms, lag 120 (D 6-7): ~4 ms + 2 ms
-- [x] A client waits for the host's frame BEFORE the restore (ses_input_ready), so the predicted picture keeps
+- [x] A client waits for the host's frame BEFORE the restore (ses_input_ready, also a drop-in joiner since 0.4.51), so the predicted picture keeps
       being drawn: lag 60/120 back from 25 to 52-55 draws/s
 - [x] Tests (LAN, scripted keys, -Sync): prediction lag 0/20/60/120, clients only, drop-in, leave+rejoin,
       3 players: all in sync. Own ped predicted vs confirmed: ~95% exact (lag 60/120); other players 55-80%
-- [ ] 20+ min run with prediction (memory, tick rate, draws/s); edge cases on screen (explosions, cars in/out,
+- [x] 21 min drop-in run, lag 60, prediction on: 322 checkpoints in sync, 25 ticks/s, memory +4-8 MB, host 51 draws/s
+- [ ] Edge cases on screen (explosions, cars in/out,
       dying/respawn, snapping of mispredicted players)
 - [ ] Steam user test, then default on; prediction for a drop-in joiner only starts after its catch-up
 
