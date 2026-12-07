@@ -816,7 +816,8 @@ static void draw_lights(void)
 /* ================================================================ headlights */
 
 /* A car with its headlights on (Car+0xA4 bit 1, set when the engine starts) gets a cone of light ahead of each front
- * lamp, and a soft red glow at each rear lamp (brighter while it brakes, Car+0xA4 bit 0), drawn right after the car
+ * lamp, and a soft red glow at each rear lamp (brighter while it brakes, Car+0xA4 bit 0); a car in reverse (CarPhysics
+ * +0x94) shows one weak white reversing lamp. All drawn right after the car
  * itself (roofs and bridges drawn later cover it, as they cover the car). The original only makes the lamps glow with
  * Dusk lighting (a second, unlit pass of the lamp pixels) and shows nothing but a lamp graphic at Noon, so a stolen car
  * seemed to drive with its lights off. Dusk: a full beam (brightens what it falls on, plus a little added light so
@@ -836,16 +837,18 @@ static void draw_lights(void)
 #define CAR_LIGHTS   0xA4        /* Car: u8 light flags, bit 0 brake lights, bit 1 headlights */
 #define DELTA_BRAKE  5
 #define DELTA_HEAD   6
+#define CAR_PHYSICS  0x58        /* Car: CarPhysics* */
+#define PHYS_BACKGAS 0x94        /* CarPhysics: u8 backward gas (reversing; brake held while moving forward is the foot brake) */
 #define MAX_HL       64
 typedef void *(__thiscall *GetDelta_t)(void *, int, int);
 typedef BYTE *(__thiscall *SprIndex_t)(void *, int);
 typedef int (__thiscall *TrueIdx_t)(void *);
 /* a lamp: screen position, unit direction ahead of the car, car size (length capped at 1.8 widths), car width;
- * tail: 0 a headlight, 1 a rear lamp, 2 a rear lamp while braking */
+ * tail: 0 a headlight, 1 a rear lamp, 2 a rear lamp while braking, 3 the reversing lamp */
 typedef struct { float x, y, dx, dy, len, wid; int tail; } Lamp;
 static Lamp g_hl[MAX_HL];
 static int g_nhl;
-static BOOL g_head_on, g_head_test;
+static BOOL g_head_on, g_head_test, g_rev_test;
 static void *g_cone_tex;
 static BOOL g_cone_failed;
 static DWORD g_hl_frames;
@@ -910,7 +913,9 @@ static void car_lamps(BYTE *spr, const Vert *v)
     if (!car || spr[SPR_ZOOM]) return;
     BYTE fl = car[CAR_LIGHTS];
     BOOL head = (fl & 2) || g_head_test, brake = (fl & 1) != 0;
-    if (!head && !brake) return;
+    BYTE *phys = *(BYTE **)(car + CAR_PHYSICS);
+    BOOL rev = (phys && phys[PHYS_BACKGAS]) || g_rev_test;   /* in reverse (CarPhysics::HandleUserInputs) */
+    if (!head && !brake && !rev) return;
     const LampPos *lp = lamp_pos(spr);
     if (!lp) return;
     /* the quad's corners by texture position: a (0,0), b (w,0), d (0,h) */
@@ -943,6 +948,16 @@ static void car_lamps(BYTE *spr, const Vert *v)
             l->dx = dx; l->dy = dy; l->len = size; l->wid = wid;
             l->tail = k == 0 ? 0 : brake ? 2 : 1;
         }
+    }
+    if (rev && g_nhl < MAX_HL) {
+        /* one reversing lamp, a little right of the middle of the rear, at the brake lights' height (or at the end
+         * opposite the headlights) */
+        float px = lp->w * 0.56f, py = lp->tail ? lp->ty : lp->h - lp->hy;
+        float fs = px / lp->w, ft = py / lp->h;
+        Lamp *l = &g_hl[g_nhl++];
+        l->x = v[a].x + ux * fs + vx * ft; l->y = v[a].y + uy * fs + vy * ft;
+        l->dx = dx; l->dy = dy; l->len = size; l->wid = wid;
+        l->tail = 3;
     }
 }
 
@@ -1025,6 +1040,13 @@ static void draw_headlights(void)
         for (int i = 0; i < n; i++) {
             const Lamp *l = &g_hl[i];
             if (!l->tail) continue;
+            if (l->tail == 3) {                     /* the reversing lamp: weak white */
+                float k = pass == 0 ? (dusk ? 0.45f : 0.2f) : (dusk ? 0.55f : 0.35f);
+                DWORD c = rgb(k, 245, 245, 235);
+                if (pass == 0) spot(dev, l->x - l->dx * l->wid * 0.3f, l->y - l->dy * l->wid * 0.3f, l->wid * 0.5f, c);
+                else spot(dev, l->x, l->y, l->wid * 0.12f, c);
+                continue;
+            }
             BOOL br = l->tail == 2;
             float k = pass == 0 ? (dusk ? (br ? 0.95f : 0.45f) : (br ? 0.55f : 0.2f))
                                 : (dusk ? (br ? 0.8f : 0.35f) : (br ? 0.6f : 0.25f));
@@ -1374,6 +1396,7 @@ void explo_init(void)
     g_head_on = !(GetEnvironmentVariableA("GTA2_HEADLIGHTS", v, sizeof v) && v[0] == '0');
     if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1') {
         if (GetEnvironmentVariableA("GTA2_TEST_HEADLIGHTS", v, sizeof v) && v[0] == '1') g_head_test = TRUE;   /* every car lit */
+        if (GetEnvironmentVariableA("GTA2_TEST_REVERSE", v, sizeof v) && v[0] == '1') g_rev_test = TRUE;       /* every car reversing */
     }
     if (!tick_add(before_tick, NULL)) return;
     if (!g_on) { gl_log("explo: explosions as they were (%s)", env ? "GTA2_EXPLO=0" : "Smoother textures off"); if (!g_test_n && !g_sprlog && !g_head_on) return; }

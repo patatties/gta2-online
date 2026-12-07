@@ -541,6 +541,9 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       (right headlight) and delta 5 (right brake light), mirrored for the left (gtx::get_delta 0x4BF230), and the
       front is the end the headlights are on, per model. Rear lamps glow soft red while the lights are on and
       brighter while braking (Car+0xA4 bit 0). The log names the first car sprites' lamp positions
+- [x] Reversing light (the user: one weak white lamp a little off the middle of the rear while reversing). A car
+      in reverse (CarPhysics+0x94 backward gas, set by HandleUserInputs only when moving backwards, not when the
+      brake is held while still rolling forward) shows it at the brake lights' height. Test: GTA2_TEST_REVERSE=1
 - [x] Mission markers far too big at a high resolution (0.4.21, the user on 3440x1440: "the proportion with the
       original is lost"). The arrow sprite was drawn at screen width / 640, while the world shrinks with the
       zoom-out and Hor+. arrows.c gives the arrow draw (and its placement offsets) the drawn world's scale
