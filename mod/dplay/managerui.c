@@ -128,6 +128,7 @@ static const struct { int id; const char *text, *setting; int def; } g_switches[
 #define ID_LOG_TEXT 0x7A38
 #define ID_LOG_PICK 0x7A39
 #define ID_LOG_DEFAULT 0x7A3A
+#define ID_LOG_DEBUG 0x7A3B     /* "Debug log (crash reports)": setting DebugLog, used from the next start (debuglog.c) */
 
 static void log_text_update(HWND p)
 {
@@ -146,7 +147,7 @@ static void log_box(HWND p, HFONT font)
     if (m.right <= m.left) return;
     int x = r.left, w = m.right - 10 - x, top = m.bottom + 10;
     HWND g = CreateWindowExA(0, "BUTTON", "Log file", WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
-                             m.left, top, m.right - m.left, 70, p, (HMENU)ID_LOG_GRP, NULL, NULL);
+                             m.left, top, m.right - m.left, 92, p, (HMENU)ID_LOG_GRP, NULL, NULL);
     HWND t = CreateWindowExA(0, "STATIC", "", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_PATHELLIPSIS | SS_NOPREFIX,
                              x, top + 19, w, 14, p, (HMENU)ID_LOG_TEXT, NULL, NULL);
     int bw = (w - 6) / 2;
@@ -154,8 +155,11 @@ static void log_box(HWND p, HFONT font)
                               x, top + 38, bw, 23, p, (HMENU)ID_LOG_PICK, NULL, NULL);
     HWND b2 = CreateWindowExA(0, "BUTTON", "Default", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                               x + bw + 6, top + 38, bw, 23, p, (HMENU)ID_LOG_DEFAULT, NULL, NULL);
-    HWND all[] = { g, t, b1, b2 };
-    for (int i = 0; i < 4; i++) SendMessageA(all[i], WM_SETFONT, (WPARAM)font, FALSE);
+    HWND d = CreateWindowExA(0, "BUTTON", "Debug log (crash reports)", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+                             x, top + 66, w, 18, p, (HMENU)ID_LOG_DEBUG, NULL, NULL);
+    SendMessageA(d, BM_SETCHECK, portreg_get_own("DebugLog", 0) ? BST_CHECKED : BST_UNCHECKED, 0);
+    HWND all[] = { g, t, b1, b2, d };
+    for (int i = 0; i < 5; i++) SendMessageA(all[i], WM_SETFONT, (WPARAM)font, FALSE);
     log_text_update(p);
 }
 /* the Windows folder picker (IFileOpenDialog, FOS_PICKFOLDERS) */
@@ -207,6 +211,11 @@ static void log_clicked(HWND p, int id)
     } else if (id == ID_LOG_DEFAULT) {
         portreg_set_own_str("LogFolder", NULL);
         gl_log("manager: log folder back to the default");
+    } else if (id == ID_LOG_DEBUG) {
+        DWORD on = SendMessageA(item(p, id), BM_GETCHECK, 0, 0) == BST_CHECKED;
+        portreg_set_own("DebugLog", on);
+        gl_log("manager: debug log %s (from the next start)", on ? "on" : "off");
+        return;
     } else return;
     gl_log_folder_apply();
     log_text_update(p);

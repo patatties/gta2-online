@@ -43,6 +43,7 @@ static int st_fps(char *o, size_t c)
 static int st_steam(char *o, size_t c) { return st_set(o, c, steam_present() ? "On" : "Steam not running"); }
 static int st_rollback(char *o, size_t c) { int m = rb_setting(); return st_set(o, c, m == 1 ? "On" : m ? "On (clients only)" : "Off"); }
 static int st_dropin(char *o, size_t c) { return st_set(o, c, ses_dropin_on() ? "On" : "Off (GTA2_DROPIN=0)"); }
+static int st_debuglog(char *o, size_t c) { return st_set(o, c, portreg_get_own("DebugLog", 0) ? "On" : "Off"); }
 static int st_version(char *o, size_t c) { return st_set(o, c, GTA2_VERSION); }
 static int st_update(char *o, size_t c) { update_status(o, c); return 0; }
 
@@ -77,6 +78,7 @@ static const Row g_rows[] = {
     { "One file, no install", "The whole game in one GTA2.exe. Nothing to install, nothing in the registry: take it to a LAN party on a USB stick.", st_single },
     { "Your saves and settings", g_saves_line, NULL },
     { "Updates itself", "Always the latest version: a new release is downloaded when you start the game, and GTA2.exe updates itself in place. The button at the bottom left of GTA2 Manager says \"Up to date\", or downloads a new version with a progress bar and restarts with it. Everyone in a game needs the same version.", st_update },
+    { "Debug log", "When something goes wrong: switch on \"Debug log (crash reports)\" on the Video tab (Log file). A crash or a freeze then leaves a report and a minidump in the crashes folder next to gta2-online.log. Send those files with your bug report.", st_debuglog },
     { "gta2-online version", "The version of this mod.", st_version },
 };
 #define ROW_COUNT (int)(sizeof g_rows / sizeof *g_rows)

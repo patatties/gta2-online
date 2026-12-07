@@ -109,7 +109,12 @@ and `gta2-settings.ini` stay.
 - **"gta2.exe is not the GTA2 9.6 version"**: the mod's fixes are made for 9.6. `install.ps1 -Force`
   installs anyway; the parts that don't match switch themselves off.
 - **"Cannot write to ..."**: move the GTA2 folder out of `C:\Program Files` (or run `install.cmd` as administrator).
-- **Anything else**: the mod writes `gta2-online.log` in the game folder; please attach it to an issue.
+- **Anything else**: the mod writes `gta2-online.log` in the game folder (single `GTA2.exe`: in
+  `Documents\My Games\GTA2`, or the folder chosen in GTA2 Manager > Video > Log file); please attach it to an issue.
+- **Crashes and freezes**: tick *Debug log (crash reports)* in GTA2 Manager > Video > Log file and play until it
+  happens again. A crash or a freeze of 10 s then leaves a report (`.txt`: exception, call chain, modules, the last
+  log lines) and a minidump (`.dmp`) in the `crashes` folder next to `gta2-online.log`; attach those too. The debug
+  log also notes a run that ended without a clean exit and adds a health line (memory, handles) every minute.
 
 ## Build from source
 

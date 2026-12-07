@@ -17,7 +17,9 @@ The button at the bottom left of GTA2 Manager shows "Up to date", "Check for upd
 version. A running game is never updated.
 
 Uninstall: double-click uninstall.cmd (your saves and settings stay).
-Problems: the log is gta2-online.log in the GTA2 folder.
+Problems: the log is gta2-online.log in the GTA2 folder. For crashes and freezes, tick
+"Debug log (crash reports)" in GTA2 Manager > Video > Log file: a crash then leaves a report and a
+minidump in the "crashes" folder next to the log.
 
 The mod's own code is MIT licensed (LICENSE). steam_api.dll is Valve's redistributable Steamworks file;
 dgVoodoo2 is by Dege (downloaded from its own release). See THIRD-PARTY-NOTICES.md.

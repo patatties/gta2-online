@@ -30,6 +30,9 @@ void gl_log(const char *fmt, ...)
         fprintf(f, "%02d:%02d:%02d.%03d %s[%lu] %s\r\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds,
                 g_proc, GetCurrentProcessId(), buf);
         fclose(f);
+        char line[256];
+        snprintf(line, sizeof line, "%02d:%02d:%02d.%03d %s", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, buf);
+        debuglog_ring(line);            /* the last lines, for a crash report (debuglog.c) */
     }
     LeaveCriticalSection(&g_log_lock);
 }
@@ -39,6 +42,16 @@ void gl_log(const char *fmt, ...)
 static char g_log_dir[MAX_PATH];
 
 const char *gl_log_default_dir(void) { return g_log_dir; }
+
+/* the folder the log is written to right now */
+void gl_log_dir_now(char *out, size_t cap)
+{
+    EnterCriticalSection(&g_log_lock);
+    lstrcpynA(out, g_log, (int)cap);
+    LeaveCriticalSection(&g_log_lock);
+    char *slash = strrchr(out, '\\');
+    if (slash) *slash = 0;
+}
 
 static void log_trim(const char *path)       /* keep the log small */
 {
@@ -100,7 +113,30 @@ DWORD gdwDPlaySPRefCount;
 
 /* ---------------------------------------------------------------- crash log
  * Logs access violations and other hard faults (first chance) with module + offset, then lets
- * the normal handling go on. At most 20 per process. */
+ * the normal handling go on. At most 20 per process (500 with the debug log on). A fault nobody handles
+ * ends the program: debuglog.c logs that ("CRASH") and, with the debug log on, writes a crash report. */
+
+/* likely return addresses on the stack: values that point into a loaded module */
+void gl_stack_scan(DWORD esp, char *line, size_t cap)
+{
+    int n = 0, found = 0;
+    line[0] = 0;
+    DWORD *sp = (DWORD *)esp;
+    for (int i = 0; i < 512 && found < 24; i++) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (!VirtualQuery(sp + i, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) break;
+        HMODULE rm;
+        char rp[MAX_PATH];
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (void *)sp[i], &rm) &&
+            GetModuleFileNameA(rm, rp, sizeof rp)) {
+            const char *rb = strrchr(rp, '\\') ? strrchr(rp, '\\') + 1 : rp;
+            n += snprintf(line + n, cap - n, " %s+%lX", rb, (unsigned long)(sp[i] - (DWORD)rm));
+            found++;
+            if (n > (int)cap - 64) break;
+        }
+    }
+}
+
 static LONG CALLBACK fault_logger(EXCEPTION_POINTERS *ep)
 {
     static LONG count;
@@ -108,7 +144,7 @@ static LONG CALLBACK fault_logger(EXCEPTION_POINTERS *ep)
     if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
         code != EXCEPTION_INT_DIVIDE_BY_ZERO && code != EXCEPTION_STACK_OVERFLOW && code != EXCEPTION_PRIV_INSTRUCTION)
         return EXCEPTION_CONTINUE_SEARCH;
-    if (InterlockedIncrement(&count) > 20) return EXCEPTION_CONTINUE_SEARCH;
+    if (InterlockedIncrement(&count) > (gl_debug_on() ? 500 : 20)) return EXCEPTION_CONTINUE_SEARCH;
     void *addr = ep->ExceptionRecord->ExceptionAddress;
     HMODULE m = NULL;
     char mod[MAX_PATH] = "?";
@@ -121,23 +157,8 @@ static LONG CALLBACK fault_logger(EXCEPTION_POINTERS *ep)
            ep->ExceptionRecord->NumberParameters > 0 ? (unsigned long)ep->ExceptionRecord->ExceptionInformation[0] : 0,
            ep->ExceptionRecord->NumberParameters > 1 ? (void *)ep->ExceptionRecord->ExceptionInformation[1] : NULL,
            c->Eax, c->Ebx, c->Ecx, c->Edx, c->Esi, c->Edi, c->Esp);
-    /* likely return addresses on the stack: values that point into a loaded module */
     char line[1024];
-    int n = 0, found = 0;
-    DWORD *sp = (DWORD *)c->Esp;
-    for (int i = 0; i < 512 && found < 24; i++) {
-        MEMORY_BASIC_INFORMATION mbi;
-        if (!VirtualQuery(sp + i, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT) break;
-        HMODULE rm;
-        char rp[MAX_PATH];
-        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (void *)sp[i], &rm) &&
-            GetModuleFileNameA(rm, rp, sizeof rp)) {
-            const char *rb = strrchr(rp, '\\') ? strrchr(rp, '\\') + 1 : rp;
-            n += snprintf(line + n, sizeof line - n, " %s+%lX", rb, (unsigned long)(sp[i] - (DWORD)rm));
-            found++;
-            if (n > (int)sizeof line - 64) break;
-        }
-    }
+    gl_stack_scan(c->Esp, line, sizeof line);
     gl_log("  stack:%s", line);
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -169,6 +190,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         portreg_init(saves ? saves : g_game_dir);
         gl_log_folder_apply();          /* the settings are read now: the log may go to the chosen folder */
         gl_log("gta2-online %s loaded, game folder %s", GTA2_VERSION, g_game_dir);
+        debuglog_init();                /* crash handler; with the debug log on: reports, freeze watchdog */
         unlock_levels(saves ? saves : g_game_dir);
         real_CoCreateInstance = hooks_original("ole32.dll", "CoCreateInstance");
         static const HookDef com[] = { { "ole32.dll", "CoCreateInstance", (void *)h_CoCreateInstance } };
@@ -200,6 +222,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         update_init();                  /* after vfs_init: never in the one-file GTA2.exe */
         hooks_apply_all();
     } else if (reason == DLL_PROCESS_DETACH) {
+        debuglog_exit();                /* a clean exit */
         portreg_shutdown();
     }
     return TRUE;

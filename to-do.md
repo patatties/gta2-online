@@ -645,3 +645,15 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       show whether that spot is a generator and why it failed
 - [ ] Network map (LAN test, 112 generators): generator 30 (type 231 at 55.5,204.5,5) never spawns, nothing of
       ours stands there (blocked from tick 4 on, probably a map object; check against the original)
+- [x] Debug log with crash reports (0.4.54, the user: "a real debug logger that can be switched on and off; game
+      crashes in it"). debuglog.c. Always: an unhandled exception gets a "CRASH" line in gta2-online.log (our
+      unhandled-exception filter; the game's own SetUnhandledExceptionFilter call is hooked and chained behind it).
+      GTA2 Manager > Video > Log file > "Debug log (crash reports)" (setting DebugLog, GTA2_DEBUGLOG=1; from the next
+      start): crash report .txt (exception, registers, frame-pointer call chain, stack scan, modules, last 48 log
+      lines) and a minidump (System32 dbghelp) in "crashes" next to the log, newest 5 kept; freeze watchdog in
+      gta2.exe (IsHungAppWindow 10 s: HANG line with the main thread's place, report + dump, "hang over"); exit check
+      (marker per process, a run without a clean exit is noted at the next start); system info at start, health line
+      (memory, handles) every minute; up to 500 FAULT lines instead of 20. Tests: GTA2_TEST_CRASH=<s>,
+      GTA2_TEST_HANG=<s> (seconds after the first game tick)
+- [ ] Test point for the user (0.4.54): tick the debug log; if the game crashes or freezes, send the files in
+      the "crashes" folder next to gta2-online.log
