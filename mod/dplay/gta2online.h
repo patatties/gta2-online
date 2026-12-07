@@ -46,6 +46,14 @@ void rb_local_input(DWORD v);
 DWORD slots_last_frame(void);          /* slots.c: the frame of the last input read (network step) */
 void gl_log_folder_apply(void);         /* main.c: log to the LogFolder setting (GTA2 Manager), else the default */
 const char *gl_log_default_dir(void);
+void gl_log_dir_now(char *out, size_t cap);   /* main.c: the folder gta2-online.log is written to now */
+void gl_stack_scan(DWORD esp, char *line, size_t cap);   /* main.c: " module+offset" for return addresses on a stack */
+/* debuglog.c: crash handler, and with the debug log on (GTA2 Manager > Video > Log file) crash/hang reports */
+void debuglog_init(void);
+void debuglog_exit(void);
+void debuglog_ring(const char *line);
+BOOL gl_debug_on(void);
+void gl_dbg(const char *fmt, ...);            /* a log line only with the debug log on */
 
 /* hooks.c: import-table hooks, applied to the game's own modules (exe + DLLs in the game folder) */
 typedef struct HookDef { const char *dll; const char *func; void *hook; int dgvoodoo; } HookDef;   /* dgvoodoo: also patch dgVoodoo's DLLs */
