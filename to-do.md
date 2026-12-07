@@ -713,3 +713,8 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       gone and the Manager window has its old size again. The Improvements list is now one long player-facing list
       with every feature (lights, chat, drop-in, rollback, self-update, crash reports...): keep it current with
       every new feature (the user's wish).
+- [x] 0.4.65 (Peter on 1920x1080: the arrow to the objective / other player was very small): target arrows had the
+      drawn world's scale since 0.4.21, so with the zoom-out they shrank with the world. They now get the HUD's
+      scale (screen height / 480 on screens wider than 4:3, width / 640 else; sprite and placement offsets), the
+      same size on the screen at every resolution and zoom; at the original zoom nothing changes. The roof arrow
+      (points at the own ped) keeps the world's scale. Log: "arrows: marker size"

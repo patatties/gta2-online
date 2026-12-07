@@ -21,6 +21,11 @@
  * higher resolution"). Its two camera calls (0x4C8327, 0x4C838F, which only read +0xA8) now get a camera whose
  * scale is the drawn world's (zoom.c: ui scale x zoom-out x Hor+), so markers keep their original size relative
  * to cars and peds. The placement's screen offsets (64 x the scale) get the world's scale too while it runs.
+ * 0.4.65: that made the target arrows tiny with the zoom-out (the user on 1920x1080: "the marker is very small,
+ * pointing to the other player; it should just scale along"). Target arrows are HUD: they now get the HUD's scale
+ * (widehud.c: screen height / 480 on screens wider than 4:3, width / 640 else), for the sprite and the placement
+ * offsets, so they have the same size on the screen at every resolution and zoom (at the original zoom that is
+ * the world's scale, as before). The roof arrow points at the player's own ped and keeps the world's scale.
  *
  * The arrow that shows the player under a roof (Hud + 0x2844: x, y, direction, shown +0xA; placed per tick by
  * 0x4C73A0, drawn by 0x4C74A0 from DrawGui at 0x4CA466) gets the same: placed again every frame with the view
@@ -50,6 +55,8 @@
 #define PED_POS             0x1AC      /* Fix16 x, y, z */
 #define TRACE_POS           0x14
 #define CAM_UI_SCALE        0xA8
+#define CAM_WIDTH           0x68
+#define CAM_HEIGHT          0x6C
 #define ARROWS              17
 #define ARROW_SIZE          0x7C
 #define ARROW_SHOWN         0x2D       /* set by the tick update: on screen / in range */
@@ -111,32 +118,45 @@ static void *__fastcall pos_camera(void *player, void *edx)
     return ((ThisPtr)VA_PLAYER_CAM)(player, edx);
 }
 
-/* the camera for the arrow sprite size: a copy of the scale field only, the world's scale */
-static void *__fastcall size_camera(void *player, void *edx)
+/* the HUD's scale (as widehud.c): screen height / 480 on screens wider than 4:3, else the game's width / 640 */
+static LONG hud_scale(void)
+{
+    BYTE *cam = *(BYTE **)VA_VIEW_CAMERA;
+    if (!cam) return 0;
+    int cw = *(int *)(cam + CAM_WIDTH), ch = *(int *)(cam + CAM_HEIGHT);
+    if (cw > 0 && ch > 0 && cw * 3 > ch * 4) return (LONG)((long long)ch * (1 << 14) / 480);
+    return *(LONG *)(cam + CAM_UI_SCALE);
+}
+
+/* a camera for an arrow sprite size: a copy of the scale field only, set to s */
+static void *size_cam(void *player, void *edx, LONG s, LONG *logged_s, const char *what)
 {
     static BYTE fake[CAM_UI_SCALE + 4];
     BYTE *cam = ((ThisPtr)VA_PLAYER_CAM)(player, edx);
-    LONG s = zoom_world_scale();
     if (!cam || s <= 0) return cam;
     *(LONG *)(fake + CAM_UI_SCALE) = s;
-    static LONG logged_s;
-    if (s != logged_s && (!logged_s || s * 10 < logged_s * 9 || s * 9 > logged_s * 10)) {   /* changes of 10% or more */
-        logged_s = s;
-        gl_log("arrows: marker size x%.2f (screen width / 640: x%.2f)", s / 16384.0, *(LONG *)(cam + CAM_UI_SCALE) / 16384.0);
+    if (s != *logged_s && (!*logged_s || s * 10 < *logged_s * 9 || s * 9 > *logged_s * 10)) {   /* changes of 10% or more */
+        *logged_s = s;
+        gl_log("arrows: %s size x%.2f (screen width / 640: x%.2f, world x%.2f)", what, s / 16384.0,
+               *(LONG *)(cam + CAM_UI_SCALE) / 16384.0, zoom_world_scale() / 16384.0);
     }
     return fake;
 }
 
+/* target arrows: the HUD's scale; the roof arrow: the drawn world's scale */
+static LONG g_logged_marker, g_logged_roof;
+static void *__fastcall size_camera_hud(void *player, void *edx) { return size_cam(player, edx, hud_scale(), &g_logged_marker, "marker"); }
+static void *__fastcall size_camera(void *player, void *edx) { return size_cam(player, edx, zoom_world_scale(), &g_logged_roof, "roof arrow"); }
+
 /* runs fn with the view camera, the world's scale and the blended ped (and trace) in place; puts them back */
 typedef struct { BYTE *view; LONG ui; BYTE *ped; LONG ped_save[3]; BOOL ped_set; int alpha; } Frame;
 
-static BOOL frame_begin(Frame *f)
+static BOOL frame_begin(Frame *f, LONG s)
 {
     f->view = *(BYTE **)VA_VIEW_CAMERA;
     if (!f->view) return FALSE;
     f->alpha = fps_draw_alpha();
-    LONG s = zoom_world_scale();
-    f->ui = *(LONG *)(f->view + CAM_UI_SCALE);   /* the placement's offsets: world scale too */
+    f->ui = *(LONG *)(f->view + CAM_UI_SCALE);   /* the placement's offsets: the sprite's scale too */
     if (s > 0) *(LONG *)(f->view + CAM_UI_SCALE) = s;
     f->ped = player_ped();
     f->ped_set = blend_in(&g_ped, f->ped, PED_POS, f->alpha, f->ped_save);
@@ -155,7 +175,7 @@ static void __fastcall arrows_draw(BYTE *mgr, void *edx)
 {
     Frame f;
     g_mgr = mgr;
-    if (frame_begin(&f)) {
+    if (frame_begin(&f, hud_scale())) {
         for (int i = 0; i < ARROWS; i++) {
             BYTE *a = mgr + i * ARROW_SIZE, save[ARROW_SIZE];
             BYTE *trace = *(BYTE **)(a + ARROW_TRACE);
@@ -181,7 +201,7 @@ static void __fastcall arrows_draw(BYTE *mgr, void *edx)
 static void __fastcall roof_draw(BYTE *roof, void *edx)
 {
     Frame f;
-    if (roof[ROOF_SHOWN] && frame_begin(&f)) {
+    if (roof[ROOF_SHOWN] && frame_begin(&f, zoom_world_scale())) {
         BYTE save[0x0C];
         memcpy(save, roof, sizeof save);
         ((ThisNoArgs)VA_ROOF_POS)(roof, NULL);
@@ -223,8 +243,8 @@ void arrows_init(void)
     set_call(VA_POS_CAM_CALL, (void *)pos_camera);
     set_call(VA_ARROWS_DRAW_CALL, (void *)arrows_draw);
     if (call_is(VA_SIZE_CAM_CALL1, VA_PLAYER_CAM) && call_is(VA_SIZE_CAM_CALL2, VA_PLAYER_CAM)) {
-        set_call(VA_SIZE_CAM_CALL1, (void *)size_camera);
-        set_call(VA_SIZE_CAM_CALL2, (void *)size_camera);
+        set_call(VA_SIZE_CAM_CALL1, (void *)size_camera_hud);
+        set_call(VA_SIZE_CAM_CALL2, (void *)size_camera_hud);
     }
     if (call_is(VA_ROOF_DRAW_CALL, VA_ROOF_DRAW) && call_is(VA_ROOF_POS_CAM, VA_PLAYER_CAM) && call_is(VA_ROOF_SIZE_CAM, VA_PLAYER_CAM)) {
         set_call(VA_ROOF_POS_CAM, (void *)pos_camera);
