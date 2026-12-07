@@ -536,6 +536,11 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       lamp of every car with its headlights on, right after the car (roofs drawn later cover it): full with Dusk,
       soft with Noon, none from a smashed front corner, sized by the car (a bus by its width). GTA2_HEADLIGHTS=0
       turns it off; test: GTA2_TEST_HEADLIGHTS=1 lights every car, GTA2_TEST_LIGHTING=0/1, GTA2_TEST_CAR_ANG
+- [x] Headlight beams came out of the back of the car (the user, on 0.4.48: GTA2 car sprites face down, the beam
+      assumed up). Now the lamps sit where the car's own lamp graphics are: the centre of the sprite's delta 6
+      (right headlight) and delta 5 (right brake light), mirrored for the left (gtx::get_delta 0x4BF230), and the
+      front is the end the headlights are on, per model. Rear lamps glow soft red while the lights are on and
+      brighter while braking (Car+0xA4 bit 0). The log names the first car sprites' lamp positions
 - [x] Mission markers far too big at a high resolution (0.4.21, the user on 3440x1440: "the proportion with the
       original is lost"). The arrow sprite was drawn at screen width / 640, while the world shrinks with the
       zoom-out and Hor+. arrows.c gives the arrow draw (and its placement offsets) the drawn world's scale

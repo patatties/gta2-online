@@ -684,54 +684,133 @@ static void draw_lights(void)
 /* ================================================================ headlights */
 
 /* A car with its headlights on (Car+0xA4 bit 1, set when the engine starts) gets a cone of light ahead of each front
- * lamp, drawn right after the car itself (roofs and bridges drawn later cover it, as they cover the car). The original only makes the lamps glow with Dusk lighting (a
- * second, unlit pass of the lamp pixels) and shows nothing but a lamp graphic at Noon, so a stolen car seemed to drive
- * with its lights off. Dusk: a full beam (brightens what it falls on, plus a little added light so dark asphalt shows
- * it too). Noon: the same beam, soft. A front corner that is smashed (damage deltas 2 / 3, the game's own rule for its
- * lamp graphics) has no light. Drawing only: what the car is and does is untouched. GTA2_HEADLIGHTS=0 turns it off. */
+ * lamp, and a soft red glow at each rear lamp (brighter while it brakes, Car+0xA4 bit 0), drawn right after the car
+ * itself (roofs and bridges drawn later cover it, as they cover the car). The original only makes the lamps glow with
+ * Dusk lighting (a second, unlit pass of the lamp pixels) and shows nothing but a lamp graphic at Noon, so a stolen car
+ * seemed to drive with its lights off. Dusk: a full beam (brightens what it falls on, plus a little added light so
+ * dark asphalt shows it too). Noon: the same, soft.
+ * Where the lamps are: the game's own lamp graphics of that car's sprite. Every car sprite has deltas (pixel runs laid
+ * over the sprite): delta 6 is the right headlight, delta 5 the right brake light; the left ones are the same deltas
+ * mirrored (delta bits 23 / 22; sprite_delta::Delta_5ABA40 in 10.5 terms). The centre of a delta's pixels is the lamp,
+ * and the side of the sprite the headlights are on is the front, whichever way a model is drawn. A model without a
+ * headlight delta gets no light. A smashed corner (damage deltas 0-3, the game's own rule for its lamp graphics) has
+ * no light. Drawing only: what the car is and does is untouched. GTA2_HEADLIGHTS=0 turns it off. */
 #define VA_LIGHTING  0x595011    /* u8: 1 Dusk (lit world, lamps drawn in a second pass), 0 Noon (9.6f; gLighting_626A09) */
+#define VA_GTX       0x670684    /* gtx_0x106C*: the style (sprites, deltas) */
+#define VA_GETDELTA  0x4BF230    /* sprite_delta* __thiscall gtx::get_delta(u16 sprite, u8 delta) */
+#define VA_SPRINDEX  0x4BF280    /* sprite_index* __thiscall gtx::get_sprite_index(u16 sprite): +4 u8 width, +5 height */
+#define VA_TRUEIDX   0x4BA230    /* u16 __thiscall Sprite::GetTrueSpriteIdx() */
 #define CAR_DAMAGE   0x08        /* Car: u32 delta bits (damage and lamp graphics) */
-#define CAR_LIGHTS   0xA4        /* Car: u8 light flags, bit 1 headlights */
+#define CAR_LIGHTS   0xA4        /* Car: u8 light flags, bit 0 brake lights, bit 1 headlights */
+#define DELTA_BRAKE  5
+#define DELTA_HEAD   6
 #define MAX_HL       64
-typedef struct { float x, y, dx, dy, len; } Lamp;   /* screen position of the lamp, unit direction, size (car length, at most 1.8 widths) */
+typedef void *(__thiscall *GetDelta_t)(void *, int, int);
+typedef BYTE *(__thiscall *SprIndex_t)(void *, int);
+typedef int (__thiscall *TrueIdx_t)(void *);
+/* a lamp: screen position, unit direction ahead of the car, car size (length capped at 1.8 widths), car width;
+ * tail: 0 a headlight, 1 a rear lamp, 2 a rear lamp while braking */
+typedef struct { float x, y, dx, dy, len, wid; int tail; } Lamp;
 static Lamp g_hl[MAX_HL];
 static int g_nhl;
-static BOOL g_head_on, g_head_test, g_head_back;
+static BOOL g_head_on, g_head_test;
 static void *g_cone_tex;
 static BOOL g_cone_failed;
 static DWORD g_hl_frames;
 
+/* per sprite: the right head / brake lamp centres in sprite pixels (state 1 known, 2 no headlight delta) */
+#define LP_N 4096
+typedef struct { BYTE state, tail; float w, h, hx, hy, tx, ty; } LampPos;
+static LampPos g_lp[LP_N];
+
+/* the centre of a delta's pixels: runs of { u16 offset from the end of the previous run, u8 length, pixels } in a
+ * 256-wide page (sprite_delta::Delta 0x5ABA00 in 10.5 terms) */
+static BOOL delta_centre(void *gtx, int idx, int d, float *cx, float *cy)
+{
+    BYTE *sd = ((GetDelta_t)VA_GETDELTA)(gtx, idx, d);
+    if (!sd) return FALSE;
+    BYTE *p = *(BYTE **)sd;
+    int len = *(WORD *)(sd + 4);
+    if (!p || len <= 0) return FALSE;
+    BYTE *end = p + len;
+    DWORD pos = 0;
+    double sx = 0, sy = 0;
+    int n = 0;
+    while (p + 3 <= end) {
+        pos += *(WORD *)p;
+        int l = p[2];
+        p += 3;
+        for (int i = 0; i < l; i++) { sx += (pos + i) & 255; sy += (pos + i) >> 8; n++; }
+        pos += l;
+        p += l;
+    }
+    if (!n) return FALSE;
+    *cx = (float)(sx / n) + 0.5f;
+    *cy = (float)(sy / n) + 0.5f;
+    return TRUE;
+}
+
+static const LampPos *lamp_pos(BYTE *spr)
+{
+    void *gtx = *(void **)VA_GTX;
+    if (!gtx) return NULL;
+    int idx = ((TrueIdx_t)VA_TRUEIDX)(spr) & 0xFFFF;
+    if (idx >= LP_N) return NULL;
+    LampPos *lp = &g_lp[idx];
+    if (lp->state) return lp->state == 1 ? lp : NULL;
+    lp->state = 2;
+    BYTE *si = ((SprIndex_t)VA_SPRINDEX)(gtx, idx);
+    if (!si || !si[4] || !si[5]) return NULL;
+    lp->w = si[4]; lp->h = si[5];
+    if (!delta_centre(gtx, idx, DELTA_HEAD, &lp->hx, &lp->hy)) return NULL;
+    lp->tail = (BYTE)delta_centre(gtx, idx, DELTA_BRAKE, &lp->tx, &lp->ty);
+    lp->state = 1;
+    static int logged;
+    if (logged++ < 12)
+        gl_log("explo: car sprite %d (%.0fx%.0f): headlight at %.1f,%.1f, brake light %s%.1f,%.1f", idx, lp->w, lp->h,
+               lp->hx, lp->hy, lp->tail ? "at " : "none ", lp->tx, lp->ty);
+    return lp;
+}
+
 static void car_lamps(BYTE *spr, const Vert *v)
 {
     BYTE *car = *(BYTE **)(spr + SPR_OBJ);
-    if (!car) return;
-    if (!(car[CAR_LIGHTS] & 2) && !g_head_test) return;
-    DWORD dmg = *(DWORD *)(car + CAR_DAMAGE);
-    float vmax = 0;
-    for (int i = 0; i < 4; i++) if (v[i].v > vmax) vmax = v[i].v;
-    if (vmax <= 0) return;
-    /* the front: the sprite's top edge (texture v = 0), lamps a quarter in from each corner */
-    int f[2], b[2], nf = 0, nb = 0;
+    if (!car || spr[SPR_ZOOM]) return;
+    BYTE fl = car[CAR_LIGHTS];
+    BOOL head = (fl & 2) || g_head_test, brake = (fl & 1) != 0;
+    if (!head && !brake) return;
+    const LampPos *lp = lamp_pos(spr);
+    if (!lp) return;
+    /* the quad's corners by texture position: a (0,0), b (w,0), d (0,h) */
+    float umax = 0, vmax = 0;
+    for (int i = 0; i < 4; i++) { if (v[i].u > umax) umax = v[i].u; if (v[i].v > vmax) vmax = v[i].v; }
+    int a = -1, b = -1, d = -1;
     for (int i = 0; i < 4; i++) {
-        BOOL top = v[i].v < vmax / 2;
-        if (g_head_back) top = !top;
-        if (top && nf < 2) f[nf++] = i; else if (!top && nb < 2) b[nb++] = i;
+        BOOL r = v[i].u > umax / 2, lo = v[i].v > vmax / 2;
+        if (!r && !lo) a = i; else if (r && !lo) b = i; else if (!r && lo) d = i;
     }
-    if (nf != 2 || nb != 2) return;
-    /* f[0] / f[1] in the order left (u = 0) .. right */
-    if (v[f[0]].u > v[f[1]].u) { int t = f[0]; f[0] = f[1]; f[1] = t; }
-    float fx = (v[f[0]].x + v[f[1]].x) / 2, fy = (v[f[0]].y + v[f[1]].y) / 2;
-    float bx = (v[b[0]].x + v[b[1]].x) / 2, by = (v[b[0]].y + v[b[1]].y) / 2;
-    float dx = fx - bx, dy = fy - by, len = sqrtf(dx * dx + dy * dy);
-    float wx = v[f[1]].x - v[f[0]].x, wy = v[f[1]].y - v[f[0]].y, wid = sqrtf(wx * wx + wy * wy);
-    if (len < 4) return;
-    dx /= len; dy /= len;
-    for (int s = 0; s < 2 && g_nhl < MAX_HL; s++) {
-        if (dmg & (s == 0 ? 0x8u : 0x4u)) continue;    /* that front corner smashed */
-        float t = 0.25f, ax = v[f[s]].x, ay = v[f[s]].y, ox = v[f[1 - s]].x, oy = v[f[1 - s]].y;
-        Lamp *l = &g_hl[g_nhl++];
-        l->x = ax + (ox - ax) * t; l->y = ay + (oy - ay) * t;
-        l->dx = dx; l->dy = dy; l->len = wid * 1.8f < len ? wid * 1.8f : len;   /* a bus or truck: the light of a car its width */
+    if (a < 0 || b < 0 || d < 0) return;
+    float ux = v[b].x - v[a].x, uy = v[b].y - v[a].y, vx = v[d].x - v[a].x, vy = v[d].y - v[a].y;
+    float wid = sqrtf(ux * ux + uy * uy), len = sqrtf(vx * vx + vy * vy);
+    if (len < 4 || wid < 2) return;
+    /* ahead: along the sprite's length, towards the end the headlights are on */
+    float s = lp->hy < lp->h / 2 ? -1.0f : 1.0f, dx = vx / len * s, dy = vy / len * s;
+    float size = wid * 1.8f < len ? wid * 1.8f : len;   /* a bus or truck: the light of a car its width */
+    DWORD dmg = *(DWORD *)(car + CAR_DAMAGE);
+    for (int m = 0; m < 2; m++) {                   /* m 0: the delta as drawn (right), 1: mirrored (left) */
+        for (int k = 0; k < 2 && g_nhl < MAX_HL; k++) {   /* k 0: headlight, 1: rear lamp */
+            if (k == 0 && !head) continue;
+            if (k == 1 && (!lp->tail || (!head && !brake))) continue;
+            /* smashed corner: front right 2 / left 3, rear right 1 / left 0 (the bits that stop the lamp graphics) */
+            if (dmg & (k == 0 ? (m ? 0x8u : 0x4u) : (m ? 0x1u : 0x2u))) continue;
+            float px = k == 0 ? lp->hx : lp->tx, py = k == 0 ? lp->hy : lp->ty;
+            if (m) px = lp->w - px;
+            float fs = px / lp->w, ft = py / lp->h;
+            Lamp *l = &g_hl[g_nhl++];
+            l->x = v[a].x + ux * fs + vx * ft; l->y = v[a].y + uy * fs + vy * ft;
+            l->dx = dx; l->dy = dy; l->len = size; l->wid = wid;
+            l->tail = k == 0 ? 0 : brake ? 2 : 1;
+        }
     }
 }
 
@@ -757,6 +836,20 @@ static void make_cone_tex(void)
     if (!g_cone_tex) g_cone_failed = TRUE;
 }
 
+static void spot(void *dev, float x, float y, float r, DWORD c)
+{
+    Vert v[4] = {
+        { x - r, y - r, 0, 1, c, 0, 0, 0 }, { x + r, y - r, 0, 1, c, 0, 1, 0 },
+        { x + r, y + r, 0, 1, c, 0, 1, 1 }, { x - r, y + r, 0, 1, c, 0, 0, 1 } };
+    draw_fan(dev, v);
+}
+
+static DWORD rgb(float k, int r, int g, int b)
+{
+    if (k > 1) k = 1;
+    return 0xFF000000u | (DWORD)(r * k) << 16 | (DWORD)(g * k) << 8 | (DWORD)(b * k);
+}
+
 static void draw_headlights(void)
 {
     int n = g_nhl;
@@ -764,21 +857,21 @@ static void draw_headlights(void)
     if (!g_head_on || !n) return;
     if (!g_cone_tex && !g_cone_failed) make_cone_tex();
     if (!g_light_tex && !g_light_failed) make_light_tex();
-    if (!g_cone_tex) return;
+    if (!g_cone_tex || !g_light_tex) return;
     void *dev = device();
     if (!dev) return;
     BOOL dusk = *(BYTE *)VA_LIGHTING != 0;
     g_hl_frames++;
     save_state(dev);
-    /* pass 0: the beam brightens what it falls on; pass 1: a little added light (shows on dark asphalt and,
-     * at Noon, on a light street); pass 2: the lamp itself, a small additive glow */
+    /* headlights. pass 0: the beam brightens what it falls on; pass 1: a little added light (shows on dark asphalt
+     * and, at Noon, on a light street); pass 2: the lamp itself, a small additive glow */
     for (int pass = 0; pass < 3; pass++) {
-        if (pass == 2 && !g_light_tex) break;
         float k = pass == 0 ? (dusk ? 1.0f : 0.35f) : pass == 1 ? (dusk ? 0.18f : 0.10f) : (dusk ? 0.8f : 0.4f);
         set_ours(dev, pass < 2 ? g_cone_tex : g_light_tex, pass == 0 ? BL_LIGHT : BL_ADD);
-        DWORD c = 0xFF000000u | (DWORD)(255 * k) << 16 | (DWORD)(240 * k) << 8 | (DWORD)(205 * k);
+        DWORD c = rgb(k, 255, 240, 205);
         for (int i = 0; i < n; i++) {
             const Lamp *l = &g_hl[i];
+            if (l->tail) continue;
             float px_ = -l->dy, py_ = l->dx;        /* across the beam */
             if (pass < 2) {
                 float L = l->len * 1.7f, W = l->len * 0.8f;    /* reach and half width at the far end */
@@ -789,12 +882,23 @@ static void draw_headlights(void)
                     { x1 + px_ * W, y1 + py_ * W, 0, 1, c, 0, 1, 1 }, { x1 - px_ * W, y1 - py_ * W, 0, 1, c, 0, 0, 1 } };
                 draw_fan(dev, v);
             } else {
-                float r = l->len * 0.09f;
-                Vert v[4] = {
-                    { l->x - r, l->y - r, 0, 1, c, 0, 0, 0 }, { l->x + r, l->y - r, 0, 1, c, 0, 1, 0 },
-                    { l->x + r, l->y + r, 0, 1, c, 0, 1, 1 }, { l->x - r, l->y + r, 0, 1, c, 0, 0, 1 } };
-                draw_fan(dev, v);
+                spot(dev, l->x, l->y, l->len * 0.09f, c);
             }
+        }
+    }
+    /* rear lamps: a soft red glow just behind the lamp (brightens the street red), and the lamp itself; brighter
+     * while braking */
+    for (int pass = 0; pass < 2; pass++) {
+        set_ours(dev, g_light_tex, pass == 0 ? BL_LIGHT : BL_ADD);
+        for (int i = 0; i < n; i++) {
+            const Lamp *l = &g_hl[i];
+            if (!l->tail) continue;
+            BOOL br = l->tail == 2;
+            float k = pass == 0 ? (dusk ? (br ? 0.95f : 0.45f) : (br ? 0.55f : 0.2f))
+                                : (dusk ? (br ? 0.8f : 0.35f) : (br ? 0.6f : 0.25f));
+            DWORD c = rgb(k, 255, 28, 18);
+            if (pass == 0) spot(dev, l->x - l->dx * l->wid * 0.25f, l->y - l->dy * l->wid * 0.25f, l->wid * (br ? 0.6f : 0.45f), c);
+            else spot(dev, l->x, l->y, l->wid * (br ? 0.17f : 0.12f), c);
         }
     }
     restore_state(dev);
@@ -1118,7 +1222,6 @@ void explo_init(void)
     g_head_on = !(GetEnvironmentVariableA("GTA2_HEADLIGHTS", v, sizeof v) && v[0] == '0');
     if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1') {
         if (GetEnvironmentVariableA("GTA2_TEST_HEADLIGHTS", v, sizeof v) && v[0] == '1') g_head_test = TRUE;   /* every car lit */
-        if (GetEnvironmentVariableA("GTA2_TEST_HEADBACK", v, sizeof v) && v[0] == '1') g_head_back = TRUE;     /* front = other edge */
     }
     if (!tick_add(before_tick, NULL)) return;
     if (!g_on) { gl_log("explo: explosions as they were (%s)", env ? "GTA2_EXPLO=0" : "Smoother textures off"); if (!g_test_n && !g_sprlog && !g_head_on) return; }
