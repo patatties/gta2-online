@@ -244,6 +244,26 @@ static void video_switches(HWND p)
 enum { W_LANG_GRP = 1375, W_SPEED_GRP = 1327, W_SPEED = 1326 };
 static const int g_flags[] = { 1124, 1125, 1126, 1127, 1128, 1129, 1130 };
 
+/* Welcome tab, under Text Speed / Log file: where to send bugs, before people start playing (the user). The button
+ * opens the same "Send feedback" window as the Improvements tab (feedback.c), from a timer so the click returns first. */
+#define ID_FB_TEXT_W 0x7A3C
+#define ID_FB_BTN_W 0x7A3D
+static HWND g_fb_owner;
+static void CALLBACK feedback_timer(HWND w, UINT m, UINT_PTR id, DWORD t) { KillTimer(NULL, id); feedback_open(g_fb_owner); }
+
+static void feedback_row(HWND p, HFONT font, int left, int top, int right)
+{
+    if (right <= left || item(p, ID_FB_BTN_W)) return;
+    const int bw = 110, bh = 23;
+    HWND t = CreateWindowExA(0, "STATIC", "Let Patatties know something went wrong.",
+                             WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX, left, top, right - left - bw - 8, bh, p,
+                             (HMENU)ID_FB_TEXT_W, NULL, NULL);
+    HWND b = CreateWindowExA(0, "BUTTON", "Send feedback...", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                             right - bw, top, bw, bh, p, (HMENU)ID_FB_BTN_W, NULL, NULL);
+    if (t) SendMessageA(t, WM_SETFONT, (WPARAM)font, FALSE);
+    if (b) SendMessageA(b, WM_SETFONT, (WPARAM)font, FALSE);
+}
+
 static void welcome_layout(HWND p)
 {
     RECT lang = rect_of(p, item(p, W_LANG_GRP)), speed = rect_of(p, item(p, W_SPEED_GRP));
@@ -262,10 +282,12 @@ static void welcome_layout(HWND p)
     move_id(p, W_SPEED_GRP, 0, dy); move_id(p, W_SPEED, 0, dy);
     InvalidateRect(p, NULL, TRUE);
     log_box(p, (HFONT)SendMessageA(p, WM_GETFONT, 0, 0), speed.right + 10, speed.top + dy, lang.right);
+    feedback_row(p, (HFONT)SendMessageA(p, WM_GETFONT, 0, 0), lang.left, speed.top + dy + 92 + 10, lang.right);
 }
 
 static void switch_clicked(HWND page, int id)
 {
+    if (id == ID_FB_BTN_W) { g_fb_owner = page; SetTimer(NULL, 0, 0, feedback_timer); return; }
     log_clicked(page, id);
     for (size_t i = 0; i < sizeof g_switches / sizeof *g_switches; i++)
         if (g_switches[i].id == id) {

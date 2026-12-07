@@ -44,7 +44,7 @@ This project contains none of Rockstar's files.
 **Tidy and portable**
 - No registry: all settings go to `gta2-settings.ini` in the game folder.
 - GTA2 Manager shows only settings that matter today and has an **Improvements** tab listing all of the above. Its
-  **Send feedback...** button sends a message (and, if you tick it, your `gta2-online.log`) straight to the developer.
+  **Send feedback...** button (also on the Welcome tab: "Let Patatties know something went wrong.") sends a message (and, if you tick it, your `gta2-online.log`) straight to the developer.
 
 ## Install on your own GTA2
 
