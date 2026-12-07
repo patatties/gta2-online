@@ -731,3 +731,13 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       scale (screen height / 480 on screens wider than 4:3, width / 640 else; sprite and placement offsets), the
       same size on the screen at every resolution and zoom; at the original zoom nothing changes. The roof arrow
       (points at the own ped) keeps the world's scale. Log: "arrows: marker size"
+- [x] 0.4.68 (Peter: a cop bribe from the Downtown crusher, Zaibatsu mission, rode past on the belt and could not
+      be picked up): not a mod bug but GTA2 itself. Player::CollectPowerUp (0x4A5780) refuses a cop bribe when the
+      player's wanted points are 0, so without stars a crusher bribe is lost (the wanted-stars fade makes 0 stars
+      more common). Test GTA2_TEST_BRIBE=<points> (gameplay.c) proved it: original refuses at 0, collects with a
+      star. Fix, part of 2027 gameplay: the pickup call (0x43E60D) goes to collect_powerup; a bribe without wanted
+      level is collected and kept in the player's own bribe power-up slot (Player +0x6FE; the HUD shows the bribe
+      icon, nothing counts it down), at most one; it pays automatically as soon as that player has a star (wanted
+      points 0, "cop bribe" text, log "gameplay: player N kept bribe paid"). Death or busted clears it as the game
+      does. Tested in single player (kept, HUD icon, paid at the first star, immediate use with stars unchanged)
+      and in a 2-instance LAN game with rollback prediction (-Sync: in sync, both players).

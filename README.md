@@ -29,6 +29,7 @@ This project contains none of Rockstar's files.
 **2027 gameplay** (GTA2 Manager, Video tab; always on in network games)
 - Cars slide and drift a little longer, pistol, dual pistols and shotgun fire faster (with a gentle aim pull in single player only), busier streets.
 - The police cut you off and keep coming, but the **wanted level fades** once you shake them: a star goes after 30 seconds of calm per star (no cop chasing you, no new crime): 1 star 30 s, 2 stars 60 s, 3 stars 90 s, 4 stars 120 s, 5 stars 150 s, 6 stars 180 s.
+- A **cop bribe** you pick up without a wanted level is no longer lost: it is kept (bribe icon in the HUD) and pays off by itself as soon as you get a star.
 
 **Multiplayer**
 - *Protocols Available* in GTA2 Manager lists **LAN**, **Steam (everyone)** and **Steam (friends only)** (IPX, modem and serial are gone; no Windows DirectPlay feature needed).

@@ -73,6 +73,7 @@ static const Row g_rows[] = {
     { "Police from afar", "Cops, SWAT, tanks, roadblocks, ambulances, fire engines and buses drive in from out of sight instead of popping up next to you.", NULL },
     { "2027 gameplay", "GTA2 the way you remember it: cars that slide and drift, faster guns (aim help in single player), busier streets and cops that cut you off. Always on online. Switch: Video tab.", st_gameplay },
     { "Wanted stars fade", "Shake off the police and your wanted level drops: a star goes after 30 seconds of calm per star (5 stars: 150 s). Part of 2027 gameplay.", st_gameplay },
+    { "Bribe kept for later", "A cop bribe picked up without a wanted level is kept (bribe icon in the HUD) and clears your stars by itself as soon as the police are after you. Part of 2027 gameplay.", st_gameplay },
     { "Xbox controller", "Plug in a controller and play: walk where you push the stick, drive with the triggers, steer smoothly, feel every crash. Works in the menus too.", NULL },
 
     { NULL, "Online multiplayer" },
