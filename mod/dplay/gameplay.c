@@ -16,17 +16,6 @@
  * is within AIM_MAX of where he faces (a gentle pull, never a snap to someone behind him); everyone else, and a
  * player in a car, keeps GetRotation. Single player only: network games keep the original aim (as the user wants:
  * no stronger aim assist online; G_NETGAME is the same on every machine, so lockstep stays exact).
- * Kept bribe: Ped::HandlePickupCollision (0x43E550) calls Player::CollectPowerUp (0x4A5780) with model - 228;
- * its cop bribe case (index 5, 0x4A5820) refuses the pickup when the ped's wanted points (Ped +0x20A) are 0, so
- * a bribe from the crusher belt rode past a player without stars and was lost. That call (0x43E60D) goes to
- * collect_powerup: a bribe at 0 wanted points is collected anyway and kept in the player's own power-up slot for
- * it (Player +0x6F4 u16 timers[17], index 5 = +0x6FE; set to 1). Nothing in the game counts that slot down
- * (Player power-up tick 0x4A59A0 only touches 6..11); the HUD (DrawPlayerStats 0x4C9C20 -> 0x4C9B40) draws the
- * bribe icon (sprite 141 + 5) for it, without a number. A second bribe while one is kept is refused (as the
- * original refuses a full slot). With a wanted level the bribe works as always. wanted_fade pays a kept bribe as
- * soon as that player has a star (600 points): wanted points 0 (Ped::ClearWantedPoints 0x420B80 does just that),
- * slot back to 0, the "cop bribe" pickup text for the local player. Death and busted clear the slots (the game's
- * own ClearPowerUps). All state is in the game's Player, so lockstep and rollback stay exact.
  *
  * When it is on, right before every game tick (tick.c), from game state only:
  * - single player: the setting, but never during demo / replay playback (input recorder 0x5ECAC8 +0x38: 1 playback, 3 attract demo):
@@ -76,27 +65,7 @@ static SHORT *__thiscall aim_angle(void *ped, SHORT *out)
     *out = rot;
     return out;
 }
-#define VA_COLLECT     0x4A5780        /* bool __thiscall Player::CollectPowerUp(int power_up_idx) */
-#define PL_ISUSER      0x00            /* Player +0: this is the local player */
-#define PL_BRIBE_SLOT  (0x6F4 + 2 * 5) /* u16 power-up timer of the cop bribe */
-#define PU_COP_BRIBE   5
-#define PED_WANTED_PTS 0x20A
-static int g_test_bribe = -1;          /* test mode: GTA2_TEST_BRIBE=<wanted points> (see bribe_test) */
-typedef BYTE (__thiscall *Collect_t)(void *player, int idx);
-static BYTE __thiscall collect_powerup(void *player, int idx)
-{
-    BYTE *pl = player, *ped = *(BYTE **)(pl + 0x2C4);
-    BYTE got;
-    if (idx == PU_COP_BRIBE && ped && *(SHORT *)(ped + PED_WANTED_PTS) == 0) {
-        WORD *slot = (WORD *)(pl + PL_BRIBE_SLOT);
-        got = *slot == 0;
-        if (got) *slot = 1;
-        if (got && !g_rb_predicting) gl_log("gameplay: cop bribe kept for later (no wanted level)");
-    } else got = ((Collect_t)VA_COLLECT)(player, idx);
-    return got;
-}
 static CallPatch g_call[] = {
-    { 0x43E60E, VA_COLLECT, (void *)collect_powerup },  /* pickup collision -> Player::CollectPowerUp */
     { 0x4CE0F6, VA_GETROTATION, (void *)aim_angle },   /* pistol */
     { 0x4CE2E4, VA_GETROTATION, (void *)aim_angle },   /* dual pistols */
     { 0x4CDDF3, VA_GETROTATION, (void *)aim_angle },   /* shotgun */
@@ -168,18 +137,6 @@ static void wanted_fade(void)
         BYTE *ped = pl && pl[PL_IN_USE] ? *(BYTE **)(pl + PL_PED) : NULL;
         if (ped != g_fade[i].ped) { g_fade[i].ped = ped; g_fade[i].ticks = 0; g_fade[i].pts = 0; }
         if (!ped) continue;
-        if (*(WORD *)(pl + PL_BRIBE_SLOT) && *(SHORT *)(ped + PED_WANTED) >= g_star_at[1]) {   /* kept bribe pays */
-            *(WORD *)(pl + PL_BRIBE_SLOT) = 0;
-            *(SHORT *)(ped + PED_WANTED) = 0;
-            g_fade[i].pts = 0;
-            g_fade[i].ticks = 0;
-            if (!g_rb_predicting) {
-                gl_log("gameplay: player %d kept bribe paid", i);
-                if (pl[PL_ISUSER] && *(BYTE **)0x672F40)      /* the pickup text, as HandlePickupCollision shows it */
-                    ((void (__thiscall *)(void *, int))0x4C69F0)(*(BYTE **)0x672F40 + 0x27B8, (BYTE)(228 + PU_COP_BRIBE + 0x38));
-            }
-            continue;
-        }
         int pts = *(SHORT *)(ped + PED_WANTED), stars = 0, rose = pts > g_fade[i].pts;
         g_fade[i].pts = pts;
         while (stars < 6 && pts >= g_star_at[stars + 1]) stars++;
@@ -189,45 +146,6 @@ static void wanted_fade(void)
         g_fade[i].pts = stars > 1 ? g_star_at[stars] - 1 : 0;
         *(SHORT *)(ped + PED_WANTED) = (SHORT)g_fade[i].pts;
         gl_log("gameplay: player %d calm for %d s: wanted level %d -> %d stars", i, stars * FADE_SECONDS, stars, stars - 1);
-    }
-}
-
-/* Test (GTA2_TEST=1, GTA2_TEST_BRIBE=<wanted points>): for every player, at tick 200 and again at 320 the wanted
- * points are set to that value and a cop bribe (model 233) is put 2 blocks east of him (ObjectPool::NewPhysicsObj
- * 0x4852E0), the next tick he is teleported onto it; 90 ticks later the log tells whether it was collected, his
- * wanted points and his kept bribe. At tick 900 every player gets 700 wanted points (1 star), at 930 the log
- * tells whether a kept bribe paid. Same ticks on every machine of a network game. */
-static void *g_test_obj[6] RB_STATE;
-static void bribe_test(void)
-{
-    static const int at[2] = { 200, 320 };
-    BYTE *game = G_GAME;
-    if (!game) return;
-    for (int i = 0; i < game[GAME_NPLAYERS] && i < 6; i++) {
-        BYTE *pl = *(BYTE **)(game + GAME_PLAYERS + 4 * i);
-        BYTE *ped = pl && pl[PL_IN_USE] ? *(BYTE **)(pl + PL_PED) : NULL;
-        if (!ped) continue;
-        LONG *xyz = (LONG *)(ped + 0x1AC);
-        for (int k = 0; k < 2; k++) {
-            if (g_ok == at[k]) {
-                *(SHORT *)(ped + PED_WANTED_PTS) = (SHORT)g_test_bribe;
-                g_test_obj[i] = ((void *(__thiscall *)(void *, int, LONG, LONG, LONG, int))0x4852E0)(
-                    *(void **)0x665788, 228 + PU_COP_BRIBE, xyz[0] + 0x8000, xyz[1], xyz[2], 0);
-                if (!g_rb_predicting) gl_log("gameplay test: bribe %d for player %d at %ld,%ld: object %p, wanted points %d",
-                                             k + 1, i, (xyz[0] + 0x8000) >> 14, xyz[1] >> 14, g_test_obj[i], g_test_bribe);
-            } else if (g_ok == at[k] + 1 && g_test_obj[i]) {
-                ((void (__fastcall *)(void *, void *, LONG, LONG))0x435C80)(ped, NULL, xyz[0] + 0x8000, xyz[1]);
-            } else if (g_ok == at[k] + 90 && !g_rb_predicting) {
-                BYTE *obj = g_test_obj[i];
-                gl_log("gameplay test: bribe %d, player %d: %s; wanted points %d, kept bribe %d", k + 1, i,
-                       !obj ? "not placed" : *(int *)(obj + 0x18) == 228 + PU_COP_BRIBE ? "NOT collected (still there)" : "collected",
-                       *(SHORT *)(ped + PED_WANTED_PTS), *(WORD *)(pl + PL_BRIBE_SLOT));
-            }
-        }
-        if (g_ok == 900) *(SHORT *)(ped + PED_WANTED_PTS) = 700;
-        if (g_ok == 930 && !g_rb_predicting)
-            gl_log("gameplay test: after a star at tick 900, player %d: wanted points %d, kept bribe %d", i,
-                   *(SHORT *)(ped + PED_WANTED_PTS), *(WORD *)(pl + PL_BRIBE_SLOT));
     }
 }
 
@@ -256,7 +174,6 @@ static void before_tick(void)
             gl_log("gameplay test: car %d spawned next to player %d: %p", g_test_car - 1, i, car);
         }
     }
-    if (g_test_bribe >= 0) bribe_test();
     if (on) wanted_fade();
     if (g_test_wanted && g_ok % 150 == 0 && G_GAME && *(BYTE **)(G_GAME + GAME_PLAYERS)) {
         BYTE *ped = *(BYTE **)(*(BYTE **)(G_GAME + GAME_PLAYERS) + PL_PED);
@@ -290,8 +207,6 @@ void gameplay_init(void)
     g_setting = gameplay_wanted();
     if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_FADE", v, sizeof v))
         g_test_wanted = atoi(v);
-    if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_BRIBE", v, sizeof v))
-        g_test_bribe = atoi(v);
     if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_AIM", v, sizeof v))
         g_test_aim = atoi(v);
     if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_CAR", v, sizeof v))
