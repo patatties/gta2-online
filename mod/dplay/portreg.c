@@ -629,6 +629,20 @@ static LONG WINAPI h_RegEnumKeyA(HKEY h, DWORD index, LPSTR name, DWORD cap)
 
 /* ---------------------------------------------------------------- setup */
 
+/* The intro movie is off by default (GTA2 Manager > Video > Play Movie): it crashed for a player (0.4.56, see
+ * bink.c) and adds nothing to a game start. Once per settings file, also for files of older versions that have
+ * it on; a player who ticks the box again afterwards keeps the movie. */
+static void movie_default_off(void)
+{
+    RegKey *own = find_key(OWN_KEY);
+    if (own && find_value(own, "MovieDefaultOff")) return;
+    DWORD off = 0, done = 1;
+    set_value(get_key("HKEY_LOCAL_MACHINE\\SOFTWARE\\DMA Design Ltd\\GTA2\\Screen"), "do_play_movie", REG_DWORD, (const BYTE *)&off, 4);
+    set_value(get_key(OWN_KEY), "MovieDefaultOff", REG_DWORD, (const BYTE *)&done, 4);
+    g_dirty = TRUE;
+    save_file();
+}
+
 void portreg_init(const char *game_dir)
 {
     InitializeCriticalSection(&g_lock);
@@ -647,6 +661,7 @@ void portreg_init(const char *game_dir)
     real_RegCloseKey = (void *)GetProcAddress(adv, "RegCloseKey");
     real_RegEnumKeyA = (void *)GetProcAddress(adv, "RegEnumKeyA");
     load_file();
+    movie_default_off();
     pick_session_name();
 
     static const HookDef hooks[] = {

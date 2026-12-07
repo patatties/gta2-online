@@ -12,7 +12,7 @@ This project contains none of Rockstar's files.
 
 **Runs on Windows 10 and 11**
 - Renderer through [dgVoodoo2](https://github.com/dege-diosg/dgVoodoo2) (GTA2's DirectDraw/Direct3D path finds no device on modern Windows).
-- Widescreen resolutions up to 3840x2160, window mode on a 32-bit desktop, no crash in the fullscreen intro movie.
+- Widescreen resolutions up to 3840x2160, window mode on a 32-bit desktop, no crash in the intro movie (off by default: "Play Movie" on GTA2 Manager's Video tab switches it on).
 - Steady frame timing (1 ms timer) and the attract-mode demo that stopped the game after idling in the menu.
 
 **Smoother play**

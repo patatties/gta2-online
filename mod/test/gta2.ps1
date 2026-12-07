@@ -11,7 +11,7 @@
 #   gta2.ps1 wshot  -Out file.png [-Title regex]    any window (dialogs, GTA2 Manager): PrintWindow
 #   gta2.ps1 keys   -Keys 'enter down down esc' [-Id pid] [-Hold ms] [-Pause ms]   game keyboard
 #   gta2.ps1 click  -X n -Y n [-Title regex] [-Right]  window messages, client coordinates
-#   gta2.ps1 cmd    -Id n [-Title regex]            WM_COMMAND (button id)
+#   gta2.ps1 cmd    -Id n [-Title regex]            WM_COMMAND (button id); n from 0xF000: WM_SYSCOMMAND (0xF030 maximize)
 #   gta2.ps1 press  -Id n [-Title regex]            BM_CLICK on a button / check box in any page
 #   gta2.ps1 text   -Id n -Text s [-Title regex]    WM_SETTEXT on a dialog control
 #   gta2.ps1 tab    -Id n [-Title regex]            property sheet page (GTA2 Manager tabs)
@@ -190,7 +190,7 @@ public static class TestDesk {
     }
 
     public static void Cmd(string desk, int[] pids, string title, int id) {
-        OnDesk(desk, d => { var w = Find(d, pids, title); PostMessageW(w, 0x0111, (IntPtr)id, GetDlgItem(w, id)); return 0; });
+        OnDesk(desk, d => { var w = Find(d, pids, title); if (id >= 0xF000) PostMessageW(w, 0x0112, (IntPtr)id, IntPtr.Zero); else PostMessageW(w, 0x0111, (IntPtr)id, GetDlgItem(w, id)); return 0; });   // 0xF000 and up: WM_SYSCOMMAND
     }
 
     public static void Tab(string desk, int[] pids, string title, int index) {

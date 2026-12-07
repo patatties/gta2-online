@@ -95,6 +95,46 @@ static int WINAPI h_BufferLock(DWORD *b)
     return r;
 }
 
+/* gta2.exe sets the video mode up again (sub_4CC5C0: Vid_CloseScreen, then Vid_SetMode) when a screen setting
+ * changes in the settings file (it reads them every frame), when the window is maximized and on Alt+Enter. That
+ * frees the primary surface, but Bink keeps drawing the movie into it: the next BinkBufferLock locked a freed
+ * surface and the game crashed inside DDraw.dll (a player's crash report, 0.4.56). Only on a focus loss does the
+ * game stop the movie first (WM_KILLFOCUS: sub_481D30, then the frontend goes on with state 0). The first call in
+ * sub_4CC5C0 now comes here, and a playing movie is stopped the same way before the screen is closed. */
+enum { VA_VIDEO_RESET_CALL = 0x4CC5C0, VA_READ_SETTINGS = 0x4CB1D0, VA_MOVIE_STOP = 0x481D30, VA_FRONTEND_SET_STATE = 0x4587B0,
+       VA_MOVIE_STATE = 0x665078 /* byte: 2 = playing */, VA_FRONTEND = 0x5EB160 };
+
+static void __cdecl before_video_reset(void)
+{
+    if (*(BYTE *)VA_MOVIE_STATE == 2) {
+        void *frontend = *(void **)VA_FRONTEND;
+        gl_log("bink: the video mode is set up again during the movie: movie stopped first");
+        ((void (__cdecl *)(void))VA_MOVIE_STOP)();
+        g_primary = NULL;
+        if (frontend) ((void (__fastcall *)(void *, void *, int))VA_FRONTEND_SET_STATE)(frontend, NULL, 0);
+    }
+    ((void (__cdecl *)(void))VA_READ_SETTINGS)();
+}
+
+static void patch_video_reset(void)
+{
+    BYTE *at = (BYTE *)VA_VIDEO_RESET_CALL;
+    static const BYTE orig[] = { 0xE8, 0x0B, 0xEC, 0xFF, 0xFF };      /* call sub_4CB1D0 */
+    static const BYTE stop[] = { 0xA1, 0xF0, 0x4F, 0x66, 0x00 };      /* sub_481D30 starts with mov eax, [664FF0] */
+    static const BYTE state[] = { 0x81, 0xEC, 0x00, 0x01, 0x00, 0x00 };   /* sub_4587B0 starts with sub esp, 100h */
+    if (memcmp(at, orig, sizeof orig) || memcmp((void *)VA_MOVIE_STOP, stop, sizeof stop) ||
+        memcmp((void *)VA_FRONTEND_SET_STATE, state, sizeof state)) {
+        gl_log("patch skipped (bytes differ): movie stopped before a video mode reset");
+        return;
+    }
+    LONG rel = (LONG)((BYTE *)before_video_reset - (at + 5));
+    DWORD old;
+    VirtualProtect(at + 1, 4, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(at + 1, &rel, 4);
+    VirtualProtect(at + 1, 4, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, 5);
+}
+
 void bink_init(void)
 {
     char exe[MAX_PATH];
@@ -114,4 +154,5 @@ void bink_init(void)
         { "binkw32.dll", "_BinkBufferLock@4", (void *)h_BufferLock, 0 },
     };
     hooks_register(hooks, real_SetDDPrimary && real_BufferLock ? 4 : 2);
+    patch_video_reset();
 }

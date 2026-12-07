@@ -673,3 +673,14 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       the GTA2 picture stays). Video tab: the gta2-online check boxes no longer cut the box's right border.
 - [ ] Test point for the user (0.4.54): tick the debug log; if the game crashes or freezes, send the files in
       the "crashes" folder next to gta2-online.log
+- [x] Crash in the intro movie (a friend's crash report, 0.4.56, 2026-12-07: access violation at 0 inside DDraw.dll,
+      called from BinkBufferLock): gta2.exe sets the video mode up again (sub_4CC5C0: Vid_CloseScreen + Vid_SetMode)
+      when a screen setting changes in the settings file (read every frame: start_mode, tripple_buffer, sizes), on
+      maximize and on Alt+Enter, without stopping the movie; Bink then locks the freed primary surface. bink.c: the
+      movie is stopped first (as the game does on WM_KILLFOCUS). What changed the setting on his PC is not proven
+      (likely: window mode not available there, the game falls back to fullscreen and writes start_mode=1, the open
+      GTA2 Manager writes 0 back). The intro movie is also off by default now (portreg.c movie_default_off, once per
+      settings file; "Play Movie" on the Video tab switches it on again). Test: GTA2_TEST_MOVIE=1, maximize the
+      window (WM_SYSCOMMAND SC_MAXIMIZE) during the movie: "movie stopped first" in the log, menu follows.
+- [ ] If the friend's gta2-online.log / gta2-settings.ini confirm it: stop GTA2 Manager and gta2.exe from writing
+      start_mode back and forth (Manager open while the game falls back to fullscreen)
