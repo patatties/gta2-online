@@ -105,6 +105,81 @@ AIL_VOID(AIL_set_3D_sample_volume, (void *h, int v), (h, v))
 AIL_VOID(AIL_set_3D_sample_playback_rate, (void *h, int v), (h, v))
 AIL_VOID(AIL_set_3D_sample_loop_count, (void *h, int v), (h, v))
 AIL_VOID(AIL_set_3D_position, (void *h, float x, float y, float z), (h, x, y, z))
+/* more setters of a sample's data: a predicted tick must not change what a real sample plays */
+AIL_VOID(AIL_set_sample_address, (void *h, const void *p, unsigned n), (h, p, n))
+AIL_VOID(AIL_set_sample_type, (void *h, int f, unsigned fl), (h, f, fl))
+AIL_VOID(AIL_set_sample_loop_block, (void *h, int a, int b), (h, a, b))
+AIL_VOID(AIL_init_sample, (void *h), (h))
+AIL_VOID(AIL_set_3D_sample_loop_block, (void *h, int a, int b), (h, a, b))
+AIL_VOID(AIL_set_3D_sample_float_distances, (void *h, float a, float b, float c, float d), (h, a, b, c, d))
+AIL_VOID(AIL_delay, (int ms), (ms))                     /* the music fade-out waits 1 ms per volume step */
+static int (WINAPI *real_AIL_set_3D_sample_info)(void *h, void *info);
+static int WINAPI my_AIL_set_3D_sample_info(void *h, void *info)
+{
+    if (!g_rb_predicting) return real_AIL_set_3D_sample_info(h, info);
+    g_ail_calls_predicted++;
+    return 1;                                            /* the game then "starts" it: skipped as well */
+}
+
+/* Streams (the car radio, music: gta2.exe keeps the handles at sound object +0x9C, slot 0 radio, 1 voice).
+ * A predicted tick that opens a stream gets a made-up handle: the game stores it in its own memory, which the
+ * restore puts back, so it never reaches the real game. Every stream call on a made-up handle is a no-op, also
+ * outside predicted ticks (draws between ticks see the predicted memory). Real handles: a predicted tick does
+ * not close, start or change them (the confirmed state still owns them); queries give real values.
+ * Before 0.4.67 a predicted tick opened and started a real radio stream whose handle the restore then lost: the
+ * confirmed tick opened a second one (radio heard twice) and the lost one played on after leaving the car. */
+#define FAKE_STREAMS 64
+static BYTE g_fake_stream[FAKE_STREAMS];
+static int g_fake_next;
+static LONG g_streams_open;                              /* real streams open now (opened minus closed) */
+static DWORD g_stream_fakes;                             /* made-up handles given to predicted ticks */
+static int g_stream_old;                                 /* tests: GTA2_TEST_OLDSTREAMS=1, streams as before 0.4.67 (logged) */
+static int fake_stream(void *h) { return (BYTE *)h >= g_fake_stream && (BYTE *)h < g_fake_stream + FAKE_STREAMS; }
+static int g_predicted;                         /* below: the game memory holds a predicted state now */
+static DWORD game_tick(void) { BYTE *r = *(BYTE *volatile *)0x5E8108; return r ? *(DWORD *)r : 0; }
+
+static void *(WINAPI *real_AIL_open_stream)(void *dig, const char *name, int mem);
+static void *WINAPI my_AIL_open_stream(void *dig, const char *name, int mem)
+{
+    if (g_rb_predicting && !g_stream_old) {
+        g_ail_calls_predicted++; g_stream_fakes++;
+        return &g_fake_stream[g_fake_next++ % FAKE_STREAMS];
+    }
+    void *h = real_AIL_open_stream(dig, name, mem);
+    if (h) InterlockedIncrement(&g_streams_open);
+    gl_log("sound: stream %p opened at tick %lu (%s)%s%s, %ld open", h, (unsigned long)game_tick(), name ? name : "?", g_rb_predicting ? " IN A PREDICTED TICK" : "", g_predicted ? " IN A PREDICTED STATE" : "", (long)g_streams_open);
+    return h;
+}
+static void (WINAPI *real_AIL_close_stream)(void *h);
+static void WINAPI my_AIL_close_stream(void *h)
+{
+    if (fake_stream(h)) return;
+    if (g_rb_predicting && !g_stream_old) { g_ail_calls_predicted++; return; }
+    if (h) InterlockedDecrement(&g_streams_open);
+    gl_log("sound: stream %p closed at tick %lu%s%s, %ld open", h, (unsigned long)game_tick(), g_rb_predicting ? " IN A PREDICTED TICK" : "", g_predicted ? " IN A PREDICTED STATE" : "", (long)g_streams_open);
+    real_AIL_close_stream(h);
+}
+#define STREAM_VOID(name, args, call) \
+    static void (WINAPI *real_##name) args; \
+    static void WINAPI my_##name args { if (fake_stream(h)) return; if (g_rb_predicting && !g_stream_old) { g_ail_calls_predicted++; return; } real_##name call; }
+STREAM_VOID(AIL_start_stream, (void *h), (h))
+STREAM_VOID(AIL_set_stream_volume, (void *h, int v), (h, v))
+STREAM_VOID(AIL_set_stream_loop_count, (void *h, int v), (h, v))
+STREAM_VOID(AIL_set_stream_ms_position, (void *h, int v), (h, v))
+STREAM_VOID(AIL_set_stream_playback_rate, (void *h, int v), (h, v))
+#define STREAM_QUERY(name, fake) \
+    static int (WINAPI *real_##name)(void *h); \
+    static int WINAPI my_##name(void *h) { return fake_stream(h) ? (fake) : real_##name(h); }
+STREAM_QUERY(AIL_stream_status, 4)                       /* SMP_PLAYING */
+STREAM_QUERY(AIL_stream_volume, 127)
+STREAM_QUERY(AIL_stream_playback_rate, 22050)
+static void (WINAPI *real_AIL_stream_ms_position)(void *h, int *total, int *cur);
+static void WINAPI my_AIL_stream_ms_position(void *h, int *total, int *cur)
+{
+    if (!fake_stream(h)) { real_AIL_stream_ms_position(h, total, cur); return; }
+    if (total) *total = 0;
+    if (cur) *cur = 0;
+}
 
 /* ---- import table of gta2.exe */
 static void patch_exe(const char *dll, const char *func, void *hook, void **real)
@@ -278,11 +353,11 @@ static void stats(void)
     if (!last) last = now;
     if (now - last < 10000 || !g_st.snaps) return;
     last = now;
-    gl_log("rollback: state %.2f MB (%d ranges), %lu saves avg %lld us, %lu restores avg %lld us (avg %lu pages, max %lu), list rebuilt %lu times avg %lld us, sound calls skipped %lu",
+    gl_log("rollback: state %.2f MB (%d ranges), %lu saves avg %lld us, %lu restores avg %lld us (avg %lu pages, max %lu), list rebuilt %lu times avg %lld us, sound calls skipped %lu (stream opens %lu), real streams open %ld",
            g_total / 1048576.0, g_nr, (unsigned long)g_st.snaps, g_st.snap_us / g_st.snaps, (unsigned long)g_st.restores,
            g_st.restores ? g_st.restore_us / g_st.restores : 0, (unsigned long)(g_st.restores ? g_st.pages / g_st.restores : 0),
            (unsigned long)g_st.max_pages, (unsigned long)g_st.builds, g_st.builds ? g_st.build_us / g_st.builds : 0,
-           (unsigned long)g_ail_calls_predicted);
+           (unsigned long)g_ail_calls_predicted, (unsigned long)g_stream_fakes, (long)g_streams_open);
     memset(&g_st, 0, sizeof g_st);
 }
 
@@ -434,11 +509,11 @@ void rb_tick_end(DWORD frame, BOOL exiting)
     DWORD now = GetTickCount();
     if (!last) last = now;
     if (now - last >= 10000 && g_ps.ticks) {
-        gl_log("rollback: %lu ticks, %lu.%lu predicted per tick (max %lu, lead %d, run-ahead %d), predicting %lld us, save+predict %lld us per tick, restore avg %lld us (%lu pages), dropped %lu, state %.2f MB",
+        gl_log("rollback: %lu ticks, %lu.%lu predicted per tick (max %lu, lead %d, run-ahead %d), predicting %lld us, save+predict %lld us per tick, restore avg %lld us (%lu pages), dropped %lu, state %.2f MB, sound calls skipped %lu (stream opens %lu), real streams open %ld",
                (unsigned long)g_ps.ticks, (unsigned long)(g_ps.predicted / g_ps.ticks), (unsigned long)(g_ps.predicted * 10 / g_ps.ticks % 10),
                (unsigned long)g_ps.max_p, lead, g_runahead, g_ps.pred_us / g_ps.ticks, g_ps.total_us / g_ps.ticks,
                g_st.restores ? g_st.restore_us / g_st.restores : 0, (unsigned long)(g_st.restores ? g_st.pages / g_st.restores : 0),
-               (unsigned long)g_ps.discards, g_total / 1048576.0);
+               (unsigned long)g_ps.discards, g_total / 1048576.0, (unsigned long)g_ail_calls_predicted, (unsigned long)g_stream_fakes, (long)g_streams_open);
         if (g_pe.local_n || g_pe.n)
             gl_log("rollback: predicted vs confirmed ped positions: own %lu checks, %lu exact, avg %.0f max %ld; others %lu checks, %lu exact, avg %.0f max %ld (Fix16, 16384 = a block)",
                    (unsigned long)g_pe.local_n, (unsigned long)g_pe.local_exact, g_pe.local_n ? g_pe.local_sum / g_pe.local_n : 0.0, (long)g_pe.local_max,
@@ -492,6 +567,19 @@ void rollback_init(void)
         AIL_HOOK(AIL_set_sample_volume, 8); AIL_HOOK(AIL_set_sample_pan, 8); AIL_HOOK(AIL_set_sample_playback_rate, 8);
         AIL_HOOK(AIL_set_sample_loop_count, 8); AIL_HOOK(AIL_set_3D_sample_volume, 8); AIL_HOOK(AIL_set_3D_sample_playback_rate, 8);
         AIL_HOOK(AIL_set_3D_sample_loop_count, 8); AIL_HOOK(AIL_set_3D_position, 16);
+        AIL_HOOK(AIL_set_sample_address, 12); AIL_HOOK(AIL_set_sample_type, 12); AIL_HOOK(AIL_set_sample_loop_block, 12);
+        AIL_HOOK(AIL_init_sample, 4); AIL_HOOK(AIL_set_3D_sample_loop_block, 12); AIL_HOOK(AIL_set_3D_sample_float_distances, 20);
+        AIL_HOOK(AIL_set_3D_sample_info, 8); AIL_HOOK(AIL_delay, 4);
+        AIL_HOOK(AIL_open_stream, 12); AIL_HOOK(AIL_close_stream, 4); AIL_HOOK(AIL_start_stream, 4);
+        AIL_HOOK(AIL_set_stream_volume, 8); AIL_HOOK(AIL_set_stream_loop_count, 8); AIL_HOOK(AIL_set_stream_ms_position, 8);
+        AIL_HOOK(AIL_set_stream_playback_rate, 8); AIL_HOOK(AIL_stream_status, 4); AIL_HOOK(AIL_stream_volume, 4);
+        AIL_HOOK(AIL_stream_playback_rate, 4); AIL_HOOK(AIL_stream_ms_position, 12);
+        g_stream_old = GetEnvironmentVariableA("GTA2_TEST_OLDSTREAMS", v, sizeof v) && v[0] == '1';
+        if (g_stream_old) gl_log("rollback: test: stream calls of predicted ticks are made as before 0.4.67");
+        if (!real_AIL_open_stream || !real_AIL_close_stream || !real_AIL_start_stream || !real_AIL_stream_status || !real_AIL_stream_volume ||
+            !real_AIL_stream_ms_position || !real_AIL_stream_playback_rate || !real_AIL_set_stream_volume || !real_AIL_set_stream_loop_count ||
+            !real_AIL_set_stream_ms_position || !real_AIL_set_stream_playback_rate)
+            gl_log("rollback: mss32 stream functions not all hooked");
     }
     gl_log("rollback: ownership hooks %s%s, heap %s, mss32 %s", real_VirtualAlloc ? "on" : "MISSING", g_proof ? " (proof mode)" : "",
            real_HeapCreate ? "hooked" : "MISSING", real_AIL_start_sample ? "hooked" : "not hooked");

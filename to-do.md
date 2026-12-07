@@ -197,6 +197,17 @@ sends, no slot events, no sync probe.
       "Rollback" setting is ignored. Test modes GTA2_ROLLBACK=2 clients only, 3 host only (mixed games)
 - [x] Test events at fixed ticks (gameplay.c g_ok, explo.c g_ctick) are rollback state now: GTA2_TEST_EXPLODE /
       _BURN / _CAR fire on the confirmed tick too, so death, fire and cars can be tested with prediction on
+- [x] 0.4.67 (Peter: car radio heard twice as an echo, one copy played on after leaving the car): predicted ticks
+      made gta2.exe's mss32 stream calls (radio/music, AIL_open/close/start_stream...). Every predicted tick that
+      changed the station closed the real stream and opened + started a new one whose handle the restore lost: on
+      a client with lead 3-4 five copies of the radio played, and the next real close freed an already freed
+      handle (mss32 crash in the old-behaviour test). Now a predicted tick gets a made-up stream handle (all calls
+      on it are no-ops, also from draws), does not close/start/change real streams, and also skips the sample data
+      setters (address, type, loop block, 3D info/distances) and AIL_delay. Log: "sound: stream ... opened/closed",
+      rollback line "sound calls skipped N (stream opens M), real streams open K". Tests (lag 60, GTA2_TEST_CAR_ALL=1
+      = a car next to every player, keys enter/leave twice): one real open per station change, real streams always
+      2 (voice + music slot), in sync; drop-in + car: in sync, catch-up stream closed at the handover.
+      GTA2_TEST_OLDSTREAMS=1 brings the old behaviour back for comparison. Not checked by ear (tests run muted)
 - [x] 0.4.55: the Steam entries are always in "Protocols Available"; when Steam cannot work they read e.g.
       "Steam (everyone) - start Steam first" / "- steam_api.dll missing" (they used to be left out, which looked
       like the mod had no Steam: Peter saw only LAN on 0.4.53, most likely with the Steam client not running)
