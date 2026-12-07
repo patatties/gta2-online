@@ -116,7 +116,26 @@ static void fill(HWND d)
     }
 }
 
-static int g_line = 13;                 /* text line height of the sheet's font */
+/* the statuses again, each time the page is shown: a switch on another tab may have changed */
+static void refresh(HWND d)
+{
+    HWND lv = GetDlgItem(d, ID_LIST);
+    int n = lv ? (int)SendMessageA(lv, LVM_GETITEMCOUNT, 0, 0) : 0;
+    for (int at = 0; at < n; at++) {
+        LVITEMA it = { LVIF_PARAM };
+        it.iItem = at;
+        if (!SendMessageA(lv, LVM_GETITEMA, 0, (LPARAM)&it) || it.lParam < 0 || it.lParam >= ROW_COUNT) continue;
+        const Row *row = &g_rows[it.lParam];
+        if (!row->name || !row->status) continue;
+        char status[64] = "";
+        row->status(status, sizeof status);
+        LVITEMA sub = { 0 };
+        sub.iSubItem = 1; sub.pszText = status;
+        SendMessageA(lv, LVM_SETITEMTEXTA, at, (LPARAM)&sub);
+    }
+}
+
+static int g_line = 13;                /* text line height of the sheet's font */
 
 /* a page added after the sheet opened keeps its template size: give it the place of the first page */
 static void fit_page(HWND d)
@@ -186,7 +205,7 @@ static INT_PTR CALLBACK page_proc(HWND d, UINT msg, WPARAM w, LPARAM l)
         return FALSE;
     case WM_NOTIFY: {
         NMHDR *n = (NMHDR *)l;
-        if (n->code == PSN_SETACTIVE) { fit_page(d); return FALSE; }
+        if (n->code == PSN_SETACTIVE) { fit_page(d); refresh(d); return FALSE; }
         if (n->idFrom != ID_LIST) return FALSE;
         if (n->code == NM_CUSTOMDRAW) {          /* group headings in bold */
             NMLVCUSTOMDRAW *cd = (NMLVCUSTOMDRAW *)l;

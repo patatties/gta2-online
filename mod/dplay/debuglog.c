@@ -10,7 +10,7 @@
  *  - a crash report (crashes\crash-<exe>-<date>.txt next to gta2-online.log): exception, registers, the call
  *    chain (frame pointers) and a stack scan, every loaded module, the last lines of the log; plus a minidump
  *    (.dmp, dbghelp from System32) that a debugger opens. The newest 5 reports are kept.
- *  - freeze detection: when the main window has not answered for 10 s (IsHungAppWindow) the main thread's place
+ *  - freeze detection: when the main window has not answered for 15 s (IsHungAppWindow) the main thread's place
  *    and stack go into the log ("HANG"), with a report and a minidump; once per freeze, "hang over" when it ends.
  *  - an exit check: a run that ended without a clean exit (killed, power loss, or a crash past every handler)
  *    is reported at the next start of the same program.
@@ -33,6 +33,7 @@ static char g_exe[64];                  /* gta2.exe / gta2 manager.exe, as in th
 static LPTOP_LEVEL_EXCEPTION_FILTER g_next_filter;
 static LPTOP_LEVEL_EXCEPTION_FILTER (WINAPI *real_SetUnhandledExceptionFilter)(LPTOP_LEVEL_EXCEPTION_FILTER);
 static char g_marker[MAX_PATH];
+static int g_hang_secs;                 /* hang report: how long the window has not answered */
 
 BOOL gl_debug_on(void) { return g_on; }
 
@@ -229,7 +230,7 @@ static void report_write(Report *r)
                         er->ExceptionInformation[0] == 8 ? "executing" : "writing", (void *)er->ExceptionInformation[1]);
         } else {
             where((void *)r->ctx->Eip, w, sizeof w);
-            fprintf(f, "the main window did not answer for 10 s; main thread at %08lX %s\r\n", r->ctx->Eip, w);
+            fprintf(f, "the main window did not answer for %d s; main thread at %08lX %s\r\n", g_hang_secs, r->ctx->Eip, w);
         }
         CONTEXT *c = r->ctx;
         fprintf(f, "\r\nregisters\r\n  eax=%08lX ebx=%08lX ecx=%08lX edx=%08lX esi=%08lX edi=%08lX\r\n"
@@ -315,6 +316,7 @@ static void hang_report(int secs)
     gl_stack_scan(c.Esp, scan, sizeof scan);
     gl_log("HANG: %s's window has not answered for %d s; main thread at %08lX %s", g_exe, secs, c.Eip, w);
     gl_log("  stack:%s", scan);
+    g_hang_secs = secs;
     Report r = { "hang", NULL, &c, g_main_tid };
     report_write(&r);
     gl_log("hang report %s%s", r.txt, r.dump_ok ? " (+ .dmp)" : " (no minidump)");

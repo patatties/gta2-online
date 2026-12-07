@@ -15,7 +15,7 @@
 #   gta2.ps1 press  -Id n [-Title regex]            BM_CLICK on a button / check box in any page
 #   gta2.ps1 text   -Id n -Text s [-Title regex]    WM_SETTEXT on a dialog control
 #   gta2.ps1 tab    -Id n [-Title regex]            property sheet page (GTA2 Manager tabs)
-#   gta2.ps1 select -Id ctrl -X index [-Title regex]  pick a list or combo box item
+#   gta2.ps1 select -Id ctrl -X index [-Title regex]  pick a list or combo box item (list view: scroll to the row)
 #   gta2.ps1 dump   [-Title regex]                  child controls (id, class, text)
 #   gta2.ps1 stop
 param(
@@ -209,6 +209,9 @@ public static class TestDesk {
         OnDesk(desk, d => {
             var w = Find(d, pids, title); var c = FindCtl(w, id);
             if (c == IntPtr.Zero) throw new Exception("no control " + id);
+            if (Cls(c).ToLower().Contains("listview")) {   // LVM_ENSUREVISIBLE: scroll a list view to the row (past the end: the last row)
+                int n = (int)SendMessageW(c, 0x1004, IntPtr.Zero, IntPtr.Zero);   // LVM_GETITEMCOUNT
+                SendMessageW(c, 0x1013, (IntPtr)Math.Min(index, n - 1), IntPtr.Zero); return 0; }
             bool combo = Cls(c).ToLower().Contains("combo");
             SendMessageW(c, combo ? 0x014Eu : 0x0186u, (IntPtr)index, IntPtr.Zero);          // CB_SETCURSEL / LB_SETCURSEL
             PostMessageW(GetParent(c), 0x0111, (IntPtr)((1 << 16) | id), c);                   // WM_COMMAND, SELCHANGE = 1

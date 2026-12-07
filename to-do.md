@@ -651,7 +651,7 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       GTA2 Manager > Video > Log file > "Debug log (crash reports)" (setting DebugLog, GTA2_DEBUGLOG=1; from the next
       start): crash report .txt (exception, registers, frame-pointer call chain, stack scan, modules, last 48 log
       lines) and a minidump (System32 dbghelp) in "crashes" next to the log, newest 5 kept; freeze watchdog in
-      gta2.exe (IsHungAppWindow 10 s: HANG line with the main thread's place, report + dump, "hang over"); exit check
+      gta2.exe (window not answering for 15 s: HANG line with the main thread's place, report + dump, "hang over"); exit check
       (marker per process, a run without a clean exit is noted at the next start); system info at start, health line
       (memory, handles) every minute; up to 500 FAULT lines instead of 20. Tests: GTA2_TEST_CRASH=<s>,
       GTA2_TEST_HANG=<s> (seconds after the first game tick)
