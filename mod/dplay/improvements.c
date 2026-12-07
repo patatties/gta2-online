@@ -68,7 +68,7 @@ static const Row g_rows[] = {
     { "Cigarette glow", "Stand still for a while and your character lights a cigarette: its red tip glows on the ground in the dark.", NULL },
 
     { NULL, "A living city" },
-    { "A city that stays", "Traffic, people and bodies stay where you left them, also when you drive away and come back. Wrecks and empty cars are cleared only far out of sight, never before your eyes.", NULL },
+    { "A city that stays", "People, bodies and parked cars stay where you left them. Traffic, wrecks and empty cars are cleared only far out of sight, never before your eyes, so the streets never jam up.", NULL },
     { "Busier streets on big screens", "The wider you look, the more traffic and people: the city around you is full up to the edge of your screen.", NULL },
     { "Police from afar", "Cops, SWAT, tanks, roadblocks, ambulances, fire engines and buses drive in from out of sight instead of popping up next to you.", NULL },
     { "2027 gameplay", "GTA2 the way you remember it: cars that slide and drift, faster guns (aim help in single player), busier streets and cops that cut you off. Always on online. Switch: Video tab.", st_gameplay },

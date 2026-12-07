@@ -19,7 +19,7 @@
  *   nothing counts, so traffic around the players goes on as before; its unseen counter is held below 130.
  *   At most KEEP_CARS_MAX kept cars: above that the one farthest from every player gets kind KIND_EVICT and
  *   the game removes it its own way (it never despawns while someone sees it).
- * - Empty cars and wrecks are not kept: once they are GONE_MARGIN blocks outside every player's largest picture
+ * - Traffic, empty cars and wrecks are not kept for long: once they are GONE_MARGIN blocks outside every player's largest picture
  *   (police.c: the widest screen at the furthest zoom in a network game) they get KIND_EVICT and the game removes
  *   them, as the original did at 5 blocks past its smaller camera bounds; nothing disappears in anyone's picture.
  * - Pedestrians and bodies on foot that would be removed have their off-screen counter held at KEEP_PED_TICKS.
@@ -35,7 +35,7 @@
 
 #define KEEP_CAR_TICKS  100     /* unseen ticks after which a car the game would remove is kept (game: 130) */
 #define KEEP_CARS_MAX   80      /* kept cars (car pool: 306) */
-#define GONE_MARGIN     5       /* blocks: empty cars and wrecks go once this far outside every largest picture (game: 5 past the bounds) */
+#define GONE_MARGIN     5       /* blocks: traffic, empty cars and wrecks go once this far outside every largest picture (game: 5 past the bounds) */
 #define KEEP_PED_TICKS  35      /* off-screen counter of a kept ped (game: 40, 100, 200) */
 #define PED_POOL        200
 #define POOL_SPARE      40      /* free ped places kept for spawns, police, drivers */
@@ -149,8 +149,9 @@ static void persist_tick(void)
             ((KindFn_t)VA_INC_KIND)(c, NULL, KIND_KEPT);
         }
         BYTE *spr = *(BYTE **)(c + CAR_SPRITE);
-        /* empty cars and wrecks go as in the original game, but only out of everyone's render range */
-        if (spr && !car_has_people(c) && !police_seen_by_any(*(LONG *)(spr + SPR_X), *(LONG *)(spr + SPR_X + 4), GONE_MARGIN << 14)) {
+        /* traffic, empty cars and wrecks go as in the original game, but only out of everyone's render range
+           (kept they piled up into traffic jams around a waiting player, as nothing counts them) */
+        if (spr && !police_seen_by_any(*(LONG *)(spr + SPR_X), *(LONG *)(spr + SPR_X + 4), GONE_MARGIN << 14)) {
             *(int *)(c + CAR_KIND) = KIND_EVICT;
             *unseen = 129;                  /* the game marks it next tick and removes it unseen */
             g_gone_cars++;
@@ -207,7 +208,7 @@ static void persist_tick(void)
 
     static DWORD n;
     if (++n % 1800 == 0)
-        gl_log("persist: kept cars %d, kept peds %d, peds %d/%d, removed for room: cars %lu, peds %lu, empty cars and wrecks gone out of sight %lu (in sight %lu)",
+        gl_log("persist: kept cars %d, kept peds %d, peds %d/%d, removed for room: cars %lu, peds %lu, cars gone out of sight %lu (in sight %lu)",
                kept_cars, extra, peds, PED_POOL, g_evicted_cars, g_evicted_peds, g_gone_cars, g_gone_seen);
 }
 

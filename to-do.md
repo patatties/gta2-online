@@ -421,6 +421,8 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
       crews at 3-4 stars; roadblocks on the side the player drives towards. Every police / emergency / gang placement
       is outside every player's largest picture, never "just past the edge" (test check "placed in sight" = 0).
       Note: the game turns police off in network games (bSkip_police 0x5EAD5E = 1); cops online would be a new option
+- [x] Traffic jams around a waiting player (2026-12-07, persist.c, user report): kept traffic cars were not counted, so
+      the game kept adding traffic. Traffic now also goes once 5 blocks outside every largest picture (kept cars: 0).
 - [x] Empty cars and wrecks despawn again (2026-12-06, persist.c, user's wish): as in the original, but only 5 blocks
       outside every player's largest picture (police_seen_by_any), single player and network; test check "in sight" = 0.
 - [x] Police pressure low on wide screens (Industrial most of all) (2026-12-06, police.c): a chasing car that fell
