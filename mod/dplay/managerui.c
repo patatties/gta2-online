@@ -317,40 +317,14 @@ static void update_button_refresh(void)
     SendMessageTimeoutA(g_update_btn, WM_SETTEXT, 0, (LPARAM)text, SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, NULL);
 }
 
-/* "Found a bug?" line just above GTA2 / Quit. The sheet has no free room there, so it grows by one text line:
- * everything below the tabs moves down and the line takes the gap. */
-#define ID_BUGLINE 0x7A24
-static void bug_line(HWND sheet, HWND tabs, HFONT font)
-{
-    RECT t = rect_of(sheet, tabs), w;
-    int extra = 0;
-    HDC dc = GetDC(sheet);
-    if (dc) {
-        HGDIOBJ old = SelectObject(dc, font);
-        TEXTMETRICA tm;
-        if (GetTextMetricsA(dc, &tm)) extra = tm.tmHeight + 4;
-        SelectObject(dc, old);
-        ReleaseDC(sheet, dc);
-    }
-    if (!extra) return;
-    for (HWND h = GetWindow(sheet, GW_CHILD); h; h = GetWindow(h, GW_HWNDNEXT))
-        if (rect_of(sheet, h).top >= t.bottom) move_by(sheet, h, 0, extra);
-    GetWindowRect(sheet, &w);
-    SetWindowPos(sheet, NULL, 0, 0, w.right - w.left, w.bottom - w.top + extra, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-    HWND s = CreateWindowExA(0, "STATIC", "Found a bug? Mail gta2@patatties.nl", WS_CHILD | WS_VISIBLE | SS_RIGHT | SS_NOPREFIX,
-                             t.left, t.bottom + 3, t.right - t.left - 2, extra - 2, sheet, (HMENU)ID_BUGLINE, NULL, NULL);
-    if (s) SendMessageA(s, WM_SETFONT, (WPARAM)font, FALSE);
-}
-
 static void version_label(HWND sheet)
 {
     HWND play = GetDlgItem(sheet, IDOK), tabs = GetDlgItem(sheet, 12320);
     if (!play || !tabs || GetDlgItem(sheet, ID_VERSION)) return;
     improvements_add(sheet);                     /* once per sheet: the "Improvements" tab (improvements.c) */
     g_sheet = sheet;
-    HFONT font = (HFONT)SendMessageA(sheet, WM_GETFONT, 0, 0);
-    bug_line(sheet, tabs, font);                 /* moves the buttons down: before their place is read */
     RECT b = rect_of(sheet, play), t = rect_of(sheet, tabs);
+    HFONT font = (HFONT)SendMessageA(sheet, WM_GETFONT, 0, 0);
     char text[64];
     update_button_text(text, sizeof text);
     HWND u = CreateWindowExA(0, "BUTTON", text, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,

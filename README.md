@@ -19,6 +19,10 @@ This project contains none of Rockstar's files.
 - 60 fps drawing, in single player and network games: the game still runs at its own tick rate (30 per second in single player, 20/25/30 in network games by Game Speed); the frames in between are drawn with interpolated positions.
 - Zoom out with the **mouse wheel** or **PageUp / PageDown** (up to 2x). Wide screens show more to the sides instead of less on top and bottom, and people and cars appear and disappear outside the picture, not at its edges.
 
+**Looks**
+- Sharper textures (4x upscaled), high-res fireballs that roll out smoothly, and fire that lights up the street around it (a burning person is a torch, also by day).
+- Headlight beams from each car's own lamps (full at Dusk, soft at Noon), red rear lamps that brighten when a car brakes, a soft white reversing lamp, and the red glow of your idling character's cigarette.
+
 **Single player**
 - All levels and bonus stages are open from the start.
 
@@ -34,11 +38,13 @@ This project contains none of Rockstar's files.
 - **Leave any time:** a player who quits, closes the game or loses the connection is taken out of the game a moment later on every PC (a hanging PC after 4 seconds without input); the others play on and the place is free for the next joiner. Only the host leaving still ends the game for everyone.
 - **Game password:** a *Password* field in *Network GTA2* keeps a game (also a public Steam game) to the friends who know it.
 - **Less lag:** every PC reads the keys right before each game tick instead of a whole tick (40 ms) earlier. **Instant controls** (rollback netcode, always on) go further: your own game runs a few ticks ahead with a guess of the other players' keys, so your character and car react at once, also far from the host, and it corrects itself quietly when their real keys arrive (rollback netcode). The match itself stays the same on every PC.
+- **In-game chat:** press T, type, Enter (controller: click the left stick for quick messages).
 - Random legendary criminal as your player name until you type your own.
 
 **Tidy and portable**
 - No registry: all settings go to `gta2-settings.ini` in the game folder.
-- GTA2 Manager shows only settings that matter today and has an **Improvements** tab listing all of the above.
+- GTA2 Manager shows only settings that matter today and has an **Improvements** tab listing all of the above. Its
+  **Send feedback...** button sends a message (and, if you tick it, your `gta2-online.log`) straight to the developer.
 
 ## Install on your own GTA2
 

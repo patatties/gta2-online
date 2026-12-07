@@ -707,3 +707,9 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       log_trim, shared file access: manager + game); before, a log over 2 MB was deleted at start.
 - [ ] Test point for the user (0.4.54, 0.4.59): tick the debug log; if the game crashes or freezes, send
       gta2-online.log (the report is in it since 0.4.59)
+- [x] 0.4.64: GTA2 Manager > Improvements: "Send feedback..." (feedback.c) posts the player's text, the version and
+      optionally gta2-online.log (last 2 MB) to the developer's Discord webhook (payload_json + files[0], mentions
+      off; test: GTA2_TEST_FEEDBACK_FAIL=1 for the failure message). The "Found a bug? Mail ..." line of 0.4.62 is
+      gone and the Manager window has its old size again. The Improvements list is now one long player-facing list
+      with every feature (lights, chat, drop-in, rollback, self-update, crash reports...): keep it current with
+      every new feature (the user's wish).

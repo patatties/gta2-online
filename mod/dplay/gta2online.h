@@ -146,6 +146,7 @@ BOOL update_button_pressed(void);      /* look, download (progress bar), then st
 
 /* improvements.c: GTA2 Manager's "Improvements" tab (what this mod adds, and what is on now) */
 void improvements_add(HWND sheet);
+void feedback_open(HWND owner);          /* feedback.c: the "Send feedback" window (Improvements tab) */
 BOOL patches_widescreen(void);     /* patches.c: GTA2 Manager's widescreen resolution patches are in place */
 int fps_target(void);              /* fps.c: single-player draw rate from GTA2_FPS, 0 = original 30 fps loop */
 int fps_draw_alpha(void);          /* fps.c: 0..256 between the previous and the current tick during a blended draw, else -1 */
