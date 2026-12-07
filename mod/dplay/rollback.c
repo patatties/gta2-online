@@ -31,7 +31,6 @@
 
 volatile int g_rb_predicting;
 
-static int g_on = -1;                       /* rollback wanted (GTA2_ROLLBACK / proof mode) */
 static int g_proof;                         /* GTA2_RB_PROOF=<k> */
 static int g_proof_client_only;             /* GTA2_RB_PROOF_CLIENT=1: only clients run the made-up ticks (mixed test) */
 static CRITICAL_SECTION g_lock;
@@ -243,7 +242,8 @@ static BOOL build(void)
 /* save the game state (game thread, between two ticks) */
 BOOL rb_save(void)
 {
-    if (g_built_changes != g_alloc_changes || !g_nr) { if (!build()) { g_have = 0; return FALSE; } }
+    static DWORD since_build;                                    /* heap segments can grow without a hooked call: list again every 5 s */
+    if (g_built_changes != g_alloc_changes || !g_nr || ++since_build >= 125) { since_build = 0; if (!build()) { g_have = 0; return FALSE; } }
     long long t0 = us_now();
     for (int i = 0; i < g_nr; i++) memcpy(g_buf + g_r[i].off, g_r[i].p, g_r[i].n);
     g_st.snaps++; g_st.snap_us += us_now() - t0;
@@ -318,6 +318,152 @@ void rb_proof_tick(DWORD tick)
     stats();
 }
 
+/* ---- prediction (GTA2_ROLLBACK=1, network games with host-paced lockstep) ----
+ * fps.c, every network tick: rb_tick_start() before the input step puts the confirmed state back (if the last tick
+ * left a predicted one); then the game's own input step and confirmed ExecuteGame run as always; rb_tick_end()
+ * saves that confirmed state and runs P predicted ticks on top of it, and the draws until the next tick show the
+ * predicted state. P = the client's input lead (its own inputs for those frames are known: they were sent for
+ * them) + run-ahead (GTA2_RUNAHEAD, default 1: one more tick, the newest inputs repeated; on the host this is
+ * the only predicted tick). Other players' inputs are their last confirmed ones. */
+static int g_mode = -1;                     /* GTA2_ROLLBACK: 0 off, 1 on (2 tests: clients only) */
+static int g_runahead = 1;
+static int g_predicted;                     /* the game memory holds a predicted state now */
+static BYTE *g_pred_game, *g_pred_rng;
+static DWORD g_pred_count;                  /* the game tick counter right after predicting */
+static LONG g_pred_changes;
+static DWORD g_local_last;                  /* slots.c: the newest local input read */
+static struct { DWORD ticks, predicted, discards, max_p; long long pred_us, total_us; } g_ps;
+
+#define PACE_KEYEV 0x3FF000u
+#define GAME_LOCAL_PL 0x38
+#define G_RNG (*(BYTE *volatile *)0x5E8108)
+
+/* prediction check: every player's ped position predicted for a frame vs. the confirmed one later */
+static struct { DWORD f; LONG p[6][3]; BYTE have[6]; } g_pp[64];
+static struct { DWORD n, exact, local_n, local_exact; double sum, local_sum; LONG max, local_max; } g_pe;
+static BOOL ped_pos(BYTE *pl, LONG out[3])
+{
+    BYTE *ped = pl ? *(BYTE **)(pl + 0x2C4) : NULL;
+    if (!ped || IsBadReadPtr(ped + 0x1AC, 12)) return FALSE;
+    memcpy(out, ped + 0x1AC, 12);
+    return TRUE;
+}
+static void pred_record(DWORD f, BYTE *game, int np)
+{
+    typeof(g_pp[0]) *e = &g_pp[f & 63];
+    e->f = f;
+    for (int i = 0; i < 6; i++) e->have[i] = i < np && ped_pos(*(BYTE **)(game + GAME_PLAYERS + 4 * i), e->p[i]);
+}
+static void pred_compare(DWORD f, BYTE *game, int np)
+{
+    typeof(g_pp[0]) *e = &g_pp[f & 63];
+    if (e->f != f) return;
+    BYTE *local = *(BYTE **)(game + GAME_LOCAL_PL);
+    for (int i = 0; i < np && i < 6; i++) {
+        BYTE *pl = *(BYTE **)(game + GAME_PLAYERS + 4 * i);
+        LONG c[3];
+        if (!e->have[i] || !ped_pos(pl, c)) continue;
+        LONG d = labs(c[0] - e->p[i][0]) + labs(c[1] - e->p[i][1]);
+        if (pl == local) { g_pe.local_n++; g_pe.local_exact += !d; g_pe.local_sum += d; if (d > g_pe.local_max) g_pe.local_max = d; }
+        else { g_pe.n++; g_pe.exact += !d; g_pe.sum += d; if (d > g_pe.max) g_pe.max = d; }
+    }
+    e->f = 0xFFFFFFFF;
+}
+
+void rb_local_input(DWORD v) { g_local_last = v; }
+
+int rb_wanted(void) { return g_mode == 1 || (g_mode == 2 && !ses_is_host()); }
+
+int rb_active(void)
+{
+    if (g_mode <= 0 || !G_GAME || !ses_host_paced()) return 0;
+    if (g_mode == 2 && ses_is_host()) return 0;
+    BYTE *game = G_GAME;
+    if (*(DWORD *)(game + 0x34) < 20) return 0;          /* drop-in catch-up runs at 1 ms per tick */
+    return 1;
+}
+
+/* before the input step of a network tick: the confirmed state back */
+void rb_tick_start(void)
+{
+    if (!g_predicted) return;
+    g_predicted = 0;
+    if (G_GAME != g_pred_game || G_RNG != g_pred_rng || !G_RNG || *(DWORD *)G_RNG != g_pred_count || g_alloc_changes != g_pred_changes) {   /* a new game or gta2 changed its memory meanwhile */
+        g_ps.discards++;
+        gl_log("rollback: predicted state dropped (%s)", G_GAME != g_pred_game ? "another game" : "memory changed");
+        g_have = 0;
+        return;
+    }
+    rb_load();
+}
+
+/* after the confirmed ExecuteGame of a network tick (frame = the frame it used) */
+void rb_tick_end(DWORD frame, BOOL exiting)
+{
+    if (exiting || !rb_active()) { g_have = 0; return; }
+    BYTE *game = G_GAME;
+    if (!ses_is_host() && !ses_lead()) ses_set_lead(2);         /* clients: inputs aimed 2 frames ahead to start with */
+    int lead = ses_is_host() ? 0 : ses_lead();
+    int p = lead + g_runahead;
+    if (p <= 0) return;
+    long long t0 = us_now();
+    if (!rb_save()) return;
+    long long t1 = us_now();
+    int np = game[GAME_NPLAYERS];
+    if (np > 6) np = 6;
+    pred_compare(frame, game, np);
+    BYTE *local = *(BYTE **)(game + GAME_LOCAL_PL);
+    DWORD in[6];
+    BYTE *pl[6];
+    for (int i = 0; i < np; i++) { pl[i] = *(BYTE **)(game + GAME_PLAYERS + 4 * i); in[i] = pl[i] ? *(DWORD *)(pl[i] + PL_INPUT) & ~PACE_KEYEV : 0; }
+    g_rb_predicting = 1;
+    for (int k = 1; k <= p; k++) {
+        DWORD mine = g_local_last;
+        if (lead && !ses_sent_input(frame + k, &mine)) mine = g_local_last;
+        for (int i = 0; i < np; i++) if (pl[i]) *(DWORD *)(pl[i] + PL_INPUT) = pl[i] == local ? mine & ~PACE_KEYEV : in[i];
+        ((Execute_t)A_EXECUTE)();
+    }
+    g_rb_predicting = 0;
+    pred_record(frame + p, game, np);
+    g_predicted = 1; g_pred_game = game; g_pred_changes = g_alloc_changes;
+    g_pred_rng = G_RNG; g_pred_count = G_RNG ? *(DWORD *)G_RNG : 0;
+    long long t2 = us_now();
+    g_ps.ticks++; g_ps.predicted += p; if ((DWORD)p > g_ps.max_p) g_ps.max_p = p;
+    g_ps.pred_us += t2 - t1; g_ps.total_us += t2 - t0;
+    static DWORD last;
+    DWORD now = GetTickCount();
+    if (!last) last = now;
+    if (now - last >= 10000 && g_ps.ticks) {
+        gl_log("rollback: %lu ticks, %lu.%lu predicted per tick (max %lu, lead %d, run-ahead %d), predicting %lld us, save+predict %lld us per tick, restore avg %lld us (%lu pages), dropped %lu, state %.2f MB",
+               (unsigned long)g_ps.ticks, (unsigned long)(g_ps.predicted / g_ps.ticks), (unsigned long)(g_ps.predicted * 10 / g_ps.ticks % 10),
+               (unsigned long)g_ps.max_p, lead, g_runahead, g_ps.pred_us / g_ps.ticks, g_ps.total_us / g_ps.ticks,
+               g_st.restores ? g_st.restore_us / g_st.restores : 0, (unsigned long)(g_st.restores ? g_st.pages / g_st.restores : 0),
+               (unsigned long)g_ps.discards, g_total / 1048576.0);
+        if (g_pe.local_n || g_pe.n)
+            gl_log("rollback: predicted vs confirmed ped positions: own %lu checks, %lu exact, avg %.0f max %ld; others %lu checks, %lu exact, avg %.0f max %ld (Fix16, 16384 = a block)",
+                   (unsigned long)g_pe.local_n, (unsigned long)g_pe.local_exact, g_pe.local_n ? g_pe.local_sum / g_pe.local_n : 0.0, (long)g_pe.local_max,
+                   (unsigned long)g_pe.n, (unsigned long)g_pe.exact, g_pe.n ? g_pe.sum / g_pe.n : 0.0, (long)g_pe.max);
+        memset(&g_pe, 0, sizeof g_pe);
+        memset(&g_ps, 0, sizeof g_ps); memset(&g_st, 0, sizeof g_st);
+        last = now;
+    }
+}
+
+/* the game left the network game loop with a predicted state: put the confirmed one back */
+void rb_drop(void)
+{
+    if (g_predicted && G_GAME == g_pred_game && G_RNG == g_pred_rng && G_RNG && *(DWORD *)G_RNG == g_pred_count && g_alloc_changes == g_pred_changes) rb_load();
+    g_predicted = 0; g_have = 0;
+}
+
+/* GTA2_ROLLBACK (0 off, 1 on, 2 clients only), else the "Instant controls online" switch (GTA2 Manager, Video tab) */
+int rb_setting(void)
+{
+    char v[16];
+    if (GetEnvironmentVariableA("GTA2_ROLLBACK", v, sizeof v)) return atoi(v);
+    return portreg_get_own("Rollback", ROLLBACK_DEFAULT) ? 1 : 0;
+}
+
 void rollback_init(void)
 {
     char v[16];
@@ -325,7 +471,10 @@ void rollback_init(void)
     char exe[MAX_PATH];
     GetModuleFileNameA(NULL, exe, sizeof exe);
     const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
-    if (_stricmp(base, "gta2.exe")) { g_on = 0; return; }
+    if (_stricmp(base, "gta2.exe")) { g_mode = 0; return; }
+    g_mode = rb_setting();
+    if (GetEnvironmentVariableA("GTA2_RUNAHEAD", v, sizeof v)) g_runahead = atoi(v) < 0 ? 0 : atoi(v) > 2 ? 2 : atoi(v);
+    if (g_mode > 0) gl_log("rollback: prediction on%s (run-ahead %d)", g_mode == 2 ? " for clients" : "", g_runahead);
     if (GetEnvironmentVariableA("GTA2_RB_PROOF", v, sizeof v) && atoi(v) > 0) g_proof = atoi(v) > 16 ? 16 : atoi(v);
     g_proof_client_only = GetEnvironmentVariableA("GTA2_RB_PROOF_CLIENT", v, sizeof v) && v[0] == '1';
     /* the ownership hooks go in always (cheap): gta2.exe's CRT starts after this DLL */

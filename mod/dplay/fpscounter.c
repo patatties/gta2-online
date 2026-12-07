@@ -126,7 +126,7 @@ static void __fastcall hud_hook(void *hud, void *edx)
     draw();
 }
 
-static void count_tick(void) { InterlockedIncrement(&g_ticks); }
+static void count_tick(void) { if (!g_rb_predicting) InterlockedIncrement(&g_ticks); }   /* real ticks only */
 
 void fpscounter_init(void)
 {

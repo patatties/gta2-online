@@ -373,7 +373,7 @@ static BOOL g_pace;                           /* this game: the host makes every
 static BOOL pace_wanted(void);
 static void hp_reset(void);
 static void hp_host_frame(void);
-static void hp_on_input(int peer, DWORD frame, DWORD value);
+static void hp_on_input(int peer, DWORD frame, DWORD value, DWORD target);
 static BOOL pace_keep_in(DPID to, const BYTE *d, DWORD n);
 static DWORD hp_heard(int idx);
 static void hp_forget(int idx);
@@ -971,8 +971,8 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
                 return;
             }
             if (type == M_INPUT) {                          /* host-paced: a client's input for its next frames */
-                DWORD f = r_u32(&r), v = r_u32(&r);
-                if (!r.bad) hp_on_input(peer, f, v);
+                DWORD f = r_u32(&r), v = r_u32(&r), target = r.at + 4 <= r.n ? r_u32(&r) : 0;   /* target: rollback.c clients */
+                if (!r.bad) hp_on_input(peer, f, v, target);
                 LeaveCriticalSection(&S.lock);
                 return;
             }
@@ -2084,7 +2084,7 @@ BOOL ses_replay_input(DWORD frame, DWORD *input)
  * silent for 10 s has left (the watchdog, like the classic 4 s without input). */
 #define PACE_KEYEV 0x3FF000u                   /* scan code bits 12..20 + key down 0x200000: one frame only */
 static struct {
-    DWORD q[32]; int nq;                      /* inputs not used yet, oldest first */
+    DWORD q[32], qt[32]; int nq;              /* inputs not used yet, oldest first, and the frame each is for (0: next) */
     DWORD cur; BOOL have;                     /* the input of the last frame made for the place */
     DWORD gen;                                /* the last frame made */
     DWORD heard, cframe;                      /* when its last input came, and the client's frame then */
@@ -2123,14 +2123,14 @@ static int hp_place(int p, DPID *id, BOOL live)
 }
 
 /* host (lock held): a client's input (its frame `frame`) */
-static void hp_on_input(int peer, DWORD frame, DWORD value)
+static void hp_on_input(int peer, DWORD frame, DWORD value, DWORD target)
 {
     if (!g_pace) return;
     int idx = hp_place(peer, NULL, FALSE);
     if (idx <= 0) return;
     typeof(g_hp[0]) *P = &g_hp[idx];
-    if (P->nq == 32) { memmove(P->q, P->q + 1, 31 * sizeof *P->q); P->nq--; }
-    P->q[P->nq++] = value;
+    if (P->nq == 32) { memmove(P->q, P->q + 1, 31 * sizeof *P->q); memmove(P->qt, P->qt + 1, 31 * sizeof *P->qt); P->nq--; }
+    P->qt[P->nq] = target; P->q[P->nq++] = value;
     P->heard = GetTickCount(); P->cframe = frame;
 }
 
@@ -2140,9 +2140,11 @@ static void hp_make(int idx, DPID id, DWORD f, DWORD now)
     typeof(g_hp[0]) *P = &g_hp[idx];
     if (P->have && (LONG)(f - P->gen) <= 0) return;               /* never twice */
     if (!P->heard) P->heard = now;                                /* live from now: the watchdog counts from here */
-    while (P->nq > 1 && !(P->q[0] & PACE_KEYEV)) { memmove(P->q, P->q + 1, --P->nq * sizeof *P->q); }   /* newest wins */
+    int due = 0;                                                  /* inputs meant for this frame or earlier (rollback.c clients aim at a frame ahead) */
+    while (due < P->nq && (LONG)(P->qt[due] - f) <= 0) due++;
+    while (due > 1 && !(P->q[0] & PACE_KEYEV)) { memmove(P->q, P->q + 1, --P->nq * sizeof *P->q); memmove(P->qt, P->qt + 1, P->nq * sizeof *P->qt); due--; }   /* newest wins */
     DWORD v;
-    if (P->nq) { v = P->q[0]; memmove(P->q, P->q + 1, --P->nq * sizeof *P->q); }
+    if (due) { v = P->q[0]; memmove(P->q, P->q + 1, --P->nq * sizeof *P->q); memmove(P->qt, P->qt + 1, P->nq * sizeof *P->qt); }
     else { v = P->have && now - P->heard < 500 ? P->cur & ~PACE_KEYEV : 0; P->repeated++; }
     BOOL expl = !P->have || f != P->gen + 1 || v != P->cur;       /* 09 repeats the previous frame's input */
     BYTE m[6] = { 0x09, (BYTE)f };
@@ -2199,6 +2201,38 @@ static void pace_restore(void)
     g_pace_saved = 0;
 }
 
+/* ---- rollback.c clients: input aimed at a frame ahead ("lead"), so the host uses it exactly at the frame the
+ * client already showed it in (prediction). The lead follows the round trip: it grows while inputs come too late
+ * (the host's frame for that target does not carry what we sent) and shrinks again after 10 s without a miss. */
+static int g_lead;                            /* frames ahead; 0 = off (inputs for the next frame, as before) */
+static DWORD g_sent[64], g_sent_f[64];        /* what was sent for target frame t (index t & 63) */
+static DWORD g_lead_miss, g_lead_frames, g_lead_clean, g_lead_hold = 750, g_lead_lowered;
+void ses_set_lead(int lead) { g_lead = lead < 0 ? 0 : lead > 8 ? 8 : lead; }
+int ses_lead(void) { return g_lead; }
+BOOL ses_sent_input(DWORD target, DWORD *v)
+{
+    if (!g_lead || g_sent_f[target & 63] != target) return FALSE;
+    *v = g_sent[target & 63];
+    return TRUE;
+}
+static void lead_check(DWORD frame, DWORD echo)
+{
+    if (!g_lead || g_sent_f[frame & 63] != frame) return;
+    if ((g_sent[frame & 63] ^ echo) & 0xFFF) g_lead_miss++;
+    if (++g_lead_frames < 25) return;
+    if (g_lead_miss) {
+        if (g_lead_lowered && g_lead_lowered < 75 && g_lead_hold < 7500) g_lead_hold *= 2;   /* lowering it failed: wait longer next time */
+        g_lead_lowered = 0;
+        if (g_lead < 8) { g_lead++; gl_log("rollback: input lead %d frames (%lu of the last %lu inputs came too late)", g_lead, g_lead_miss, g_lead_frames); }
+        g_lead_clean = 0;
+    } else if ((g_lead_clean += g_lead_frames) >= g_lead_hold && g_lead > 1) {
+        g_lead--; g_lead_clean = 0; g_lead_lowered = 1;
+        gl_log("rollback: input lead %d frames (no late input for %lu s)", g_lead, (unsigned long)(g_lead_hold / 25));
+    }
+    if (g_lead_lowered) g_lead_lowered += 25;
+    g_lead_miss = g_lead_frames = 0;
+}
+
 /* slots.c, client's game thread: its input for `frame` in a host-paced game: `real` goes to the host, the input
  * is what the host made of it (TRUE); FALSE when not host-paced (or catching up: ses_replay_input) */
 BOOL ses_live_input(DWORD frame, DWORD real, DWORD *input)
@@ -2206,7 +2240,11 @@ BOOL ses_live_input(DWORD frame, DWORD real, DWORD *input)
     EnterCriticalSection(&S.lock);
     BOOL on = g_pace && !S.host && S.open && S.host_peer >= 0 && dyn_on() && frame >= 1 && !g_pace_gave_up &&
               (!g_dropin || (g_handover && frame >= g_handover));
-    if (on) { WBuf b = w_begin(M_INPUT); w_u32(&b, frame); w_u32(&b, real); net_send(S.host_peer, b.p, b.n); free(b.p); }
+    if (on) {
+        WBuf b = w_begin(M_INPUT); w_u32(&b, frame); w_u32(&b, real);
+        if (g_lead) { DWORD t = frame + g_lead; w_u32(&b, t); g_sent[t & 63] = real; g_sent_f[t & 63] = t; }   /* rollback.c */
+        net_send(S.host_peer, b.p, b.n); free(b.p);
+    }
     LeaveCriticalSection(&S.lock);
     if (!on) {
         if (g_pace && g_pace_gave_up && !S.host) { *input = 0; return TRUE; }
@@ -2218,6 +2256,7 @@ BOOL ses_live_input(DWORD frame, DWORD real, DWORD *input)
         if (frame < g_nhist) {
             *input = g_hist[frame];
             DWORD backlog = g_nhist - 1 - frame;
+            lead_check(frame, *input);
             LeaveCriticalSection(&S.lock);
             pace_speed(backlog);
             return TRUE;
@@ -2514,3 +2553,11 @@ BOOL ses_is_local(DPID id)
 /* rollback.c: this machine hosts the session; host-paced lockstep is on */
 BOOL ses_is_host(void) { return S.host; }
 BOOL ses_host_paced(void) { return g_pace; }
+/* rollback (fps.c): would the input step for `frame` find the host's frame (no wait)? TRUE when not a waiting client */
+BOOL ses_input_ready(DWORD frame)
+{
+    EnterCriticalSection(&S.lock);
+    BOOL wait = g_pace && !S.host && S.open && S.host_peer >= 0 && !g_pace_gave_up && !g_dropin && frame >= g_nhist;
+    LeaveCriticalSection(&S.lock);
+    return !wait;
+}

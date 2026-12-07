@@ -41,6 +41,7 @@ static int st_fps(char *o, size_t c)
     return 0;
 }
 static int st_steam(char *o, size_t c) { return st_set(o, c, steam_present() ? "On" : "Steam not running"); }
+static int st_rollback(char *o, size_t c) { int m = rb_setting(); return st_set(o, c, m == 1 ? "On" : m ? "On (clients only)" : "Off"); }
 static int st_dropin(char *o, size_t c) { return st_set(o, c, ses_dropin_on() ? "On" : "Off (GTA2_DROPIN=0)"); }
 static int st_version(char *o, size_t c) { return st_set(o, c, GTA2_VERSION); }
 static int st_update(char *o, size_t c) { update_status(o, c); return 0; }
@@ -66,7 +67,8 @@ static const Row g_rows[] = {
     { "Password-protected games", "Set a password and only your friends get in.", NULL },
     { "LAN parties", "Games on the local network show up by themselves.", NULL },
     { "Start with any number of players", "No waiting for a full map: start with whoever is there.", NULL },
-    { "Less lag", "Faster network code: less delay between players.", NULL },
+    { "Less lag", "Faster network code: your keys reach the game a whole tick sooner than in the original, for the host and for every other player.", NULL },
+    { "Instant controls", "Your character and car react the moment you press a key, even far from the host: your PC plays a few ticks ahead and quietly corrects itself when the other players' moves arrive (rollback netcode). Switch: Video tab.", st_rollback },
 
     { NULL, "Single player" },
     { "All levels unlocked", "All three districts and their bonus stages are open from the start.", NULL },

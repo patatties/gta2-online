@@ -543,6 +543,8 @@ static void __fastcall player_ped_hook(void *thread, void *edx, BYTE *cmd)
     ((Fn1)A_PLAYER_PED)(thread, cmd);
 }
 
+static void inlat_sample(DWORD v);
+
 /* replaces `call read local input` at 0x462778 (ecx = 0x5ECAC8) in the network step */
 static DWORD __fastcall read_input_hook(void *keys, void *edx)
 {
@@ -554,8 +556,45 @@ static DWORD __fastcall read_input_hook(void *keys, void *edx)
     g_in_last = f;
     DWORD rec;
     if (ses_replay_input(f, &rec)) return rec;           /* drop-in catch-up: the place's recorded input */
+    inlat_sample(v);
+    rb_local_input(v);
     if (ses_live_input(f, v, &rec)) return rec;          /* host-paced: what the host made of our input */
     return v;
+}
+
+/* ---- tests (GTA2_TEST=1 + GTA2_TEST_INPUTLAT=1): how long a change of the local buttons (low 12 bits) takes from
+ * being read to being in the local player's input word right before ExecuteGame. One log line per change. */
+static int g_inlat = -1;
+static struct { DWORD v; LARGE_INTEGER t; } g_iq[64];
+static int g_niq;
+static DWORD g_iq_last = 0xFFFFFFFF, g_io_last = 0xFFFFFFFF;
+static void inlat_sample(DWORD v)
+{
+    if (g_inlat < 0) { char e[4]; g_inlat = GetEnvironmentVariableA("GTA2_TEST", e, sizeof e) && e[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_INPUTLAT", e, sizeof e) && e[0] == '1'; }
+    if (!g_inlat || (v & 0xFFF) == g_iq_last) return;
+    g_iq_last = v & 0xFFF;
+    if (g_niq == 64) { memmove(g_iq, g_iq + 1, 63 * sizeof *g_iq); g_niq--; }
+    g_iq[g_niq].v = v & 0xFFF;
+    QueryPerformanceCounter(&g_iq[g_niq].t);
+    g_niq++;
+}
+void inlat_observe(void)
+{
+    BYTE *game = G_GAME, *pl = game && g_inlat > 0 ? *(BYTE **)(game + GAME_LOCAL_PL) : NULL;
+    if (!pl) return;
+    DWORD u = *(DWORD *)(pl + PL_INPUT) & 0xFFF;
+    if (u == g_io_last) return;
+    g_io_last = u;
+    for (int i = 0; i < g_niq; i++) {
+        if (g_iq[i].v != u) continue;
+        LARGE_INTEGER now, fr;
+        QueryPerformanceCounter(&now); QueryPerformanceFrequency(&fr);
+        DWORD us = (DWORD)((now.QuadPart - g_iq[i].t.QuadPart) * 1000000 / fr.QuadPart);
+        gl_log("inputlat: buttons %03lX read -> used %lu.%lu ms", (unsigned long)u, (unsigned long)(us / 1000), (unsigned long)(us % 1000 / 100));
+        memmove(g_iq, g_iq + i + 1, (g_niq - i - 1) * sizeof *g_iq);
+        g_niq -= i + 1;
+        return;
+    }
 }
 
 void slots_init(void)
@@ -575,3 +614,5 @@ void slots_init(void)
     } else gl_log("slots: unknown end screen code, unplayed places stay listed");
     gl_log("slots: dynamic player slots on (6 places, empty places without a ped)");
 }
+
+DWORD slots_last_frame(void) { return g_in_last; }

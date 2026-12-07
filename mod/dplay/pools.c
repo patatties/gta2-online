@@ -59,6 +59,7 @@ static int free_count_in(BYTE *pool, int next_ofs, DWORD size)
 
 static void pools_tick(void)
 {
+    if (g_rb_predicting) return;                 /* monitor of real ticks only */
     static DWORD n;
     static int low[MON], high[MON], init;
     if (!init) { for (int i = 0; i < MON; i++) low[i] = 1 << 30; init = 1; }

@@ -77,6 +77,7 @@ void fps_init(void);
 #define G_MIN_FRAMERATE (*(volatile BYTE *)0x673598)   /* frame skipping */
 #define G_FPSCOUNTER    (*(void *volatile *)0x671E9C)
 #define G_GAME          (*(BYTE *volatile *)0x5EB4FC)
+#define G_RNG           (*(BYTE *volatile *)0x5E8108)   /* +0: tick counter, 0 in a new game */
 
 #define GAME_DRAW_PLAYER 0x1C          /* Player* */
 #define PLAYER_VIEW_CAM  0x14C         /* Camera, 0xBC bytes */
@@ -105,6 +106,8 @@ typedef BYTE (__thiscall *DpRecv_t)(void *, void *, void *, void *, void *);
 
 /* ---- state ---- */
 static int g_on;                       /* interpolation active (single player) */
+static int g_late_input;               /* network games: input step right before the tick (GTA2_LATEINPUT) */
+static int g_rb_hold;                  /* rollback.c: confirmed state put back, prediction not run yet: no draws */
 static int g_net_on;                   /* network calls patched: interpolation in network games too */
 static int g_in_recv;                  /* inside the blocking receive 0x462140 of a network tick */
 static DWORD g_net_deadline;           /* network: timeGetTime() at which the next tick is due */
@@ -136,7 +139,7 @@ static long long g_render_cost = 2000;  /* the same without the time inside the 
 static long long g_flip_us;            /* time inside the flip during the current draw */
 static long long g_vsync_backoff_until;
 static int g_flip_hooked;
-static struct { DWORD ticks, draws, extra, sleeps, sprites, snaps, misses, late, recv_draws, skipped, backoffs; long long draw_max, recv_us, flip_us; } g_st;
+static struct { DWORD ticks, draws, extra, sleeps, sprites, snaps, misses, late, recv_draws, skipped, backoffs, nd_extra, nd_time; long long nd_to, prewait_us; long long draw_max, recv_us, flip_us; } g_st;
 static long long g_st_start;
 
 static long long now_us(void)
@@ -313,9 +316,11 @@ static void stats(void)
            (unsigned long)(g_st.draws ? g_st.flip_us / g_st.draws : 0), (unsigned long)g_draw_cost, (unsigned long)g_render_cost,
            g_st.backoffs, g_st.sprites, g_st.snaps, g_st.misses);
     if (G_NETGAME && G_GAME)
-        gl_log("fps: network: frame %d ms, tick interval %lu us, waiting for players %lu ms/s, draws while waiting %lu, per-tick draws skipped %lu",
+        gl_log("fps: network: frame %d ms, tick interval %lu us, waiting for players %lu ms/s, draws while waiting %lu, per-tick draws skipped %lu, "
+               "no extra draw: catch-up %lu, too close to the tick %lu (avg %ld ms to go), rollback wait for the host %lu ms/s",
                ((FrameMs_t)A_FRAMEMS)(G_GAME), (unsigned long)g_net_period, (unsigned long)(g_st.recv_us / ms),
-               g_st.recv_draws, g_st.skipped);
+               g_st.recv_draws, g_st.skipped, g_st.nd_extra, g_st.nd_time,
+               g_st.nd_time ? (long)(g_st.nd_to / g_st.nd_time) : 0L, (unsigned long)(g_st.prewait_us / ms));
 #undef PER_S10
     memset(&g_st, 0, sizeof g_st);
     g_st_start = t;
@@ -401,8 +406,10 @@ static int net_extra_ok(void)          /* extra draws allowed (not during drop-i
 /* an extra draw if one is due; the next tick is due at g_net_deadline (timeGetTime ms) */
 static int net_try_draw(int in_recv)
 {
+    if (g_rb_hold) return 0;
     long long t = now_us();
-    if (t - g_draw_start < g_draw_us - 500 || !net_extra_ok()) return 0;
+    if (t - g_draw_start < g_draw_us - 500) return 0;
+    if (!net_extra_ok()) { g_st.nd_extra++; return 0; }
     long to_tick = (long)(g_net_deadline - timeGetTime());
     /* the draw must end before the tick is due; once we are late anyway (waiting for the other players'
        messages), one draw per draw interval keeps the picture moving */
@@ -411,6 +418,8 @@ static int net_try_draw(int in_recv)
         if (in_recv) g_st.recv_draws++;
         return 1;
     }
+    g_st.nd_time++;
+    g_st.nd_to += to_tick;
     return 0;
 }
 
@@ -430,6 +439,7 @@ static void __cdecl net_tick_draw(void)
         g_st.draws++;
         return;
     }
+    if (g_rb_hold) { g_st.skipped++; return; }   /* rollback: the state is behind the picture until the prediction runs */
     if (now_us() - g_draw_start < g_draw_us - 500) { g_st.skipped++; return; }   /* drawn very recently */
     draw_blended(0);
 }
@@ -467,6 +477,35 @@ static BOOL __cdecl net_run_frame(void)
 
     if (time >= G_NEXT_TICK) {
         if ((long)(time - G_NEXT_TICK) > 2) g_st.late++;        /* tick started more than 2 ms late */
+        /* late input step: the inputs of the next tick are read, sent and received right before that tick instead
+           of right after the previous one (40 ms earlier). The calls stay in the same order (ExecuteGame, input
+           step, ExecuteGame, ...): the very first tick of a game still has no input step before it. */
+        static BYTE *li_game; static DWORD li_execs, li_last_count; static BOOL li_late;
+        DWORD count = G_RNG ? *(DWORD *)G_RNG : 0;
+        if (G_GAME != li_game || (count == 0 && li_last_count != 0)) { li_game = G_GAME; li_execs = 0; }   /* a new game */
+        li_last_count = count;
+        if (li_execs == 0)                 /* decided once per game: switching mid-game would change the call order */
+            li_late = g_late_input == 1 || (g_late_input == 2 && !ses_is_host()) || rb_wanted();
+        BOOL want_late = li_late;
+        BOOL rb = li_execs > 0 && want_late && rb_active();   /* rollback.c: predict after this tick */
+        if (rb) {                          /* a client waits for the host's frame here, while the predicted picture */
+            long long w0 = now_us();       /* can still be drawn (not after the restore below: no draws there) */
+            DWORD nf = slots_last_frame() + 1;
+            while (!ses_input_ready(nf) && now_us() - w0 < 500000) {
+                net_try_draw(1);
+                Sleep(1);
+            }
+            g_st.prewait_us += now_us() - w0;
+        }
+        if (li_execs > 0 && want_late) { rb_tick_start(); g_rb_hold = rb; }   /* the last tick may have left a predicted state */
+        BOOL late_in = want_late && li_execs > 0;
+        BOOL first_late = want_late && li_execs == 0;   /* first tick: no input step at all */
+        li_execs++;
+        if (late_in) {
+            g_net_deadline = time + ((FrameMs_t)A_FRAMEMS)(G_GAME);
+            ((Void_t)A_INPUTS)();
+        }
+        inlat_observe();                                           /* tests: GTA2_TEST_INPUTLAT */
         if (rb_proof()) rb_proof_tick(g_tick);                     /* tests: made-up ticks, undone (rollback.c) */
         exit_requested = ((Execute_t)A_EXECUTE)() & 0xFF;
         long long t = now_us();
@@ -477,9 +516,14 @@ static BOOL __cdecl net_run_frame(void)
         g_tick++;
         g_tick_time = t;
         g_st.ticks++;
-        cam_record();
+        if (rb) { rb_tick_end(slots_last_frame(), exit_requested); g_rb_hold = 0; }   /* saved, P ticks predicted */
+        else if (g_rb_hold) g_rb_hold = 0;
+        cam_record();                        /* rollback: the predicted camera */
+        if (rb && now_us() - g_draw_start >= g_draw_us - 500) draw_blended(0);   /* the per-tick draw (the one in the input step was skipped) */
         g_net_deadline = time + frame_ms;    /* what the game sets below (unless 0x4626D0 changes the period) */
-        ((Void_t)A_INPUTS)();                /* inputs, send, draw (net_tick_draw), receive (net_receive) */
+        if (!late_in && !first_late) {
+            ((Void_t)A_INPUTS)();            /* inputs, send, draw (net_tick_draw), receive (net_receive) */
+        }
         G_NEXT_TICK = time + ((FrameMs_t)A_FRAMEMS)(G_GAME);
         g_net_deadline = G_NEXT_TICK;
     } else {
@@ -598,9 +642,10 @@ void fps_init(void)
         patch_call(A_CALL_NETRECV, A_NETRECV, (void *)net_receive, "network receive call");
         patch_call(A_CALL_DPRECV, A_DPRECV, (void *)recv_poll, "network message poll call");
         g_net_on = 1;
+        g_late_input = GetEnvironmentVariableA("GTA2_LATEINPUT", v, sizeof v) ? atoi(v) : 1;   /* default on; 0 off, 2 (tests): clients only */
     } else gl_log("fps: network calls differ, network games keep the original loop");
     patch_call(A_CALL_RUNFRAME, A_RUNFRAME, (void *)fps_run_frame, "RunGameFrame call");
     g_on = 1;
     gl_log("fps: interpolated drawing on, target %d fps (simulation unchanged: 30 ticks/s in single player, "
-           "network games at their own rate; network games: %s)", target, g_net_on ? "on" : "off");
+           "network games at their own rate; network games: %s%s)", target, g_net_on ? "on" : "off", g_late_input ? ", input step right before the tick" : "");
 }

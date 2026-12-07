@@ -33,6 +33,7 @@ This project contains none of Rockstar's files.
 - **Join a running game:** while a game has a free place it stays in the game list. A late joiner's game catches up with the match in a few seconds (keys do nothing until then), then the new player's character appears at the place's start point, with the player's own name.
 - **Leave any time:** a player who quits, closes the game or loses the connection is taken out of the game a moment later on every PC (a hanging PC after 4 seconds without input); the others play on and the place is free for the next joiner. Only the host leaving still ends the game for everyone.
 - **Game password:** a *Password* field in *Network GTA2* keeps a game (also a public Steam game) to the friends who know it.
+- **Less lag:** every PC reads the keys right before each game tick instead of a whole tick (40 ms) earlier. **Instant controls online** (GTA2 Manager, Video tab) goes further: your own game runs a few ticks ahead with a guess of the other players' keys, so your character and car react at once, also far from the host, and it corrects itself quietly when their real keys arrive (rollback netcode). The match itself stays the same on every PC.
 - Random legendary criminal as your player name until you type your own.
 
 **Tidy and portable**
@@ -100,7 +101,8 @@ and `gta2-settings.ini` stay.
   (no character) until someone joins the running game. Anyone can leave at any time; their place becomes
   free again. If the host leaves, the game ends for everyone.
 - GTA2 multiplayer is lockstep: every PC computes the whole game. The host sets the pace: it never waits
-  for a slow player, whose own keys simply react a round trip later (host-paced lockstep, since 0.4.1).
+  for a slow player, whose own keys simply react a round trip later (host-paced lockstep, since 0.4.1). With
+  *Instant controls online* those keys show at once: the game predicts ahead and rolls back on a wrong guess.
 
 ## Problems
 

@@ -29,7 +29,21 @@ BOOL rb_load(void);
 int rb_proof(void);
 BOOL ses_is_host(void);                 /* session.c */
 BOOL ses_host_paced(void);
+BOOL ses_input_ready(DWORD frame);
+void ses_set_lead(int lead);             /* session.c, rollback.c clients: input aimed this many frames ahead */
+int ses_lead(void);
+BOOL ses_sent_input(DWORD target, DWORD *v);
 void rb_proof_tick(DWORD tick);
+void inlat_observe(void);               /* slots.c, tests (GTA2_TEST_INPUTLAT): key change sampled -> used */
+int rb_active(void);                    /* rollback.c: prediction runs in this network game */
+int rb_wanted(void);
+#define ROLLBACK_DEFAULT 0          /* "Instant controls online" when never switched (managerui.c, rollback.c) */
+int rb_setting(void);
+void rb_tick_start(void);
+void rb_tick_end(DWORD frame, BOOL exiting);
+void rb_drop(void);
+void rb_local_input(DWORD v);
+DWORD slots_last_frame(void);          /* slots.c: the frame of the last input read (network step) */
 void gl_log_folder_apply(void);         /* main.c: log to the LogFolder setting (GTA2 Manager), else the default */
 const char *gl_log_default_dir(void);
 

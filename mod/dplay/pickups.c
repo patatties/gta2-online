@@ -222,6 +222,7 @@ static void loose_scan(BYTE *pool, int count, BOOL first)
 
 static void pickups_tick(void)
 {
+    if (g_rb_predicting) return;                 /* monitor of real ticks only */
     BYTE *pool = G_GENPOOL;
     static DWORD ticks;
     static BOOL listed;

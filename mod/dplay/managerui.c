@@ -114,11 +114,13 @@ static void video_layout(HWND p)
 #define ID_SW_TEX 0x7A32
 #define ID_SW_GAME 0x7A33
 #define ID_SW_FPSCOUNT 0x7A34
+#define ID_SW_RB 0x7A35
 static const struct { int id; const char *text, *setting; int def; } g_switches[] = {
     { ID_SW_FPS, "60 fps drawing", "Smooth60fps", 1 },
     { ID_SW_TEX, "Smoother textures", "SmoothTextures", 1 },
     { ID_SW_GAME, "2027 gameplay", "Gameplay2027", 1 },
     { ID_SW_FPSCOUNT, "FPS counter", "FpsCounter", 0 },
+    { ID_SW_RB, "Instant controls online", "Rollback", ROLLBACK_DEFAULT },
 };
 
 /* Log folder: where gta2-online.log goes (setting LogFolder in our key; empty = next to the settings).
