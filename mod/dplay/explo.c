@@ -24,7 +24,7 @@
  *      the HUD, the sources of this frame are merged into at most MAX_LIGHTS lights and each is drawn as a soft
  *      round light that brightens what is under it in proportion to its own colour (blend DESTCOLOR/ONE: dark stays
  *      dark, lit surfaces glow orange), flickering a little. No ray tracing: a few quads a frame.
- *   4. The glowing tip of the idling player's cigarette (a 1x1 red sprite, base+3) casts a small dim red light on the
+ *   4. The glowing tip of the idling player's cigarette (a 1x1 red sprite, base+3), where not covered by the ped, casts a small dim red light on the
  *      ground around it, in every frame the tip is drawn: the glow comes and goes with the tip.
  *   5. Headlights: a cone of light ahead of each front lamp of a car with its lights on, Dusk full, Noon soft (see
  *      "headlights" below). On even with "Smoother textures" off; GTA2_HEADLIGHTS=0 turns it off.
@@ -89,13 +89,14 @@ typedef void *(__thiscall *Explode_t)(void *, LONG, LONG, LONG, int, int, int);
 typedef void (__fastcall *ThisNoArgs)(void *, void *);
 
 BYTE *g_explo_spr;               /* the sprite Sprite::Draw is drawing (set by the stub) */
-static BOOL g_on, g_lights_on;
+static BOOL g_on, g_lights_on, g_sprlog;
+static DWORD g_qseq;             /* sprite quads drawn so far: which of two was drawn last */
 static int g_uploading;
 static volatile DWORD g_tick;
 static int g_test_kinds[8], g_test_n, g_test_i RB_STATE, g_test_dx = 2, g_test_burn;
 static DWORD g_ctick RB_STATE;          /* ticks, rollback state (restored with the game): the test events below */
 static DWORD g_hud_next;         /* what the Hud::DrawGui call went to before us */
-static struct { DWORD quads, faded, ours, misses, lights, srcs, embers, burning; } g_st;
+static struct { DWORD quads, faded, ours, misses, lights, srcs, embers, burning, hidden; } g_st;
 
 int explo_uploading(void) { return g_uploading; }
 
@@ -486,7 +487,7 @@ static void *pic_tex(int set, int f)
 
 #define MAX_SRC     256
 #define MAX_LIGHTS  24
-typedef struct { float x, y, r, i, m; int ember; } Light;   /* centre, fire size, strength, reach in fire sizes;
+typedef struct { float x, y, r, i, m; int ember; float bx0, by0, bx1, by1; DWORD seq; } Light;   /* centre, fire size, strength, reach in fire sizes;
                                                              * ember: 1 a cigarette tip (small steady red glow),
                                                              * 2 a burning person (a bright torch) */
 static Light g_src[MAX_SRC];                     /* this frame's fire */
@@ -513,9 +514,9 @@ static void add_source(const Vert *v, float strength, float reach)
 
 /* the glowing tip of the player's cigarette (idle animation): a 1-texel red sprite; it lights the ground around it
  * exactly while it is drawn, so the glow comes and goes with the tip */
-static void add_ember(const Vert *v, int tex_w)
+static void add_ember(const Vert *v, int tex_w, float strength)
 {
-    if (g_nsrc >= MAX_SRC) return;
+    if (g_nsrc >= MAX_SRC || strength <= 0.05f) return;
     float x0 = v[0].x, x1 = v[0].x, y0 = v[0].y, y1 = v[0].y;
     for (int i = 1; i < 4; i++) {
         if (v[i].x < x0) x0 = v[i].x;
@@ -529,7 +530,8 @@ static void add_ember(const Vert *v, int tex_w)
     if (rad < 18) rad = 18;
     if (rad > 220) rad = 220;
     Light *l = &g_src[g_nsrc++];
-    l->x = (x0 + x1) / 2; l->y = (y0 + y1) / 2; l->r = rad; l->i = 1; l->m = 1; l->ember = 1;
+    l->x = (x0 + x1) / 2; l->y = (y0 + y1) / 2; l->r = rad; l->i = strength > 1 ? 1 : strength; l->m = 1; l->ember = 1;
+    l->bx0 = x0; l->by0 = y0; l->bx1 = x1; l->by1 = y1; l->seq = g_qseq;
     g_st.embers++;
 }
 
@@ -575,11 +577,139 @@ static float flicker(float t, int k)
 
 /* the lights of this frame's fire, drawn over the finished world before the HUD (fires near the ground are drawn
  * between the map tiles, so a light drawn earlier would be covered); the light is brightest at the fire and fades out */
+/* the peds drawn this frame (sprite type 3): an ember under an opaque texel of one of them is hidden */
+#define MAX_PEDQ 1024
+typedef struct { Vert v[4]; BYTE *tex; DWORD seq; } PedQuad;      /* tex NULL: cigarette smoke (covers all its quad) */
+static PedQuad g_pedq[MAX_PEDQ];
+static int g_npedq;
+
+static int g_pedq_max, g_pedq_over;
+
+/* test (GTA2_TEST_SPRLOG=1): every sprite quad of the frame, to see what is drawn over the cigarette tip */
+typedef struct { float x0, y0, x1, y1; short type, num; int flags, tw, th; } AnyQuad;
+static AnyQuad g_anyq[2048];
+static int g_nanyq;
+
+static void note_any(BYTE *spr, int flags, BYTE *tex, const Vert *v)
+{
+    if (g_nanyq >= 2048 || !spr || !tex) return;
+    AnyQuad *a = &g_anyq[g_nanyq++];
+    a->x0 = a->x1 = v[0].x; a->y0 = a->y1 = v[0].y;
+    for (int i = 1; i < 4; i++) {
+        if (v[i].x < a->x0) a->x0 = v[i].x;
+        if (v[i].x > a->x1) a->x1 = v[i].x;
+        if (v[i].y < a->y0) a->y0 = v[i].y;
+        if (v[i].y > a->y1) a->y1 = v[i].y;
+    }
+    a->type = (short)*(int *)(spr + SPR_TYPE); a->num = *(short *)(spr + SPR_NUM); a->flags = flags;
+    a->tw = *(WORD *)(tex + TEX_W); a->th = *(WORD *)(tex + TEX_H);
+}
+
+static void note_ped(void *tex, const Vert *v)
+{
+    if (g_npedq >= MAX_PEDQ) { g_pedq_over++; return; }
+    PedQuad *p = &g_pedq[g_npedq++];
+    memcpy(p->v, v, sizeof p->v);
+    p->seq = g_qseq;
+    p->tex = tex;
+}
+
+/* is screen point (x, y) on an opaque texel of quad p? The quad is a parallelogram (v0, v1, v3), its u / v run
+ * linearly over it; normalised to the sprite's own range they give the texel, whatever the rotation or flip */
+static BOOL ped_covers(const PedQuad *p, float x, float y)
+{
+    const Vert *v = p->v;
+    float ax = v[1].x - v[0].x, ay = v[1].y - v[0].y, bx = v[3].x - v[0].x, by = v[3].y - v[0].y;
+    float det = ax * by - ay * bx;
+    if (det > -1e-3f && det < 1e-3f) return FALSE;
+    float dx = x - v[0].x, dy = y - v[0].y;
+    float s = (dx * by - dy * bx) / det, t = (ax * dy - ay * dx) / det;
+    if (s < 0 || s >= 1 || t < 0 || t >= 1) return FALSE;
+    if (!p->tex) return TRUE;                       /* the smoke puff in front of the tip */
+    float u = v[0].u + s * (v[1].u - v[0].u) + t * (v[3].u - v[0].u);
+    float w = v[0].v + s * (v[1].v - v[0].v) + t * (v[3].v - v[0].v);
+    float u0 = v[0].u, u1 = v[0].u, w0 = v[0].v, w1 = v[0].v;
+    for (int i = 1; i < 4; i++) {
+        if (v[i].u < u0) u0 = v[i].u;
+        if (v[i].u > u1) u1 = v[i].u;
+        if (v[i].v < w0) w0 = v[i].v;
+        if (v[i].v > w1) w1 = v[i].v;
+    }
+    if (u1 - u0 < 1e-6f || w1 - w0 < 1e-6f) return FALSE;
+    BYTE *t_ = p->tex, *page = *(BYTE **)(t_ + TEX_PAGE);
+    int tw = *(WORD *)(t_ + TEX_W), th = *(WORD *)(t_ + TEX_H);
+    if (!page || tw <= 0 || th <= 0 || tw > 256 || th > 256 || t_[TEX_X] + tw > 256) return FALSE;
+    int tx = (int)((u - u0) / (u1 - u0) * tw), ty = (int)((w - w0) / (w1 - w0) * th);
+    if (tx < 0) tx = 0;
+    if (tx >= tw) tx = tw - 1;
+    if (ty < 0) ty = 0;
+    if (ty >= th) ty = th - 1;
+    return page[(t_[TEX_Y] + ty) * 256 + t_[TEX_X] + tx] != 0;
+}
+
+/* does the tip show a red pixel? It is drawn over the ped, but it is often smaller than a pixel (at 640x480 about
+ * 0.7 px): it lights only the pixels whose centre (integer coordinates, top-left rule) lies in its box, and during the
+ * inhale its box often holds none. A pixel under a smoke puff is not red either. Glow only with a red pixel left. */
+static BOOL ember_hidden(const Light *l)
+{
+    BOOL hid = TRUE;
+    int px0 = (int)ceilf(l->bx0), py0 = (int)ceilf(l->by0);
+    for (int py = py0; py < l->by1 && py < py0 + 8 && hid; py++)
+        for (int px = px0; px < l->bx1 && px < px0 + 8 && hid; px++) {
+            BOOL smoke = FALSE;
+            for (int i = 0; i < g_npedq && !smoke; i++)
+                if (!g_pedq[i].tex && g_pedq[i].seq > l->seq && ped_covers(&g_pedq[i], (float)px, (float)py)) smoke = TRUE;   /* drawn after the tip */
+            if (!smoke) hid = FALSE;
+        }
+    if (g_sprlog) {                                 /* test: the nearest ped quad, every 10 ticks */
+        static DWORD last;
+        if (g_tick - last >= 10) {
+            last = g_tick;
+            int best = -1;
+            float bd = 1e9f;
+            for (int i = 0; i < g_npedq; i++) {
+                if (!g_pedq[i].tex) continue;
+                float cx = (g_pedq[i].v[0].x + g_pedq[i].v[2].x) / 2 - l->x, cy = (g_pedq[i].v[0].y + g_pedq[i].v[2].y) / 2 - l->y;
+                if (cx * cx + cy * cy < bd) { bd = cx * cx + cy * cy; best = i; }
+            }
+            if (best >= 0) {
+                const Vert *v = g_pedq[best].v;
+                gl_log("sprlog: t%lu tip %.1f,%.1f %s; %d ped quads; nearest %.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f uv %.3f,%.3f %.3f,%.3f %.3f,%.3f %.3f,%.3f",
+                       g_tick, l->x, l->y, hid ? "hidden" : "shown", g_npedq, v[0].x, v[0].y, v[1].x, v[1].y, v[2].x, v[2].y,
+                       v[3].x, v[3].y, v[0].u, v[0].v, v[1].u, v[1].v, v[2].u, v[2].v, v[3].u, v[3].v);
+            } else gl_log("sprlog: t%lu tip %.1f,%.1f %s; no ped quads", g_tick, l->x, l->y, hid ? "hidden" : "shown");
+            for (int i = 0; i < g_nanyq; i++) {
+                const AnyQuad *a = &g_anyq[i];
+                if (l->x < a->x0 - 2 || l->x > a->x1 + 2 || l->y < a->y0 - 2 || l->y > a->y1 + 2) continue;
+                gl_log("sprlog: t%lu   over tip: #%d type %d num %d flags %x %dx%d box %.1f,%.1f-%.1f,%.1f", g_tick, i,
+                       a->type, a->num, a->flags, a->tw, a->th, a->x0, a->y0, a->x1, a->y1);
+            }
+            for (int i = 0; i < g_npedq; i++) {   /* the opacity of the ped quads around the tip, 5x5 screen px */
+                if (!g_pedq[i].tex) continue;
+                char m[40];
+                int k = 0;
+                for (int dy = -2; dy <= 2; dy++) {
+                    for (int dx = -2; dx <= 2; dx++) m[k++] = ped_covers(&g_pedq[i], l->x + dx, l->y + dy) ? '#' : '.';
+                    m[k++] = '/';
+                }
+                m[k] = 0;
+                if (strchr(m, '#')) gl_log("sprlog: t%lu   ped quad %d around tip %s", g_tick, i, m);
+            }
+        }
+    }
+    return hid;
+}
+
 static void draw_lights(void)
 {
     int n = g_nsrc;
-    const Light *src = g_src;
+    Light *src = g_src;
     g_nsrc = 0;
+    for (int i = 0; i < n; i++)                     /* a cigarette tip under the smoke gives no light */
+        if (src[i].ember == 1 && ember_hidden(&src[i])) { src[i].ember = 3; g_st.hidden++; }
+    if (g_npedq > g_pedq_max) g_pedq_max = g_npedq;
+    g_npedq = 0;
+    g_nanyq = 0;
     if (!g_lights_on || !n) return;
     if (!g_light_tex && !g_light_failed) make_light_tex();
     if (!g_light_tex) return;
@@ -590,6 +720,7 @@ static void draw_lights(void)
     for (int i = 0; i < n; i++) {
         const Light *s = &src[i];
         int j;
+        if (s->ember == 3) continue;                /* a hidden cigarette tip */
         if (s->ember == 1) { embers = TRUE; continue; }  /* drawn on their own, after the fire */
         if (s->ember == 2) { burning = TRUE; continue; }
         for (j = 0; j < nl; j++) {
@@ -671,7 +802,8 @@ static void draw_lights(void)
             if (l->ember != 1) continue;
             float rad = l->r;
             /* red: what is under it gets up to twice as red at the centre, a little green/blue (warm, not orange) */
-            DWORD c = 0xFF000000u | 250u << 16 | 45u << 8 | 20u;
+            float k = l->i;
+            DWORD c = 0xFF000000u | (DWORD)(250 * k) << 16 | (DWORD)(45 * k) << 8 | (DWORD)(20 * k);
             Vert v[4] = {
                 { l->x - rad, l->y - rad, 0, 1, c, 0, 0, 0 }, { l->x + rad, l->y - rad, 0, 1, c, 0, 1, 0 },
                 { l->x + rad, l->y + rad, 0, 1, c, 0, 1, 1 }, { l->x - rad, l->y + rad, 0, 1, c, 0, 0, 1 } };
@@ -973,7 +1105,7 @@ static void our_quad(void *dev, void *tex, const Vert *orig, int o, DWORD diff, 
 
 /* test probe (GTA2_TEST=1, GTA2_TEST_SPRLOG=1): every sprite (type, number) seen for the first time after tick 300 is
  * logged with its size, draw flags, screen centre and its reddest pixel: to find what is drawn while the player idles */
-static BOOL g_sprlog;
+
 static void sprlog(BYTE *spr, int flags, BYTE *t, const Vert *v)
 {
     static DWORD seen[2048];
@@ -1006,7 +1138,10 @@ void __stdcall explo_quad(int flags, void *tex, Vert *v, int colour)
 {
     Quad_t q = *(Quad_t *)VA_PDRAWQUAD;
     BYTE *spr = g_explo_spr;
+    g_qseq++;
     if (g_sprlog && v) sprlog(spr, flags, tex, v);
+    if (g_sprlog && spr && v && tex && *(int *)(spr + SPR_TYPE) == 3) note_ped(tex, v);   /* test log only */
+    if (g_sprlog && v) note_any(spr, flags, tex, v);
     if (g_head_on && spr && v && *(int *)(spr + SPR_TYPE) == 2) {
         /* a car: drawn, then the light of its headlights right over it (so roofs drawn later cover the beam) */
         g_nhl = 0;
@@ -1033,10 +1168,22 @@ void __stdcall explo_quad(int flags, void *tex, Vert *v, int colour)
     int num = *(short *)(spr + SPR_NUM), rel = num - *(short *)(defs + 0x8CA4), f, set;
     if (rel >= 20 && rel <= 35) { f = rel - 20; set = 0; }
     else if (rel >= 56 && rel <= 71) { f = rel - 56; set = 1; }
-    else if (rel == 3 && (flags & DF_SOLID) && !(flags & (DF_ADD | DF_ALPHA))) {
-        /* the cigarette tip: object definition 112's sprite base+3, one red texel, drawn solid */
-        int tw = *(WORD *)((BYTE *)tex + TEX_W), th = *(WORD *)((BYTE *)tex + TEX_H);
-        if (tw <= 2 && th <= 2) add_ember(v, tw);
+    else if ((rel == 3 || rel == 17) && *(WORD *)((BYTE *)tex + TEX_W) <= 2 && *(WORD *)((BYTE *)tex + TEX_H) <= 2) {
+        /* the cigarette (idle animation), one texel each: base+3 (solid, pure red) is the glowing tip, base+17 (white,
+         * fading while it rises) the smoke, which gives no light. The tip is drawn for about 2.3 s per puff, but often
+         * smaller than a pixel or under the smoke: whether it shows a red pixel is decided when the lights are drawn,
+         * after the smoke of this frame is known (ember_hidden) */
+        if (g_sprlog) {
+            static DWORD last[2];
+            int k = rel == 17;
+            if (g_tick - last[k] >= 10) {
+                last[k] = g_tick;
+                gl_log("sprlog: t%lu cigarette rel %d flags %x diffuse %08lx at %.0f,%.0f", g_tick, rel, flags,
+                       (unsigned long)v[0].diff, (v[0].x + v[2].x) / 2, (v[0].y + v[2].y) / 2);
+            }
+        }
+        if (rel == 3) add_ember(v, *(WORD *)((BYTE *)tex + TEX_W), 1);
+        else if (g_lights_on && v[0].diff >> 24 >= 0x80) note_ped(NULL, v);   /* fresh (dense) smoke hides the tip */
         q(flags, tex, v, colour);
         return;
     }
@@ -1166,7 +1313,12 @@ static void before_tick(void)
         BYTE *ped = pl ? *(BYTE **)(pl + 0x2C4) : NULL;
         if (ped) { ((ThisNoArgs)VA_SETONFIRE)(ped, NULL); if (!g_rb_predicting) gl_log("explo test: player set on fire at tick %lu", g_ctick); }
     }
-    if (g_tick % 1800 == 0 && g_st.embers) gl_log("explo: cigarette glow in %lu frames", g_st.embers);
+    if (g_tick % 1800 == 0 && g_st.embers)
+    {
+        gl_log("explo: cigarette tip in %lu frames, %lu of them without a red pixel (sub-pixel or under smoke: no glow); up to %d ped quads a frame%s",
+               g_st.embers, g_st.hidden, g_pedq_max, g_pedq_over ? " (some not checked)" : "");
+        g_st.embers = g_st.hidden = 0; g_pedq_max = g_pedq_over = 0;
+    }
     if (g_tick % 1800 == 0 && g_hl_frames) { gl_log("explo: headlight beams in %lu frames (%s)", g_hl_frames, *(BYTE *)VA_LIGHTING ? "Dusk" : "Noon"); g_hl_frames = 0; }
     if (g_tick % 1800 == 0 && g_st.burning) gl_log("explo: burning ped light in %lu frames", g_st.burning);
     if (g_tick % 1800 == 0 && (g_st.quads || g_st.lights)) {

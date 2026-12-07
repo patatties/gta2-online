@@ -571,6 +571,14 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       0.4.35 (the user: it may be bright, understated does not fit GTA2): a burning person is now a bright torch of
       its own: the fire light twice at full strength (what is under it up to about 3x brighter, warm), plus an
       additive orange halo (about 2.6 flame sizes) that also shows on light surfaces by day
+- [x] The cigarette glow came with the smoke, not with the red tip (0.4.61, the user: "Rook geeft natuurlijk geen
+      gloed"; the glow must be on exactly while the bright red pixel shows). Test logs (GTA2_TEST_SPRLOG=1): base+3
+      (solid, pure red, drawn over the ped) is the tip, drawn about 2.3 s per puff; base+17 (white, fading while it
+      rises) is the smoke. At 640x480 the tip is about 0.7 px: during the inhale its box holds no pixel centre, so no
+      red pixel is drawn, yet 0.4.57 lit it. Now the tip lights the ground only while at least one pixel centre in its
+      box (integer coordinates, top-left rule) is not under a dense smoke puff drawn after it (explo.c ember_hidden).
+      Tested 640x480 and 1280x720 (GTA2_TEST_WINDOW): glow and red pixel agree in 401 of 402 burst shots; the one
+      miss (smoke drawn before the tip counted as covering it) is fixed by the draw order check
 - [x] The cigarette glow was too small to see (0.4.57, the user: "Ik zag het niet"): radius 20 texels (was 7, at
       least 18 px), softer falloff, up to twice as red at the centre (was +45%)
 - [x] The cigarette of the idling player should cast a little red light on the ground, with the glowing tip
