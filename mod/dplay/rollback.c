@@ -325,7 +325,7 @@ void rb_proof_tick(DWORD tick)
  * predicted state. P = the client's input lead (its own inputs for those frames are known: they were sent for
  * them) + run-ahead (GTA2_RUNAHEAD, default 1: one more tick, the newest inputs repeated; on the host this is
  * the only predicted tick). Other players' inputs are their last confirmed ones. */
-static int g_mode = -1;                     /* GTA2_ROLLBACK: 0 off, 1 on (2 tests: clients only) */
+static int g_mode = -1;                     /* rb_setting(): 0 classic netcode, 1 rollback (tests: 2 clients only, 3 host only) */
 static int g_runahead = 1;
 static int g_predicted;                     /* the game memory holds a predicted state now */
 static BYTE *g_pred_game, *g_pred_rng;
@@ -372,12 +372,12 @@ static void pred_compare(DWORD f, BYTE *game, int np)
 
 void rb_local_input(DWORD v) { g_local_last = v; }
 
-int rb_wanted(void) { return g_mode == 1 || (g_mode == 2 && !ses_is_host()); }
+int rb_wanted(void) { return g_mode == 1 || (g_mode == 2 && !ses_is_host()) || (g_mode == 3 && ses_is_host()); }
 
 int rb_active(void)
 {
     if (g_mode <= 0 || !G_GAME || !ses_host_paced()) return 0;
-    if (g_mode == 2 && ses_is_host()) return 0;
+    if ((g_mode == 2 && ses_is_host()) || (g_mode == 3 && !ses_is_host())) return 0;
     BYTE *game = G_GAME;
     if (*(DWORD *)(game + 0x34) < 20) return 0;          /* drop-in catch-up runs at 1 ms per tick */
     return 1;
@@ -456,12 +456,15 @@ void rb_drop(void)
     g_predicted = 0; g_have = 0;
 }
 
-/* GTA2_ROLLBACK (0 off, 1 on, 2 clients only), else the "Instant controls" switch (GTA2 Manager, Network tab) */
+/* Rollback is how online play works (since 0.4.55). The old netcode (host-paced lockstep without prediction)
+ * stays as a fallback outside the normal UI: GTA2_ROLLBACK=0, or "ClassicNetcode"=dword:00000001 in the
+ * [...\gta2-online] section of gta2-settings.ini. The old "Rollback" switch (0.4.50-0.4.53) is ignored: an "off"
+ * stored there was only the old default. Tests: GTA2_ROLLBACK=2 clients only, 3 host only. */
 int rb_setting(void)
 {
     char v[16];
     if (GetEnvironmentVariableA("GTA2_ROLLBACK", v, sizeof v)) return atoi(v);
-    return portreg_get_own("Rollback", ROLLBACK_DEFAULT) ? 1 : 0;
+    return portreg_get_own("ClassicNetcode", 0) ? 0 : 1;
 }
 
 void rollback_init(void)
@@ -474,7 +477,8 @@ void rollback_init(void)
     if (_stricmp(base, "gta2.exe")) { g_mode = 0; return; }
     g_mode = rb_setting();
     if (GetEnvironmentVariableA("GTA2_RUNAHEAD", v, sizeof v)) g_runahead = atoi(v) < 0 ? 0 : atoi(v) > 2 ? 2 : atoi(v);
-    if (g_mode > 0) gl_log("rollback: prediction on%s (run-ahead %d)", g_mode == 2 ? " for clients" : "", g_runahead);
+    if (g_mode <= 0) gl_log("rollback: off, classic netcode (%s)", GetEnvironmentVariableA("GTA2_ROLLBACK", v, sizeof v) ? "GTA2_ROLLBACK" : "ClassicNetcode in gta2-settings.ini");
+    if (g_mode > 0) gl_log("rollback: prediction on%s (run-ahead %d)", g_mode == 2 ? " for clients" : g_mode == 3 ? " for the host" : "", g_runahead);
     if (GetEnvironmentVariableA("GTA2_RB_PROOF", v, sizeof v) && atoi(v) > 0) g_proof = atoi(v) > 16 ? 16 : atoi(v);
     g_proof_client_only = GetEnvironmentVariableA("GTA2_RB_PROOF_CLIENT", v, sizeof v) && v[0] == '1';
     /* the ownership hooks go in always (cheap): gta2.exe's CRT starts after this DLL */

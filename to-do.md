@@ -191,7 +191,17 @@ sends, no slot events, no sync probe.
       on: in sync, screenshots normal. Other players mispredicted by up to half a block while moving
 - [ ] Edge cases on screen (explosions, really in and out of a car,
       dying/respawn, snapping of mispredicted players)
-- [ ] Steam user test, then default on; prediction for a drop-in joiner only starts after its catch-up
+- [x] 0.4.55 (Peter: "niet optioneel, schakel hem gewoon in, houd de oude netcode beschikbaar"): rollback is always on,
+      no switch in GTA2 Manager. Fallback to the old netcode: "ClassicNetcode"=dword:00000001 in the gta2-online
+      section of gta2-settings.ini, or GTA2_ROLLBACK=0 (log: "rollback: off, classic netcode"). The 0.4.50-0.4.53
+      "Rollback" setting is ignored. Test modes GTA2_ROLLBACK=2 clients only, 3 host only (mixed games)
+- [x] Test events at fixed ticks (gameplay.c g_ok, explo.c g_ctick) are rollback state now: GTA2_TEST_EXPLODE /
+      _BURN / _CAR fire on the confirmed tick too, so death, fire and cars can be tested with prediction on
+- [x] 0.4.55: the Steam entries are always in "Protocols Available"; when Steam cannot work they read e.g.
+      "Steam (everyone) - start Steam first" / "- steam_api.dll missing" (they used to be left out, which looked
+      like the mod had no Steam: Peter saw only LAN on 0.4.53, most likely with the Steam client not running)
+- [ ] Steam user test with two PCs (feel, other players jumping); prediction for a drop-in joiner only starts after
+      its catch-up
 
 ## Dynamic player slots (branch dynplayers, 2026-12-06)
 

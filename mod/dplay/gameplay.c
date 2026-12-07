@@ -74,7 +74,7 @@ static CallPatch g_call[] = {
 #define NPUSH (int)(sizeof g_push / sizeof *g_push)
 #define NBYTE (int)(sizeof g_byte / sizeof *g_byte)
 
-static int g_ok;                       /* ticks seen (first one logged) */
+static int g_ok RB_STATE;              /* ticks seen (first one logged); rollback state: test events at fixed ticks */
 static BOOL g_setting, g_env_off, g_applied;
 static int g_test_car_ang = 720;
 static int g_test_car;               /* test mode: GTA2_TEST_CAR=<car model + 1> spawned next to player 0 at tick 200 */

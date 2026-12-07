@@ -33,7 +33,7 @@ This project contains none of Rockstar's files.
 - **Join a running game:** while a game has a free place it stays in the game list. A late joiner's game catches up with the match in a few seconds (keys do nothing until then), then the new player's character appears at the place's start point, with the player's own name.
 - **Leave any time:** a player who quits, closes the game or loses the connection is taken out of the game a moment later on every PC (a hanging PC after 4 seconds without input); the others play on and the place is free for the next joiner. Only the host leaving still ends the game for everyone.
 - **Game password:** a *Password* field in *Network GTA2* keeps a game (also a public Steam game) to the friends who know it.
-- **Less lag:** every PC reads the keys right before each game tick instead of a whole tick (40 ms) earlier. **Instant controls** (GTA2 Manager, Network tab, box *Online play*) goes further: your own game runs a few ticks ahead with a guess of the other players' keys, so your character and car react at once, also far from the host, and it corrects itself quietly when their real keys arrive (rollback netcode). The match itself stays the same on every PC.
+- **Less lag:** every PC reads the keys right before each game tick instead of a whole tick (40 ms) earlier. **Instant controls** (rollback netcode, always on) go further: your own game runs a few ticks ahead with a guess of the other players' keys, so your character and car react at once, also far from the host, and it corrects itself quietly when their real keys arrive (rollback netcode). The match itself stays the same on every PC.
 - Random legendary criminal as your player name until you type your own.
 
 **Tidy and portable**
@@ -101,14 +101,19 @@ and `gta2-settings.ini` stay.
   (no character) until someone joins the running game. Anyone can leave at any time; their place becomes
   free again. If the host leaves, the game ends for everyone.
 - GTA2 multiplayer is lockstep: every PC computes the whole game. The host sets the pace: it never waits
-  for a slow player, whose own keys simply react a round trip later (host-paced lockstep, since 0.4.1). With
-  *Instant controls* (Network tab) those keys show at once: the game predicts ahead and rolls back on a wrong guess.
+  for a slow player (host-paced lockstep, since 0.4.1). On top of that every PC predicts: your own keys show
+  at once and the game rolls back quietly when another player's keys differ from its guess (rollback, 0.4.55).
+  **Back to the old netcode** (no prediction, keys react a round trip later): add `"ClassicNetcode"=dword:00000001`
+  under `[HKEY_LOCAL_MACHINE\SOFTWARE\DMA Design Ltd\gta2-online]` in `gta2-settings.ini`, or set the environment
+  variable `GTA2_ROLLBACK=0`. Players with and without it can play together.
 
 ## Problems
 
 - **"gta2.exe is not the GTA2 9.6 version"**: the mod's fixes are made for 9.6. `install.ps1 -Force`
   installs anyway; the parts that don't match switch themselves off.
 - **"Cannot write to ..."**: move the GTA2 folder out of `C:\Program Files` (or run `install.cmd` as administrator).
+- **"Steam (everyone) - start Steam first"** in *Protocols Available*: the Steam client is not running. Start
+  Steam (and log in), then choose the Steam entry again.
 - **Anything else**: the mod writes `gta2-online.log` in the game folder (single `GTA2.exe`: in
   `Documents\My Games\GTA2`, or the folder chosen in GTA2 Manager > Video > Log file); please attach it to an issue.
 - **Crashes and freezes**: tick *Debug log (crash reports)* in GTA2 Manager > Video > Log file and play until it

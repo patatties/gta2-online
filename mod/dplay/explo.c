@@ -92,7 +92,8 @@ BYTE *g_explo_spr;               /* the sprite Sprite::Draw is drawing (set by t
 static BOOL g_on, g_lights_on;
 static int g_uploading;
 static volatile DWORD g_tick;
-static int g_test_kinds[8], g_test_n, g_test_i, g_test_dx = 2, g_test_burn;
+static int g_test_kinds[8], g_test_n, g_test_i RB_STATE, g_test_dx = 2, g_test_burn;
+static DWORD g_ctick RB_STATE;          /* ticks, rollback state (restored with the game): the test events below */
 static DWORD g_hud_next;         /* what the Hud::DrawGui call went to before us */
 static struct { DWORD quads, faded, ours, misses, lights, srcs, embers, burning; } g_st;
 
@@ -1042,8 +1043,9 @@ static void test_shots(void)
 static void before_tick(void)
 {
     g_tick++;
+    g_ctick++;
     test_shots();
-    if (g_test_n && g_tick >= 200 && g_tick % 200 == 0) {
+    if (g_test_n && g_ctick >= 200 && g_ctick % 200 == 0) {
         BYTE *game = *(BYTE **)VA_GAME, *pl = game ? *(BYTE **)(game + 4) : NULL;
         BYTE *ped = pl ? *(BYTE **)(pl + 0x2C4) : NULL;
         void *mgr = *(void **)VA_OBJ5C;
@@ -1051,14 +1053,14 @@ static void before_tick(void)
             int kind = g_test_kinds[g_test_i++ % g_test_n];
             void *o = ((Explode_t)VA_EXPLODE)(mgr, *(LONG *)(ped + 0x1AC) + g_test_dx * 0x4000, *(LONG *)(ped + 0x1B0), *(LONG *)(ped + 0x1B4),
                                               0, kind, 0);
-            gl_log("explo test: explosion %d at tick %lu: %p", kind, g_tick, o);
+            if (!g_rb_predicting) gl_log("explo test: explosion %d at tick %lu: %p", kind, g_ctick, o);
             g_last_boom = g_tick; g_last_kind = kind;
         }
     }
-    if (g_test_burn && g_tick >= 300 && g_tick % g_test_burn == 0) {   /* test: player 0 catches fire */
+    if (g_test_burn && g_ctick >= 300 && g_ctick % g_test_burn == 0) {   /* test: player 0 catches fire */
         BYTE *game = *(BYTE **)VA_GAME, *pl = game ? *(BYTE **)(game + 4) : NULL;
         BYTE *ped = pl ? *(BYTE **)(pl + 0x2C4) : NULL;
-        if (ped) { ((ThisNoArgs)VA_SETONFIRE)(ped, NULL); gl_log("explo test: player set on fire at tick %lu", g_tick); }
+        if (ped) { ((ThisNoArgs)VA_SETONFIRE)(ped, NULL); if (!g_rb_predicting) gl_log("explo test: player set on fire at tick %lu", g_ctick); }
     }
     if (g_tick % 1800 == 0 && g_st.embers) gl_log("explo: cigarette glow in %lu frames", g_st.embers);
     if (g_tick % 1800 == 0 && g_hl_frames) { gl_log("explo: headlight beams in %lu frames (%s)", g_hl_frames, *(BYTE *)VA_LIGHTING ? "Dusk" : "Noon"); g_hl_frames = 0; }

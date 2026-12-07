@@ -136,6 +136,15 @@ BOOL steam_present(void)
     return load_dll() && st.IsRunning && st.IsRunning();
 }
 
+/* why Steam cannot be offered right now (NULL: it can): shown in the protocol list instead of hiding Steam */
+const char *steam_unavailable_why(void)
+{
+    if (!load_dll()) return "steam_api.dll missing";
+    if (!st.IsRunning) return "old steam_api.dll";
+    if (!st.IsRunning()) return "start Steam first";
+    return NULL;
+}
+
 static void add_target(uint64_t sid, const char *why)
 {
     if (!sid || sid == st.me) return;

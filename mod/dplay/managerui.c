@@ -114,7 +114,6 @@ static void video_layout(HWND p)
 #define ID_SW_TEX 0x7A32
 #define ID_SW_GAME 0x7A33
 #define ID_SW_FPSCOUNT 0x7A34
-#define ID_SW_RB 0x7A35         /* on the Network tab (net_switches) */
 static const struct { int id; const char *text, *setting; int def; } g_switches[] = {
     { ID_SW_FPS, "60 fps drawing", "Smooth60fps", 1 },
     { ID_SW_TEX, "Smoother textures", "SmoothTextures", 1 },
@@ -251,38 +250,8 @@ static void switch_clicked(HWND page, int id)
             portreg_set_own(g_switches[i].setting, on);
             gl_log("manager: %s %s", g_switches[i].text, on ? "on" : "off");
         }
-    if (id == ID_SW_RB) {
-        DWORD on = SendMessageA(item(page, id), BM_GETCHECK, 0, 0) == BST_CHECKED;
-        portreg_set_own("Rollback", on);
-        gl_log("manager: instant controls (rollback) %s", on ? "on" : "off");
-    }
 }
 
-/* Network tab: the rollback switch (rollback.c) in its own box under "Start Network Game", where online play
- * starts. Same setting as before ("Rollback" in our key): each PC chooses for itself, mixed games stay in sync. */
-enum { N_PROTOCOLS = 1167, N_START = 1297, N_NAMES = 1347 };
-#define ID_NET_GRP 0x7A40
-#define ID_NET_RB_TEXT 0x7A41
-static void net_switches(HWND p)
-{
-    if (item(p, ID_NET_GRP)) return;
-    RECT names = rect_of(p, item(p, N_NAMES)), start = rect_of(p, item(p, N_START)), list = rect_of(p, item(p, N_PROTOCOLS));
-    if (names.right <= names.left || start.bottom <= start.top || list.right <= list.left) return;
-    HFONT font = (HFONT)SendMessageA(p, WM_GETFONT, 0, 0);
-    int row = names.bottom - names.top, top = start.bottom + 14, h = 18 + row + 4 + 40 + 6;
-    HWND g = CreateWindowExA(0, "BUTTON", "Online play", WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
-                             list.left, top, list.right - list.left, h, p, (HMENU)ID_NET_GRP, NULL, NULL);
-    SendMessageA(g, WM_SETFONT, (WPARAM)font, FALSE);
-    HWND c = CreateWindowExA(0, "BUTTON", "Instant controls (rollback netcode)", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                             names.left, top + 18, list.right - names.left - 12, row, p, (HMENU)ID_SW_RB, NULL, NULL);
-    SendMessageA(c, WM_SETFONT, (WPARAM)font, FALSE);
-    SendMessageA(c, BM_SETCHECK, portreg_get_own("Rollback", ROLLBACK_DEFAULT) ? BST_CHECKED : BST_UNCHECKED, 0);
-    HWND t = CreateWindowExA(0, "STATIC", "Your own moves show at once, also far from the host. Other "
-                             "players may jump a little now and then. Each PC chooses for itself.",
-                             WS_CHILD | WS_VISIBLE | SS_LEFT, names.left + 17, top + 18 + row + 4,
-                             list.right - names.left - 29, 40, p, (HMENU)ID_NET_RB_TEXT, NULL, NULL);
-    SendMessageA(t, WM_SETFONT, (WPARAM)font, FALSE);
-}
 static void audio_hide(HWND p) { hide(p, A_3D_GRP); hide(p, A_3D); }
 
 /* ---------------------------------------------------------------- hook */
@@ -303,8 +272,6 @@ static void tidy(HWND page)
         if (first_time(page)) video_layout(page); else video_hide(page);
     } else if (item(page, A_3D) && item(page, A_SFX_GRP)) {
         audio_hide(page);
-    } else if (item(page, N_START) && item(page, N_PROTOCOLS)) {
-        net_switches(page);
     }
 }
 

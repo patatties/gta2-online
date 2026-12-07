@@ -351,11 +351,6 @@ static BOOL address_sp(const void *addr, DWORD size, GUID *sp)
     return FALSE;
 }
 
-static BOOL steam_available(void)
-{
-    return steam_present();   /* steam_api.dll in the folder and the Steam client running */
-}
-
 static HRESULT WINAPI DP_EnumConnections(void *self, LPCGUID app, LPDPENUMCONNECTIONSCALLBACK cb, LPVOID ctx, DWORD flags)
 {
     gl_log("DP::EnumConnections flags %lX%s", flags, is_w(self) ? "" : " [A]");
@@ -365,14 +360,20 @@ static HRESULT WINAPI DP_EnumConnections(void *self, LPCGUID app, LPDPENUMCONNEC
      * of everyone with this mod version, one hosted with "Steam (friends only)" only Steam friends find */
     static const struct { const GUID *sp; const char *name; } sps[] = {
         { &GTA2_SP_LAN, "LAN" }, { &GTA2_SP_STEAM, "Steam (everyone)" }, { &GTA2_SP_STEAM_FRIENDS, "Steam (friends only)" } };
+    /* Steam is always listed: when it cannot work right now the entry says why (the game still tries Steam when
+     * it is chosen, so starting Steam afterwards is enough). It used to be left out, which looked like "no Steam". */
+    const char *why = steam_unavailable_why();
+    if (why) gl_log("DP::EnumConnections: Steam not available (%s), listed with the reason", why);
     for (size_t i = 0; i < sizeof sps / sizeof *sps; i++) {
-        if (dp_is_steam_sp(sps[i].sp) && !steam_available()) continue;
+        char text[96];
+        if (dp_is_steam_sp(sps[i].sp) && why) snprintf(text, sizeof text, "%s - %s", sps[i].name, why);
+        else snprintf(text, sizeof text, "%s", sps[i].name);
         BYTE addr[64];
         DWORD n = make_sp_address(sps[i].sp, addr);
-        WCHAR wname[32];
-        MultiByteToWideChar(CP_ACP, 0, sps[i].name, -1, wname, 32);
+        WCHAR wname[96];
+        MultiByteToWideChar(CP_ACP, 0, text, -1, wname, 96);
         DPNAME name = { sizeof name, 0, { 0 }, { 0 } };
-        if (is_w(self)) name.lpszShortName = wname; else name.lpszShortNameA = (LPSTR)sps[i].name;
+        if (is_w(self)) name.lpszShortName = wname; else name.lpszShortNameA = text;
         if (!cb(sps[i].sp, addr, n, &name, DPCONNECTION_DIRECTPLAY, ctx)) break;
     }
     return DP_OK;
