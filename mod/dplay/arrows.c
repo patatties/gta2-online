@@ -51,6 +51,8 @@
 #define VA_ROOF_SIZE_CAM    0x4C74C9   /* in the draw: call Player camera, then reads only +0xA8 */
 #define VA_PLAYER_PED       0x4A5130   /* thiscall(Player) -> Ped * */
 #define G_GAME              (*(BYTE *volatile *)0x5EB4FC)
+#define G_HUD               (*(BYTE *volatile *)0x672F40)   /* Hud: deleted at a game's end, made anew for the next */
+#define HUD_ARROWS          0x1F18     /* the arrow manager in the Hud */
 #define GAME_PLAYER         0x38
 #define PED_POS             0x1AC      /* Fix16 x, y, z */
 #define TRACE_POS           0x14
@@ -70,7 +72,6 @@ typedef BYTE (__fastcall *ThisBool)(void *, void *);
 typedef void *(__fastcall *ThisPtr)(void *, void *);
 
 static BOOL g_in_draw;
-static BYTE *g_mgr;                    /* arrow manager, from the first draw */
 
 /* positions after the last two ticks, of the arrows' targets and of the player's ped */
 typedef struct { BYTE *p; LONG prev[3], cur[3]; int n; } Track;
@@ -91,11 +92,24 @@ static BYTE *player_ped(void)
     return pl ? ((ThisPtr)VA_PLAYER_PED)(pl, NULL) : NULL;
 }
 
+/* The arrow manager is read from the live Hud pointer at every tick, never kept. gta2.exe deletes the Hud when a
+ * game ends and makes a new one for the next game in the same process (replay previous area, next area, a new
+ * start from the frontend). Up to 0.4.70 the manager the first draw passed in was kept, so the first tick of the
+ * next game read the arrows' target pointers out of the freed Hud and crashed (DPLAYX.dll+1CA4; the user:
+ * "replay previous area" crashed to the desktop). */
+static BYTE *g_hud;
+
 static void after_tick(void)
 {
+    BYTE *hud = G_HUD;
+    if (hud != g_hud) {                /* another game: nothing of the last one's positions is blended */
+        g_hud = hud;
+        memset(g_trace, 0, sizeof g_trace);
+        memset(&g_ped, 0, sizeof g_ped);
+    }
     track(&g_ped, player_ped(), PED_POS);
     for (int i = 0; i < ARROWS; i++) {
-        BYTE *a = g_mgr ? g_mgr + i * ARROW_SIZE : NULL;
+        BYTE *a = hud ? hud + HUD_ARROWS + i * ARROW_SIZE : NULL;
         track(&g_trace[i], a ? *(BYTE **)(a + ARROW_TRACE) : NULL, TRACE_POS);
     }
 }
@@ -174,7 +188,6 @@ static void frame_end(Frame *f)
 static void __fastcall arrows_draw(BYTE *mgr, void *edx)
 {
     Frame f;
-    g_mgr = mgr;
     if (frame_begin(&f, hud_scale())) {
         for (int i = 0; i < ARROWS; i++) {
             BYTE *a = mgr + i * ARROW_SIZE, save[ARROW_SIZE];

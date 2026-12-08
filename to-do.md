@@ -737,3 +737,12 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       0, at every crusher and anywhere else; other rewards are not affected. A test proved it: refused at 0,
       collected with a star. 0.4.68 kept such a bribe for later (HUD icon, paid at the next star); the user chose
       the original behaviour, so 0.4.69 takes that out again: the game code is the same as 0.4.67.
+- [x] 0.4.71 (Peter: "replay previous area" crashed to the desktop): every new game in the same process crashed at
+      its first tick (FAULT at DPLAYX.dll+1CA4, arrows.c after_tick, called from tick.c). arrows.c kept the HUD
+      arrow manager the first draw passed in (Hud + 0x1F18), but gta2.exe deletes the Hud at a game's end and
+      makes a new one for the next game, so the first tick of the replayed area read the arrows' target pointers
+      out of the freed Hud. Same for every second game without leaving gta2.exe (next area, Back to Main Menu and
+      Play again). The arrow manager is now read from the live Hud pointer (0x672F40) at every tick and the
+      tracked positions are cleared when the Hud changes. Tests: 0.4.70 crashed on the Player Quit page's REPLAY
+      PREVIOUS AREA; 0.4.71: area 1, quit + replay three times, Back to Main Menu + Play: 5 games in one process,
+      no fault, arrows logged; LAN -Sync test in sync for 10 checkpoints
