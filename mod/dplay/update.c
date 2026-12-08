@@ -35,7 +35,7 @@
 /* found in the new dplayx.dll before it is installed: proves the download is our DLL of that version */
 __attribute__((used)) const char g_version_marker[] = "GTA2ONLINE-VERSION=" GTA2_VERSION;
 
-/* only full releases ("latest"): the one-file GTA2.exe follows pre-releases too (mod/launcher/launcher.c) */
+/* the "latest" release; the one-file GTA2.exe reads the release list instead (mod/launcher/launcher.c) */
 #define UPDATE_API UPD_REPO_API "/latest"
 
 static char g_status[96] = "Off";

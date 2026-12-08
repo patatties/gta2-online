@@ -66,15 +66,14 @@ in the background and installs a newer version for the next start. It downloads 
 its GitHub release, checks GitHub's SHA-256 digest and that the zip's `dplayx.dll` is that version, and
 replaces only the mod's own files (the old ones stay as `*.gta2online-old` until the next start). Offline,
 the game simply starts. To turn it off, create an empty file named **`no-update`** in the GTA2 folder (or
-set `GTA2_NOUPDATE=1`). The folder mod follows full releases only; pre-releases are for the one-file
-`GTA2.exe`.
+set `GTA2_NOUPDATE=1`).
 
 GTA2 Manager has an update button at the bottom left, next to the version: **Up to date** / **Check for
 updates** (look now) or **Install update x.y.z**. Pressed, it downloads with a progress bar (0-100%) in its
 place, then GTA2 Manager closes and starts again with the new version. A running game is never updated.
 
 The one-file `GTA2.exe` (built with `mod\build.ps1`, for your own use) updates itself before the game
-starts: it looks at the releases here (pre-releases too), downloads a newer `gta2-online-<version>.zip`,
+starts: it looks at the releases here, downloads a newer `gta2-online-<version>.zip`,
 checks it the same way and writes its `dplayx.dll` and `steam_api.dll` into the exe itself, so the exe is the
 new version from then on (also when you copy it to a USB stick). The download is also kept in
 `Documents\My Games\GTA2\update`; where the exe cannot be changed (read-only folder), it runs from there.

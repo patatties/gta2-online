@@ -323,8 +323,8 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
       dplayx.dll + steam_api.dll in Documents\My Games\GTA2\update\<version> and puts them over the run folder's
       before the game starts: applied at once, offline too once kept. Window "Updating GTA2 Online to x" during the
       download; 4 s API timeout, then the game starts as it is. Rockstar's files never come from the internet.
-      mod\release-full.ps1 publishes every new version as public PRE-release v<version> (mod zip only); the
-      folder mod (update.c) keeps following full releases only; release.ps1 turns the pre-release into the release.
+      mod\release-full.ps1 publishes every new version as public release v<version> (mod zip only; since
+      2026-12-08 no longer a pre-release, so the folder mod (update.c) follows every version too).
       Off: no-update file in Documents\My Games\GTA2, GTA2_NOUPDATE=1, test mode unless GTA2_UPDATE_URL. Log:
       Documents\My Games\GTA2\update\update.log. Never mid-game: only at launcher start or via the button.
 - [x] "Install update <version>" button at the bottom left of GTA2 Manager (user's wish, 2026-12-06): appears when a

@@ -7,7 +7,7 @@
  * (mod/dplay/vfs.c). Saves, settings and the log go to Documents\My Games\GTA2; nothing else is written.
  *
  * Self-update: before the game starts, the launcher asks GitHub for the releases of the public repo
- * patatties/gta2-online (pre-releases included; mod/release-full.ps1 publishes one for every build). A newer
+ * patatties/gta2-online (mod/release-full.ps1 publishes one for every build). A newer
  * gta2-online-<version>.zip is downloaded and checked (GitHub's SHA-256 digest, CRCs, the version marker in its
  * dplayx.dll; mod/dplay/updcore.c) and its dplayx.dll and steam_api.dll are kept in
  * Documents\My Games\GTA2\update\<version>. The newest kept version above our own (the marker in the exe's own
