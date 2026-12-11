@@ -37,7 +37,11 @@ Read [goal.md](goal.md) and [to-do.md](to-do.md), then continue with the first o
 - **Commit and push** after each piece of work.
 - **Full build (`dist\GTA2.exe`, the whole game in one exe):** after every committed change to the game, run `mod\release-full.ps1` without asking. It builds the exe and puts it in:
   - the GitHub repo `patatties/full-games`, release `gta2`. That repo stays **private forever**;
-  - the user's personal OneDrive folder `Full-games` (`C:\Users\patatties\OneDrive\Full-games`), as ONE plain `GTA2.exe`.
+  - the user's OneDrive, folder `OneDrive\Gamesdev\gta2-online\Full-games`, as ONE plain `GTA2.exe`.
+- **Development folder (the user, 2026-12-11):** everything for this project lives in `OneDrive\Gamesdev\gta2-online`
+  and nowhere else in OneDrive or the user profile. `GTA2` = this repo (main), `GTA2-release` = clean release worktree,
+  `wt\<task>` = temporary test/build worktrees, `screenshots\` and `testlogs\` = test output, `Full-games\` = full build,
+  `oud\` = old copies. Never put files in the OneDrive root or in `C:\Users\<name>` directly.
 
   The full build never goes anywhere public.
   Why: the user plays this exe and takes it to LAN parties, but Rockstar's files must not be shared publicly.

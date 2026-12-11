@@ -55,9 +55,10 @@ if ($exists) {
 }
 "uploaded GTA2.exe $version ($commit) to $target release '$tag'"
 
-# and a copy in the user's OneDrive (Personal) folder Full-games
+# and a copy in the project's development folder on the user's OneDrive (Personal):
+# OneDrive\Gamesdev\gta2-online\Full-games (all development files live under OneDrive\Gamesdev\gta2-online)
 $od = if ($env:OneDriveConsumer) { $env:OneDriveConsumer } else { Join-Path $env:USERPROFILE 'OneDrive' }
-$dest = Join-Path $od 'Full-games'
+$dest = Join-Path $od 'Gamesdev\gta2-online\Full-games'
 New-Item -ItemType Directory -Force $dest | Out-Null
 $target = Join-Path $dest (Split-Path -Leaf $exe)
 Get-ChildItem $dest -Filter '*.old-*' -ErrorAction SilentlyContinue | Remove-Item -ErrorAction SilentlyContinue   # left by earlier runs
