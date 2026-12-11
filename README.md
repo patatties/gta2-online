@@ -18,11 +18,13 @@ This project contains none of Rockstar's files.
 
 **Smoother play**
 - 60 fps drawing, in single player and network games: the game still runs at its own tick rate (30 per second in single player, 20/25/30 in network games by Game Speed); the frames in between are drawn with interpolated positions.
+- **W A S D and the mouse** next to your own keys (GTA2 Manager, Control tab): W A S D walk and drive, F gets in and out; on foot the mouse turns you where you point it, the left button shoots, the right and middle buttons change weapon.
 - Zoom out with the **mouse wheel** or **PageUp / PageDown** (up to 2x). Wide screens show more to the sides instead of less on top and bottom, and people and cars appear and disappear outside the picture, not at its edges.
 
 **Looks**
 - Sharper textures (4x upscaled), high-res fireballs that roll out smoothly, and fire that lights up the street around it (a burning person is a torch, also by day).
 - Headlight beams from each car's own lamps (full at Dusk, soft at Noon), red rear lamps that brighten when a car brakes, a soft white reversing lamp, and the red glow of your idling character's cigarette.
+- Gunfire lights up the street: a flash at every shot, violet glow from the electro gun's arcs, a light that flies with every rocket. A smashed lamp sputters and goes out; a car with a smoking or burning engine has flickering lights.
 
 **Single player**
 - All levels and bonus stages are open from the start.
@@ -37,9 +39,13 @@ This project contains none of Rockstar's files.
 - **Players come and go:** every network game has 6 places (the map list shows each map once; its 6-player variant is used), whatever the number of people in the lobby: Start works with 1 to 6 players. A place without a player has **no character in the world** and is not in the score list; on the end screen it shows as having quit.
 - **Join a running game:** while a game has a free place it stays in the game list. A late joiner's game catches up with the match in a few seconds (keys do nothing until then), then the new player's character appears at the place's start point, with the player's own name.
 - **Leave any time:** a player who quits, closes the game or loses the connection is taken out of the game a moment later on every PC (a hanging PC after 4 seconds without input); the others play on and the place is free for the next joiner. Only the host leaving still ends the game for everyone.
+- **Same game files for everyone:** when you join, your map, style and script files, the car file and `gta2.exe` are compared with the host's (the 1999 CD and Rockstar's later download differ in the Residential scripts). A game that would have gone out of sync is refused with a message naming the files, also when joining a running game.
+- **Alt+Tab during an online game** no longer leaves the game with a half-restored state: losing or getting the window focus, resizing and Alt+Enter are applied to the confirmed game, not to the predicted one.
 - **Game password:** a *Password* field in *Network GTA2* keeps a game (also a public Steam game) to the friends who know it.
 - **Less lag:** every PC reads the keys right before each game tick instead of a whole tick (40 ms) earlier. **Instant controls** (rollback netcode, always on) go further: your own game runs a few ticks ahead with a guess of the other players' keys, so your character and car react at once, also far from the host, and it corrects itself quietly when their real keys arrive (rollback netcode). The match itself stays the same on every PC.
 - **In-game chat:** press T, type, Enter (controller: click the left stick for quick messages).
+- **Scoreboard:** hold Tab (controller: Back) for every player's score, frags, deaths and ping.
+- **Tag without a time limit:** the time each player is "it" now counts in tag games without a time limit too (the original stayed at 0:00, so nobody won).
 - Random legendary criminal as your player name until you type your own.
 
 **Tidy and portable**
@@ -107,6 +113,9 @@ and `gta2-settings.ini` stay.
 - **Any number of players:** with one to six people in the lobby, press Start: the free places stay empty
   (no character) until someone joins the running game. Anyone can leave at any time; their place becomes
   free again. If the host leaves, the game ends for everyone.
+- **Cops:** tick *Cops* in the host lobby for police in a network game (off by default; the host's choice counts for
+  everyone). The police then chase every wanted player at once, up to six stars as in single player (the original
+  allowed one star online and lost track of a second wanted player).
 - GTA2 multiplayer is lockstep: every PC computes the whole game. The host sets the pace: it never waits
   for a slow player (host-paced lockstep, since 0.4.1). On top of that every PC predicts: your own keys show
   at once and the game rolls back quietly when another player's keys differ from its guess (rollback, 0.4.55).

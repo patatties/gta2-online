@@ -327,12 +327,46 @@ BOOL rb_save(void)
     return TRUE;
 }
 
+/* ---- game memory the restore leaves as it is ----
+ * Memory that only the drawing code writes belongs to the picture, not to the simulation: no tick reads or writes
+ * it, so nothing is lost by keeping it, and putting it back to an earlier moment breaks what it stands for.
+ *   - The sprite mask cache ([0x5E85C0], 0x3CC bytes: 48 entries of 0x14 and a use counter at +0x3C0; its 256 KB
+ *     of pixels at +0x3C4): which of 48 textures holds which car with its damage, lights and open doors (built in
+ *     DamageAreaFlags 0x44B0C0 when a sprite is drawn, entry picked by least recent use 0x44AE20). The textures
+ *     themselves live in the video driver and are never put back. Restored, an entry named the car it held a few
+ *     frames ago while its texture had been drawn over for another car since: that car was then drawn with the
+ *     other's damage or lights until the entry was reused, and cars were built into textures again every tick.
+ * Found by comparing with reG2's rollback set (its list of globals a restore must skip), checked with the
+ * frame-write check above. Tests: GTA2_TEST_NOKEEP=1 restores everything as before 0.4.79. */
+#define G_SPRITE_MASKS (*(BYTE *volatile *)0x5E85C0)
+static int g_keep_off;
+
+/* the live contents of [p, p+n) into the snapshot: the restore then writes back what is there already */
+static void keep_live(BYTE *p, SIZE_T n)
+{
+    for (int i = 0; i < g_nr; i++) {
+        BYTE *a = p > g_r[i].p ? p : g_r[i].p;
+        BYTE *b = p + n < g_r[i].p + g_r[i].n ? p + n : g_r[i].p + g_r[i].n;
+        if (a < b) memcpy(g_buf + g_r[i].off + (a - g_r[i].p), a, b - a);
+    }
+}
+
+static void keep_frame_state(void)
+{
+    BYTE *masks = G_SPRITE_MASKS;
+    if (g_keep_off || !masks || IsBadReadPtr(masks, 0x3CC)) return;
+    BYTE *pixels = *(BYTE **)(masks + 0x3C4);
+    keep_live(masks, 0x3CC);
+    if (pixels && !IsBadReadPtr(pixels, 0x40000)) keep_live(pixels, 0x40000);
+}
+
 /* put the saved state back: only the pages that differ are written */
 BOOL rb_load(void)
 {
     if (!g_have) return FALSE;
     long long t0 = us_now();
     DWORD pages = 0;
+    keep_frame_state();
     for (int i = 0; i < g_nr; i++) {
         BYTE *p = g_r[i].p, *s = g_buf + g_r[i].off;
         SIZE_T n = g_r[i].n;
@@ -518,7 +552,7 @@ static void fw_report(BOOL final)
  * the release. So such a message first gets the confirmed state back and the prediction is dropped; the handler
  * then changes the confirmed state and nothing is undone. The picture waits for the next tick (fps.c), 40 ms.
  * A message that arrives inside a predicted tick or a draw cannot be handled this way (the state must not change
- * under running game code); that is logged. Tests: GTA2_TEST_OLDFOCUS=1 leaves messages as before 0.4.72;
+ * under running game code); that is logged. Tests: GTA2_TEST_OLDFOCUS=1 leaves messages as before 0.4.79;
  * GTA2_TEST_FOCUS=<s>: every s seconds the game window gets WM_KILLFOCUS and 300 ms later WM_SETFOCUS. */
 #define A_WNDPROC      0x4D0A00
 #define A_WNDPROC_REG  0x4D1245           /* mov dword [esp+0x5C], 0x4D0A00: WNDCLASS.lpfnWndProc in WinMain */
@@ -574,7 +608,7 @@ static void wndproc_init(void)
     VirtualProtect((void *)(A_WNDPROC_REG + 4), 4, old, &old);
     FlushInstructionCache(GetCurrentProcess(), (void *)A_WNDPROC_REG, 8);
     g_wm_old = test && GetEnvironmentVariableA("GTA2_TEST_OLDFOCUS", v, sizeof v) && v[0] == '1';
-    if (g_wm_old) gl_log("rollback: test: window messages handled on the predicted state as before 0.4.72");
+    if (g_wm_old) gl_log("rollback: test: window messages handled on the predicted state as before 0.4.79");
     if (test && GetEnvironmentVariableA("GTA2_TEST_FOCUS", v, sizeof v) && atoi(v) > 0) {
         HANDLE th = CreateThread(NULL, 0, focus_test_thread, (void *)(ULONG_PTR)atoi(v), 0, NULL);
         if (th) CloseHandle(th);
@@ -792,6 +826,8 @@ void rollback_init(void)
     if (GetEnvironmentVariableA("GTA2_RB_PROOF", v, sizeof v) && atoi(v) > 0) g_proof = atoi(v) > 16 ? 16 : atoi(v);
     g_proof_client_only = GetEnvironmentVariableA("GTA2_RB_PROOF_CLIENT", v, sizeof v) && v[0] == '1';
     g_fw = GetEnvironmentVariableA("GTA2_RB_FRAMEWRITES", v, sizeof v) && v[0] == '1';
+    g_keep_off = GetEnvironmentVariableA("GTA2_TEST_NOKEEP", v, sizeof v) && v[0] == '1';
+    if (g_keep_off) gl_log("rollback: test: everything is restored, drawing-only memory too (as before 0.4.79)");
     if (g_fw) gl_log("rollback: test: memory written between ticks is listed (frame-write check)");
     wndproc_init();
     /* the ownership hooks go in always (cheap): gta2.exe's CRT starts after this DLL */

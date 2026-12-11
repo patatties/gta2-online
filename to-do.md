@@ -776,3 +776,99 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       Test: `gta2.ps1 cmd -Id 0x1001C` sends WM_ACTIVATEAPP(FALSE) (0x2001C = back). LAN -Sync test with the joiner
       holding Up: its player stops at the focus loss, in sync for 13 checkpoints.
 - [ ] Test point for the user (0.4.73): hold a key (e.g. walk), Alt+Tab away, let go, come back: the player stands still
+- [x] 0.4.74 cops in network games (coordinator, from the reG2 research; Peter: "pak ze allemaal"): GTA2's own host
+      lobby already has a "Cops" check box (network setting "police", off by default, sent to every machine with the
+      game settings; the game sets bSkip_police 0x5EAD5E from it). With it on, police.c now gives network games up to
+      six stars (Police+0x660; the original allowed one) and fixes three bugs with several wanted players (ideas from
+      reG2's Police.cpp, own code): UpdatePursuitTargets 0x4AA030 stopped at the first empty pursuit (others no longer
+      updated), the pursuit timer 0x4A9E80 only counted down the first pursuit (stars of the others never timed out),
+      the "have criminals" flag 0x66B7A4 was decremented per ended pursuit (all police work stopped while another
+      pursuit went on). All decided in Police::Service from game state; with cops off or in single player the
+      original code runs. Tests (LAN, -Sync): cops on + GTA2_TEST_WANTED: 3 stars, cops around the player, far patrol
+      cars / roadblocks, in sync 14 checkpoints; two wanted players (GTA2_TEST_WANTED2=<tick>): in sync; cops off: police
+      skipped, in sync; single player police unchanged. lan2.ps1 -Cops ticks the box (starts unticked).
+- [ ] Test point for the user (0.4.74): host a network game with "Cops" ticked, get wanted with two players at once:
+      both get chased, stars fade, no desync. Is six stars online fun, or should the host choose the most stars?
+- [x] 0.4.75 scoreboard (idea from reG2, own code, scoreboard.c): hold Tab (controller: Back) in a network game for a
+      panel with every player: name in the player's HUD colour, the game's score (frags; money in a points game; time
+      "it" in a tag game), frags, deaths and ping, best first, the own row marked, "dead" / "IT" notes. Scores are
+      GTA2's own game state (GameSession frags/points, FragsByVictim for deaths, TagGame "it" seconds), so every
+      machine shows the same; the ping is new (session.c M_PING/M_PONG/M_PINGS once a second, beside the lockstep:
+      the host measures each connection and sends everyone the table). Tab still reaches the game (it is GTA2's
+      Special 1). Test: GTA2_TEST_SCOREBOARD=1 shows it all the time; LAN -Sync frag and tag games with
+      GTA2_TEST_LAG=60 (ping ~110 ms shown), deaths counted, in sync for 9 / 12 checkpoints.
+- [ ] Test point for the user (0.4.75): hold Tab in a network game with friends; are the pings plausible over Steam?
+- [x] 0.4.76 a second key set next to GTA2 Manager's (keys2.c): W A S D walk and drive, F gets in and out (each only
+      when GTA2 Manager does not bind that key to a control; Control "0".."11" in the settings file), and the mouse:
+      on foot moving it turns the character towards an aim direction built from the movement (started from the way
+      it faces, like the controller's right stick); turning with the keys or getting in a car hands back to the keys.
+      Left button Attack, right Next weapon, middle Previous weapon; the wheel stays the zoom. The mouse is the game's
+      own DirectInput mouse (zoom.c reads it once a frame, keys2_mouse); without it (a window) the cursor over the
+      game's window in front. All of it becomes the normal control bits (pad.c's get_input_bits detour, which is now
+      installed with or without a controller), so lockstep is untouched. GTA2 Manager > Control > "gta2-online": "W A
+      S D keys too" (WasdKeys) and "Mouse aims, shoots" (MouseControls), on by default, from the next game start;
+      GTA2_KEYS2=<1 keys | 2 mouse> overrides. Tests: test file gta2-test-<pid>.mouse ("dx dy buttons"); single
+      player: W/D give the bits, mouse right/up turns the ped onto the aim, left button = Attack, the arrow key turn
+      hands back; W bound in the Manager is left to it; LAN -Sync with WASD + mouse on the joiner: in sync for 12
+      checkpoints.
+- [ ] Test points for the user (0.4.76): walk and drive with W A S D, F into a car; on foot aim with the mouse and
+      shoot with the left button, fullscreen and in a window; check that the mouse feels right (speed of the aim)
+      and that a keyboard-only player is not bothered by it (switch: Control tab)
+- [x] 0.4.77 (reG2 ideas, Peter: "pak ze allemaal"): gunfire and breaking lamps light the night (explo.c, drawing only,
+      own code; ideas and sprite numbers checked against reG2's port/src/lights.cpp). A muzzle flash (object definition
+      112 sprites base+197..200, additive) lights the street around the shooter in warm white for its three steps;
+      electro gun arcs (base+175..190) glow violet blue with a crackle; a rocket in flight (object model 128, type-4
+      sprite) carries a warm light along. Sources of one colour close together merge into one light. Headlights: a
+      newly smashed corner (Car+0x08 bits 0-3) sputters for 0.7 s, then stays dark (before: the beam just vanished);
+      lamps of a car with a damaged engine (Car+0x8C level 3 smoking, 4 burning) flicker now and then, often while it
+      burns. Same switches as the fire lights (Smoother textures, GTA2_FIRELIGHT=0) and headlights (GTA2_HEADLIGHTS=0).
+      Tests (1280x720, area 1, Dusk): pistol 72 flash sprites lit, rocket launcher 18 rocket + 9 flash sprites, electro
+      gun (car target in reach) 518 arc sprites lit, screenshots show the flash and the lit car; GTA2_TEST_SMASH=<tick>
+      (test hook: car nearest the screen middle loses its front right lamp, 60 ticks later the left one, level 3 / 4
+      after 120 / 240): sputter in 44 frames, one beam left between the smashes, none after; LAN -Sync with player 0
+      firing: in sync for 9 checkpoints. Log line "explo: coloured lights: ..." every 300 ticks while any is drawn
+- [ ] Test point for the user (0.4.77): shoot at night (pistol, machine gun, electro gun, rocket launcher): does the
+      flash look right, not too bright? Ram a car's front: does the lamp sputter out? Is the flicker of a smoking car OK?
+- [x] 0.4.78 tag games without a time limit (idea from reG2, own code, tagtime.c): the "it" seconds were counted only
+      while the network time limit ran (0x6626E4), so a tag game without a limit stayed at 0:00 for everyone and had
+      no winner. The test at 0x482202 now also counts when the lobby time limit (GameSession +0x444) is 0; timed games
+      count exactly as before. Game state, same on every machine. Test: LAN -Sync tag game, time limit 0: before
+      0:00 / 0:00, now 0:25 / 0:08 on both, in sync for 10 checkpoints. GTA2_TAGTIME=0 = original.
+- [ ] Test point for the user (0.4.78): a tag game without a time limit: the "it" times on the HUD and the scoreboard go up
+- [x] 0.4.79 desync prevention (block 2 of the reG2 comparison; ideas only, own code):
+      1. Game file check at join (datacheck.c, session.c "game file check"): CRC-32 of every data\*.mmp, the
+         gmp/sty/scr each names, data\nyc.gci and gta2.exe (71 files of 30 maps, ~80 ms, hashed in the background when
+         networking starts; read through vfs.c so the single exe hashes what it plays). A JOIN ends with DATA_TAG + the
+         table; the host refuses a joiner who has a same-named file with other contents (DPERR_ACCESSDENIED + the file
+         names; the joiner sees "Different game files"). Lobby joins and drop-in. A file only one side has is no
+         difference. Our freeware res-2p..6p.scr have the CRCs reG2 lists for the freeware; the CD's differ.
+         Test: `lan2.ps1 -FakeData res-6p.scr` (GTA2_TEST_FAKEDATA, joiner only): PASS.
+      2. Rand draw log (randlog.c, GTA2_RANDLOG=1): every rand() draw (0x4D71F7 jumps to our copy) with the rand state
+         before it and three return addresses, per real tick, in gta2-randlog-<pid>.txt (~10 KB per tick).
+         `mod\test\randdiff.ps1 -Pids a,b` names the first tick and draw that differ and the callers;
+         `lan2.ps1` / `dropin.ps1 -RandLog` run it at the end. Tests: LAN 756 ticks and drop-in 1310 ticks the same
+         draws; `-Nudge 250`: "DIFFERENT at tick 249", state changed after the last draw (what the nudge does).
+      3. Rollback set compared with reG2's list of memory a restore must skip. Ours restores between every tick, so
+         the question here is: what is written between two ticks and then undone?
+         - Window messages: gta2.exe's window procedure 0x4D0A00 releases/reacquires the mouse device and the sound
+           driver, sets the video mode and the minimized state on focus, size and Alt+Enter messages, in game memory,
+           while that holds a predicted state: the next tick start undid half of it (a released device pointer came
+           back). Now such a message first gets the confirmed state back (rollback.c my_wndproc, registered by
+           patching WNDCLASS.lpfnWndProc at 0x4D1245); the picture waits for the next tick. Test GTA2_TEST_FOCUS=5:
+           9 focus losses per machine, in sync, no fault. The old behaviour (GTA2_TEST_OLDFOCUS=1) also survived
+           this windowed background test: what it breaks needs a real fullscreen Alt+Tab.
+         - Sprite mask cache ([0x5E85C0], 0x3CC bytes + 256 KB pixels): drawing-only state naming which texture holds
+           which car with its damage and lights; restored, an entry could name a car whose texture was drawn over
+           since. The restore now leaves it as it is (keep_frame_state; GTA2_TEST_NOKEEP=1 = before).
+         - Frame-write check (GTA2_RB_FRAMEWRITES=1): lists every dword written between prediction and restore, and
+           whether ticks write it too. 70 s LAN game: ~11000 dwords on the host, 145 in .data. All of it is per-draw
+           scratch (vertex buffers 0x6632A0/0x66FE18/0x6733F0, map renderer rows, the draw list nodes with their
+           0x3C stride, sprite counters 0x5E8B78) or the next-tick time 0x662748 that fps.c sets again every tick:
+           nothing else that has to survive a restore. reG2's other entries (keyboard recorder, police radio, the
+           loader's file, stream handles) do not apply: our input step runs after the restore, predicted ticks make
+           no sound calls and streams get made-up handles (0.4.67).
+- [ ] Test point for the user (0.4.79): Alt+Tab out of and back into a fullscreen online game a few times (host and
+      joiner): no crash, sound comes back, the game stays in sync
+- [ ] Game file check: a player with the CD version is refused everywhere, also on maps where the files are the same
+      (only Residential differs). Possible follow-up: compare only the chosen map, or patch the CD's two weapon
+      generators to the freeware's on load (reG2 cd_scripts: 5 bytes per script)

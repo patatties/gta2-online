@@ -4,7 +4,7 @@
 # A creates a game, B joins it, A presses Start. Screenshots go to -Out.
 param([string]$Out = (Join-Path $env:TEMP 'gta2-lan2'), [switch]$NoStart, [switch]$Steam, [switch]$Visible, [switch]$Hidden, [int]$Bots = 0, [int]$Map = -1,   # -Hidden: no-op (background is the default); -Bots: open slots on the host; -Map: map list index   # -Steam: the Steam protocol instead of LAN
       [switch]$Sync, [int]$SyncEvery = 100, [int]$LanPort = 0, [int]$Nudge = 0, [string]$Keys = '', [int]$Play = 15,
-      [ValidateSet('', 'kill', 'quit')][string]$Leave = '', [switch]$Rejoin, [switch]$RandLog, [string]$FakeData = '')   # -Leave: B leaves after -Play s (killed or Esc+Enter); -Rejoin: C takes its place
+      [ValidateSet('', 'kill', 'quit')][string]$Leave = '', [switch]$Rejoin, [switch]$Cops, [switch]$RandLog, [string]$FakeData = '')   # -Leave: B leaves after -Play s (killed or Esc+Enter); -Rejoin: C takes its place
 # -Sync: lockstep desync probe on both (GTA2_SYNCPROBE, mod/dplay/syncprobe.c), checked at the end (synccheck.ps1);
 # -Nudge <tick>: the joiner's rand state is changed once at that game tick (proves the check finds a desync);
 # -RandLog: every rand() draw logged (GTA2_RANDLOG, mod/dplay/randlog.c) and compared at the end (randdiff.ps1): names the
@@ -27,6 +27,8 @@ function New-Pid($exe) {   # newest process of the game folder with this exe nam
 }
 
 T stop | Out-Null
+$ini = Join-Path $game 'gta2-test-settings.ini'   # -Cops presses the check box: it must start unticked (the host's last choice is saved)
+if ($Cops -and (Test-Path $ini)) { (Get-Content $ini) -replace '^"police"=dword:.*', '"police"=dword:00000000' | Set-Content $ini }
 $env:GTA2_BOTS = "$Bots"
 $env:GTA2_SYNCPROBE = $(if ($Sync) { "$SyncEvery" } else { '' })
 $env:GTA2_SYNCPROBE_NUDGE = ''
@@ -56,6 +58,7 @@ Start-Sleep 2
 T text -Proc $a -Title 'Network GTA2' -Id 1004 -Text 'Host'
 T cmd -Proc $a -Title 'Network GTA2' -Id 1002     # Create
 if ($Map -ge 0) { Start-Sleep 2; T select -Proc $a -Title 'Network GTA2' -Id 1026 -X $Map }
+if ($Cops) { Start-Sleep 1; T press -Proc $a -Title 'Network GTA2' -Id 1027 | Out-Null; 'host: Cops on' }   # the lobby's Cops check box
 Start-Sleep 3
 T text -Proc $b -Title 'Network GTA2' -Id 1004 -Text 'Joiner'
 T cmd -Proc $b -Title 'Network GTA2' -Id 1001     # Join (first game in the list)

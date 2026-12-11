@@ -66,6 +66,7 @@ void portreg_override_dword(const char *key, const char *name, DWORD value);
 void portreg_set_volatile(void);
 const char *portreg_file(void);         /* the settings file (gta2-settings.ini; test runs: gta2-test-settings.ini) */
 DWORD portreg_get_own(const char *name, DWORD def);   /* gta2-online switches: Smooth60fps, SmoothTextures */
+DWORD portreg_get_dword(const char *key, const char *name, DWORD def);   /* any DWORD of the settings file (full key path) */
 void portreg_set_own(const char *name, DWORD value);
 void portreg_get_own_str(const char *name, char *out, size_t cap);   /* LogFolder */
 void portreg_set_own_str(const char *name, const char *value);       /* NULL or "" removes it */
@@ -258,9 +259,17 @@ void testmode_input_device(void *dev);   /* called by inputgate.c for every Dire
 /* inputgate.c: while blocked, the game sees no local input (keyboard, mouse, joystick); used by drop-in catch-up */
 void inputgate_init(void);
 void inputgate_block(BOOL block);
+BOOL inputgate_blocked(void);
+BOOL inputgate_key_down(int dik);           /* the game got this key's press and not yet its release */
+/* keys2.c: W A S D + F and the mouse next to GTA2 Manager's keys (control bits, like the pad) */
+void keys2_init(void);
+DWORD keys2_bits(DWORD others);
+void keys2_mouse(LONG dx, LONG dy, DWORD buttons, BOOL ok);
 
 /* pad.c: Xbox controller (XInput) mapped onto the game's control bits, rumble; keys for the menus */
 void pad_init(void);
+int pad_heading_of(float x, float y);
+DWORD pad_turn_towards(BYTE *player, int cur, int target, int *diff_out);
 
 /* gameplay.c: "2027 gameplay": longer slides, faster pistols and shotgun (simulation; always on in network games) */
 void gameplay_init(void);
@@ -277,6 +286,12 @@ void chat_init(void);
 void chat_show(const WCHAR *name, const WCHAR *text);
 HRESULT chat_get_data(HRESULT (WINAPI *real)(void *, DWORD, void *, DWORD *, DWORD), void *self, DWORD cb, void *data, DWORD *count, DWORD flags);
 BOOL chat_pad(WORD buttons, SHORT ly);
+void scoreboard_init(void);              /* scoreboard.c: hold Tab / the pad's Back in network games */
+void scoreboard_draw(void);
+void scoreboard_key(DWORD dik, BOOL down);
+void scoreboard_pad(WORD buttons);
+void tagtime_init(void);                 /* tagtime.c: "it" time counts in tag games without a time limit */
+int ses_ping_of_index(int idx);          /* session.c: ms, 0 the host, -2 an open slot, -1 unknown */
 BOOL chat_blocks_input(void);
 void ses_game_chat(const WCHAR *text);   /* session.c: send a chat line to every player */
 
