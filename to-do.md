@@ -798,3 +798,19 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       Special 1). Test: GTA2_TEST_SCOREBOARD=1 shows it all the time; LAN -Sync frag and tag games with
       GTA2_TEST_LAG=60 (ping ~110 ms shown), deaths counted, in sync for 9 / 12 checkpoints.
 - [ ] Test point for the user (0.4.75): hold Tab in a network game with friends; are the pings plausible over Steam?
+- [x] 0.4.76 a second key set next to GTA2 Manager's (keys2.c): W A S D walk and drive, F gets in and out (each only
+      when GTA2 Manager does not bind that key to a control; Control "0".."11" in the settings file), and the mouse:
+      on foot moving it turns the character towards an aim direction built from the movement (started from the way
+      it faces, like the controller's right stick); turning with the keys or getting in a car hands back to the keys.
+      Left button Attack, right Next weapon, middle Previous weapon; the wheel stays the zoom. The mouse is the game's
+      own DirectInput mouse (zoom.c reads it once a frame, keys2_mouse); without it (a window) the cursor over the
+      game's window in front. All of it becomes the normal control bits (pad.c's get_input_bits detour, which is now
+      installed with or without a controller), so lockstep is untouched. GTA2 Manager > Control > "gta2-online": "W A
+      S D keys too" (WasdKeys) and "Mouse aims, shoots" (MouseControls), on by default, from the next game start;
+      GTA2_KEYS2=<1 keys | 2 mouse> overrides. Tests: test file gta2-test-<pid>.mouse ("dx dy buttons"); single
+      player: W/D give the bits, mouse right/up turns the ped onto the aim, left button = Attack, the arrow key turn
+      hands back; W bound in the Manager is left to it; LAN -Sync with WASD + mouse on the joiner: in sync for 12
+      checkpoints.
+- [ ] Test points for the user (0.4.76): walk and drive with W A S D, F into a car; on foot aim with the mouse and
+      shoot with the left button, fullscreen and in a window; check that the mouse feels right (speed of the aim)
+      and that a keyboard-only player is not bothered by it (switch: Control tab)

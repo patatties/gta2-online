@@ -92,6 +92,8 @@ static BOOL blocked(void)
     return until != 0;
 }
 
+BOOL inputgate_blocked(void) { return blocked(); }
+
 void inputgate_block(BOOL block)
 {
     if (InterlockedExchange(&g_block, block ? 1 : 0) != (block ? 1 : 0))
@@ -166,6 +168,8 @@ static void track(const void *data, DWORD cb, DWORD n)
         g_down[e[0] & 0xFF] = (e[1] & 0x80) ? 1 : 0;
     }
 }
+
+BOOL inputgate_key_down(int dik) { return dik >= 0 && dik < 256 && g_down[dik] && !blocked(); }
 
 static HRESULT WINAPI h_GetDeviceData(void *self, DWORD cb, void *data, DWORD *count, DWORD flags)
 {

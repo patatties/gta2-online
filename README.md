@@ -18,6 +18,7 @@ This project contains none of Rockstar's files.
 
 **Smoother play**
 - 60 fps drawing, in single player and network games: the game still runs at its own tick rate (30 per second in single player, 20/25/30 in network games by Game Speed); the frames in between are drawn with interpolated positions.
+- **W A S D and the mouse** next to your own keys (GTA2 Manager, Control tab): W A S D walk and drive, F gets in and out; on foot the mouse turns you where you point it, the left button shoots, the right and middle buttons change weapon.
 - Zoom out with the **mouse wheel** or **PageUp / PageDown** (up to 2x). Wide screens show more to the sides instead of less on top and bottom, and people and cars appear and disappear outside the picture, not at its edges.
 
 **Looks**

@@ -180,6 +180,7 @@ static double read_input(void)
     LONG st[4] = { 0 };            /* DIMOUSESTATE: lX, lY, lZ, buttons (the game's data format, 16 bytes) */
     BOOL di = mouse && SUCCEEDED(((GetState_t)(*(void ***)mouse)[9])(mouse, sizeof st, st));
     if (di != g_di_ok) { g_di_ok = di; gl_log("zoom: DirectInput mouse wheel %s", di ? "in use" : "not available, window messages"); }
+    keys2_mouse(st[0], st[1], (DWORD)st[3], di);   /* keys2.c: the same reading for aim and buttons */
     LONG msg = InterlockedExchange(&g_wheel, 0);
     if (di) notches -= st[2] / 120.0;
     else notches -= msg / 120.0;   /* wheel away from the user (positive delta) zooms in */

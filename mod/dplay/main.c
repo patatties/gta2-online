@@ -224,6 +224,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         patches_apply();
         fps_init();
         pad_init();
+        keys2_init();                   /* W A S D + F and the mouse, through pad.c's input detour */
         slots_init();                   /* before syncprobe_init: slot changes run before the probe looks */
         syncprobe_init();
         bink_init();

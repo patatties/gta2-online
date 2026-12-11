@@ -74,6 +74,7 @@ static const Row g_rows[] = {
     { "2027 gameplay", "GTA2 the way you remember it: cars that slide and drift, faster guns (aim help in single player), busier streets and cops that cut you off. Always on online. Switch: Video tab.", st_gameplay },
     { "Wanted stars fade", "Shake off the police and your wanted level drops: a star goes after 30 seconds of calm per star (5 stars: 150 s). Part of 2027 gameplay.", st_gameplay },
     { "Xbox controller", "Plug in a controller and play: walk where you push the stick, drive with the triggers, steer smoothly, feel every crash. Works in the menus too.", NULL },
+    { "W A S D and mouse", "Next to your own keys: W A S D walk and drive, F gets in and out. On foot the mouse turns you where you point it, the left button shoots, right or middle button changes weapon. Switches: Control tab.", NULL },
 
     { NULL, "Online multiplayer" },
     { "Steam multiplayer", "Play over the internet with Steam: no port forwarding, no IP addresses. Needs the Steam client running.", st_steam },

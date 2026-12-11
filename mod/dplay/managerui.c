@@ -121,6 +121,17 @@ static const struct { int id; const char *text, *setting; int def; } g_switches[
     { ID_SW_FPSCOUNT, "FPS counter", "FpsCounter", 0 },
 };
 
+/* Control tab: a "gta2-online" box under Default Controls with keys2.c's switches (used by the next game start) */
+enum { C_DEFAULT_GRP = 1378, C_DEFAULT_KBD = 1317, C_PAD = 1355 };
+#define ID_SW_KEYS_GRP 0x7A3E
+#define ID_SW_WASD 0x7A3F
+#define ID_SW_MOUSE 0x7A40
+#define ID_SW_KEYS_TEXT 0x7A41
+static const struct { int id; const char *text, *setting; int def; } g_ctl_switches[] = {
+    { ID_SW_WASD, "W A S D keys too", "WasdKeys", 1 },
+    { ID_SW_MOUSE, "Mouse aims, shoots", "MouseControls", 1 },
+};
+
 /* Log folder: where gta2-online.log goes (setting LogFolder in our key; empty = next to the settings).
  * Saved at once, like the switches; the manager itself and the next game start log there (main.c). */
 #define ID_LOG_GRP 0x7A37
@@ -295,9 +306,38 @@ static void switch_clicked(HWND page, int id)
             portreg_set_own(g_switches[i].setting, on);
             gl_log("manager: %s %s", g_switches[i].text, on ? "on" : "off");
         }
+    for (size_t i = 0; i < sizeof g_ctl_switches / sizeof *g_ctl_switches; i++)
+        if (g_ctl_switches[i].id == id) {
+            DWORD on = SendMessageA(item(page, id), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            portreg_set_own(g_ctl_switches[i].setting, on);
+            gl_log("manager: %s %s", g_ctl_switches[i].text, on ? "on" : "off");
+        }
 }
 
 static void audio_hide(HWND p) { hide(p, A_3D_GRP); hide(p, A_3D); }
+
+/* Control tab: the gta2-online box (g_ctl_switches) */
+static void control_switches(HWND p)
+{
+    if (item(p, ID_SW_KEYS_GRP)) return;
+    RECT d = rect_of(p, item(p, C_DEFAULT_GRP));
+    if (d.right <= d.left) return;
+    HFONT font = (HFONT)SendMessageA(p, WM_GETFONT, 0, 0);
+    int top = d.bottom + 10, x = d.left + 10, w = d.right - 8 - x;
+    HWND g = CreateWindowExA(0, "BUTTON", "gta2-online", WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
+                             d.left, top, d.right - d.left, 172, p, (HMENU)ID_SW_KEYS_GRP, NULL, NULL);
+    SendMessageA(g, WM_SETFONT, (WPARAM)font, FALSE);
+    for (int i = 0; i < 2; i++) {
+        HWND c = CreateWindowExA(0, "BUTTON", g_ctl_switches[i].text, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+                                 x, top + 18 + i * 20, w, 18, p, (HMENU)(INT_PTR)g_ctl_switches[i].id, NULL, NULL);
+        SendMessageA(c, WM_SETFONT, (WPARAM)font, FALSE);
+        SendMessageA(c, BM_SETCHECK, portreg_get_own(g_ctl_switches[i].setting, g_ctl_switches[i].def) ? BST_CHECKED : BST_UNCHECKED, 0);
+    }
+    HWND t = CreateWindowExA(0, "STATIC", "Next to the keys on the left: W A S D move, F gets in and out. "
+                             "The mouse turns you on foot, left button shoots, right / middle button: next / previous weapon.",
+                             WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, x, top + 62, w, 104, p, (HMENU)ID_SW_KEYS_TEXT, NULL, NULL);
+    SendMessageA(t, WM_SETFONT, (WPARAM)font, FALSE);
+}
 
 /* ---------------------------------------------------------------- hook */
 
@@ -319,6 +359,8 @@ static void tidy(HWND page)
         audio_hide(page);
     } else if (item(page, W_LANG_GRP) && item(page, W_SPEED_GRP)) {
         if (first_time(page)) welcome_layout(page);
+    } else if (item(page, C_DEFAULT_KBD) && item(page, C_PAD)) {
+        control_switches(page);
     }
 }
 

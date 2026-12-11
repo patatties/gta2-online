@@ -203,7 +203,7 @@ static int wrap_ang(int a)
 
 /* screen direction (x right, y up as the stick reports it) to GTA2's heading: the ped moves along (sin a, cos a)
  * in map coordinates (y grows down the screen), so up on the screen is 720 (180 degrees); Left turns it up */
-static int heading_of(float x, float y)
+int pad_heading_of(float x, float y)
 {
     float a = atan2f(x, -y);           /* radians; map direction (x, -y) = (sin a, cos a) */
     int u = (int)lrintf(a * (ANG_FULL / 6.28318531f));
@@ -212,7 +212,7 @@ static int heading_of(float x, float y)
 
 /* Left/Right bits that turn the ped towards target without overshooting (turn speed grows 11 per tick
  * while held and drops to 0 at release) */
-static DWORD turn_towards(BYTE *player, int cur, int target, int *diff_out)
+DWORD pad_turn_towards(BYTE *player, int cur, int target, int *diff_out)
 {
     int d = wrap_ang(target - cur);
     *diff_out = d;
@@ -279,13 +279,13 @@ static DWORD pad_bits(void)
         if (b & XB_B) out |= IN_SPECIAL1;
         if (chr && player && !(out & (IN_LEFT | IN_RIGHT | IN_FWD | IN_BACK))) {
             int cur = *(SHORT *)(chr + CHAR_ROT), diff = 0;
-            if (rm > 0) out |= turn_towards(player, cur, heading_of(rx, ry), &diff);
+            if (rm > 0) out |= pad_turn_towards(player, cur, pad_heading_of(rx, ry), &diff);
             else if (lm > 0) {
-                out |= turn_towards(player, cur, heading_of(lx, ly), &diff);
+                out |= pad_turn_towards(player, cur, pad_heading_of(lx, ly), &diff);
                 if (diff < 300 && diff > -300) out |= IN_FWD;   /* within 75 degrees: walk while turning */
             }
             if (rm > 0 && lm > 0) {             /* aiming with the right stick and walking: walk only if roughly ahead */
-                int d2 = wrap_ang(heading_of(lx, ly) - cur);
+                int d2 = wrap_ang(pad_heading_of(lx, ly) - cur);
                 if (d2 < 360 && d2 > -360) out |= IN_FWD;
             }
         }
@@ -315,12 +315,12 @@ static DWORD __fastcall get_input_hook(void *rec, void *edx)
     g_ingame_at = GetTickCount();
     int state = *(int *)((BYTE *)rec + REC_REPLAY);   /* 1 playback, 3 attract demo: as recorded */
     if (state == 1 || state == 3) return v;
-    if (chat_blocks_input()) { pad_bits(); return 0; }   /* chat.c: typing, no controls this tick */
-    DWORD p = pad_bits();
+    if (chat_blocks_input()) { if (g_on) pad_bits(); return 0; }   /* chat.c: typing, no controls this tick */
+    DWORD p = g_on ? pad_bits() : 0;
     g_st.ticks++;
     if (p) g_st.active++;
     if (g_st.ticks % 9000 == 0 && g_have) gl_log("pad: %lu ticks, %lu with pad input", g_st.ticks, g_st.active);
-    return v | p;
+    return v | p | keys2_bits(v | p);   /* keys2.c: W A S D + F, the mouse */
 }
 
 /* ---------------------------------------------------------------- keyboard injection (inputgate.c) */
@@ -370,11 +370,14 @@ void pad_init(void)
     GetModuleFileNameA(NULL, exe, sizeof exe);
     const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
     if (_stricmp(base, "gta2.exe")) return;
-    if (GetEnvironmentVariableA("GTA2_PAD", v, sizeof v) && v[0] == '0') { gl_log("pad: off (GTA2_PAD=0)"); return; }
     if (memcmp((void *)A_GET_INPUT, g_prologue, sizeof g_prologue)) { gl_log("pad: unknown gta2.exe, controller off"); return; }
 
+    /* the detour also carries keys2.c's W A S D and mouse, so it goes in with or without a controller */
+    BOOL want = !(GetEnvironmentVariableA("GTA2_PAD", v, sizeof v) && v[0] == '0');
+    if (!want) gl_log("pad: off (GTA2_PAD=0)");
     g_test = GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1';
-    if (g_test) {
+    if (!want) {
+    } else if (g_test) {
         if (!GetEnvironmentVariableA("GTA2_TEST_DIR", dir, sizeof dir)) lstrcpynA(dir, g_game_dir, sizeof dir);
         snprintf(g_test_file, sizeof g_test_file, "%s\\gta2-test-%lu.pad", dir, GetCurrentProcessId());
     } else {
@@ -386,7 +389,7 @@ void pad_init(void)
             g_set = (XSetState_t)GetProcAddress(m, "XInputSetState");
             if (g_get) gl_log("pad: %s", dlls[i]);
         }
-        if (!g_get) { gl_log("pad: no XInput, controller off"); return; }
+        if (!g_get) { gl_log("pad: no XInput, controller off"); want = FALSE; }
     }
 
     g_tramp = VirtualAlloc(NULL, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
@@ -402,6 +405,6 @@ void pad_init(void)
     memcpy((void *)A_GET_INPUT, jmp, 6);
     VirtualProtect((void *)A_GET_INPUT, 6, old, &old);
     FlushInstructionCache(GetCurrentProcess(), (void *)A_GET_INPUT, 6);
-    g_on = TRUE;
-    gl_log("pad: Xbox controller support on%s", g_test ? " (test pad file)" : "");
+    g_on = want;
+    if (want) gl_log("pad: Xbox controller support on%s", g_test ? " (test pad file)" : "");
 }
