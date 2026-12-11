@@ -83,6 +83,7 @@ static const Row g_rows[] = {
     { "Steam multiplayer", "Play over the internet with Steam: no port forwarding, no IP addresses. Needs the Steam client running.", st_steam },
     { "Lobby browser", "See every public game and your friends' games in one list, and join with a click.", st_steam },
     { "Instant controls", "Your character and car react the moment you press a key, even far from the host: your PC plays a few ticks ahead and quietly corrects itself when the other players' moves arrive (rollback netcode).", st_rollback },
+    { "Other players move smoothly", "Your PC guesses where the other players are going (it keeps walking, driving and steering with them, but never makes up a shot), and when their real moves arrive they glide to the right spot instead of jumping.", st_rollback },
     { "Less lag", "Faster network code: your keys reach the game a whole tick sooner than in the original, for the host and for every other player.", NULL },
     { "Join games in progress", "Jump into a game that already started: you take over a free place and play on. Everyone sees you arrive, with your name and an arrow on their screen.", st_dropin },
     { "Come and go", "Players can leave at any time and the game plays on for the others; their place is free for the next one. \"... joined the game\" and \"... left the game\" tell you who is who.", NULL },

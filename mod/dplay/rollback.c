@@ -756,7 +756,7 @@ void rb_tick_end(DWORD frame, BOOL exiting)
     BYTE *local = *(BYTE **)(game + GAME_LOCAL_PL);
     DWORD in[6];
     BYTE *pl[6];
-    for (int i = 0; i < np; i++) { pl[i] = *(BYTE **)(game + GAME_PLAYERS + 4 * i); in[i] = pl[i] ? *(DWORD *)(pl[i] + PL_INPUT) & ~PACE_KEYEV : 0; }
+    for (int i = 0; i < np; i++) { pl[i] = *(BYTE **)(game + GAME_PLAYERS + 4 * i); in[i] = pl[i] ? rbin_guess(i, pl[i], *(DWORD *)(pl[i] + PL_INPUT) & ~PACE_KEYEV) : 0; }   /* rbinput.c */
     g_rb_predicting = 1;
     for (int k = 1; k <= p; k++) {
         DWORD mine = g_local_last;
@@ -787,6 +787,7 @@ void rb_tick_end(DWORD frame, BOOL exiting)
                    (unsigned long)g_pe.local_n, (unsigned long)g_pe.local_exact, g_pe.local_n ? g_pe.local_sum / g_pe.local_n : 0.0, (long)g_pe.local_max,
                    (unsigned long)g_pe.n, (unsigned long)g_pe.exact, g_pe.n ? g_pe.sum / g_pe.n : 0.0, (long)g_pe.max);
         smooth_log();
+        rbin_log();
         memset(&g_pe, 0, sizeof g_pe);
         memset(&g_ps, 0, sizeof g_ps); memset(&g_st, 0, sizeof g_st);
         last = now;
@@ -826,6 +827,7 @@ void rollback_init(void)
     if (GetEnvironmentVariableA("GTA2_RUNAHEAD", v, sizeof v)) g_runahead = atoi(v) < 0 ? 0 : atoi(v) > 2 ? 2 : atoi(v);
     if (g_mode <= 0) gl_log("rollback: off, classic netcode (%s)", GetEnvironmentVariableA("GTA2_ROLLBACK", v, sizeof v) ? "GTA2_ROLLBACK" : "ClassicNetcode in gta2-settings.ini");
     smooth_init();
+    rbin_init();
     if (g_mode > 0) gl_log("rollback: prediction on%s (run-ahead %d)", g_mode == 2 ? " for clients" : g_mode == 3 ? " for the host" : "", g_runahead);
     if (GetEnvironmentVariableA("GTA2_RB_PROOF", v, sizeof v) && atoi(v) > 0) g_proof = atoi(v) > 16 ? 16 : atoi(v);
     g_proof_client_only = GetEnvironmentVariableA("GTA2_RB_PROOF_CLIENT", v, sizeof v) && v[0] == '1';

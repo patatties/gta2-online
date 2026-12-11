@@ -49,6 +49,10 @@ void smooth_frame(DWORD f, BYTE *game, int np, int last);
 int smooth_draw(BYTE *spr, DWORD tick, int alpha, int blended, LONG pos[3], short *rot);
 void smooth_log(void);
 DWORD fps_tick(void);                  /* fps.c: our count of executed ticks */
+/* rbinput.c: other players' input in predicted ticks */
+void rbin_init(void);
+DWORD rbin_guess(int i, BYTE *pl, DWORD old);
+void rbin_log(void);
 DWORD slots_last_frame(void);          /* slots.c: the frame of the last input read (network step) */
 void gl_log_folder_apply(void);         /* main.c: log to the LogFolder setting (GTA2 Manager), else the default */
 const char *gl_log_default_dir(void);

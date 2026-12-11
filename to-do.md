@@ -201,6 +201,14 @@ sends, no slot events, no sync probe.
       step between draws 4188 -> 2465, steps changing by more than 1/8 block 28 -> 16; lag 120: 7262 -> 4670,
       6620 -> 3286, 35 -> 26. In sync. Corrections up to ~0.8 block (lag 120) still give some visible steps
       spread over 2 ticks; a longer smear (3-4 ticks) would hide more but lags further behind
+- [x] 0.4.83: Better guess of the other players' keys (rbinput.c): gta2.exe zeroes Player+4 after use, so the old guess
+      (read after the confirmed tick) predicted other players with no keys pressed at all. Now the last two
+      confirmed inputs are kept (outside the rolled-back memory, reset on a new game / other player slot):
+      forward/back carried, steering and handbrake only if held in both, one-shot buttons (fire, enter, weapon
+      switch, special) only while already held (never a new press, never a made-up release). Client, others
+      predicted exactly (lan2, turn + fire keys): lag 60 ~62% -> 84-93% (avg error 1200-1540 -> 170-510),
+      lag 120 ~60% -> 79-93% (avg 1680-2450 -> 180-800); host ~62% -> ~97%. GTA2_RB_GUESS=0 old guess, 2 = last
+      input as is. Log line "rollback: input guess ..."
 - [x] 0.4.55 (Peter: "niet optioneel, schakel hem gewoon in, houd de oude netcode beschikbaar"): rollback is always on,
       no switch in GTA2 Manager. Fallback to the old netcode: "ClassicNetcode"=dword:00000001 in the gta2-online
       section of gta2-settings.ini, or GTA2_ROLLBACK=0 (log: "rollback: off, classic netcode"). The 0.4.50-0.4.53
