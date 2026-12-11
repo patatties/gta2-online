@@ -113,6 +113,13 @@ BOOL ses_replay_input(DWORD frame, DWORD *input);   /* session.c, drop-in joiner
 BOOL ses_live_input(DWORD frame, DWORD real, DWORD *input);   /* session.c, host-paced client: the host's input for its place */
 void fps_net_wait(void);                      /* fps.c: an extra draw while the game thread waits for the network */
 
+/* bots.c: computer players in the places nobody plays (host option); session.c sends their buttons */
+void bots_init(void);
+int bots_wanted(void);                        /* the host's setting: 0..5 bots */
+void bots_ai_set(int idx, BOOL on);           /* session.c (host): a bot plays place idx / stops playing it */
+void bots_ai_reset(void);
+DWORD bots_ai_input(int idx);                 /* the buttons place idx sends with the host's next frame */
+
 /* syncprobe.c: lockstep desync detector for tests (GTA2_SYNCPROBE=1 or =<ticks>; gta2.exe only, off otherwise) */
 void syncprobe_init(void);
 

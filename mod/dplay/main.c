@@ -225,6 +225,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         fps_init();
         pad_init();
         slots_init();                   /* before syncprobe_init: slot changes run before the probe looks */
+        bots_init();                    /* after slots_init: a bot decides once the tick's slot changes are in */
         syncprobe_init();
         bink_init();
         zoom_init();

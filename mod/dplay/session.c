@@ -353,7 +353,15 @@ static struct {
     DWORD feed_start, feed_done, feed_bytes;  /* drop-in: feed began / first reached the live end; bytes sent */
     DWORD jframe, jtime; BOOL jseen;          /* drop-in: the joiner's last reported catch-up frame, when */
     DWORD feed_log; int refused;              /* drop-in: last progress line; batches the transport refused */
+    BOOL ai;                                  /* bots: a computer player plays this place (see "bots" below) */
+    DWORD ai_last;                            /* bots: the buttons of the place's last frame */
 } g_bot[MAX_BOTS];
+static int g_ai_want;                         /* bots: how many the host wants in this game */
+static DWORD g_ai_next;                       /* bots: no bot takes a free place before this frame */
+static void ai_on(int k);
+static void ai_off(int k);
+static void ai_balance(void);
+static const WCHAR *ai_name(int index);
 static void bots_add(DPID group);
 static void bots_on_send(DPID from, DPID to, const BYTE *d, DWORD n);
 /* dynamic slots (see "dynamic slots" below) */
@@ -1536,6 +1544,7 @@ static void dropin_abort(int k, const char *why)
     gl_log("dropin: giving up the joiner of slot %d (%s): at frame %lu of %lu, %d of %d messages fed, %lu KB",
            k, why, g_bot[k].jframe, g_frame, g_bot[k].cursor, g_nrec, g_bot[k].feed_bytes >> 10);
     g_bot[k].peer = -1; g_bot[k].cursor = 0; g_bot[k].handover = 0;
+    g_ai_next = g_frame + 75;                 /* bots: the free place may be a bot's again in 3 s */
     if (p >= 0) { S.peer_machine[p] = 0; g_catchup[p] = 0; g_dropin_peer[p] = 0; net_close_peer(p); }
 }
 
@@ -1674,9 +1683,10 @@ BOOL ses_dropin_on(void)
 static int dropin_free_slot(void)
 {
     if (!ses_dropin_on() || !S.host || !g_started) return -1;
-    int best = -1;                            /* the lowest free place first (a place someone left included) */
-    for (int k = 0; k < g_nbots; k++)
-        if (g_bot[k].peer < 0 && !g_bot[k].handover && (best < 0 || g_bot[k].index < g_bot[best].index)) best = k;
+    int best = -1;                            /* the lowest free place first (a place someone left included); */
+    for (int k = 0; k < g_nbots; k++)         /* a place a bot plays only when no empty one is left */
+        if (g_bot[k].peer < 0 && !g_bot[k].handover &&
+            (best < 0 || (g_bot[k].ai != g_bot[best].ai ? !g_bot[k].ai : g_bot[k].index < g_bot[best].index))) best = k;
     return best;
 }
 
@@ -1686,6 +1696,7 @@ static void dropin_take(int k, int peer)
     WORD m = (WORD)(g_bot[k].id >> 16);       /* its player becomes (m << 16) | 1 = the slot's id (an open slot's
                                                  machine BOT_MACHINE + k, or the machine of a player who left) */
     S.peer_machine[peer] = m; g_catchup[peer] = 2;   /* 2: wait until its player is in the game group */ g_dropin_peer[peer] = 1;
+    ai_off(k);                                /* a bot makes room for the joiner */
     g_bot[k].peer = peer; g_bot[k].cursor = 0; g_bot[k].handover = 0; g_bot[k].joined = FALSE;
     g_bot[k].feed_start = g_bot[k].feed_done = g_bot[k].feed_bytes = g_bot[k].feed_log = 0;
     g_bot[k].jframe = g_bot[k].jtime = 0; g_bot[k].jseen = FALSE; g_bot[k].refused = 0;
@@ -1758,17 +1769,22 @@ static void bots_fill(int want)
         int k = g_nbots;
         Ent *e = calloc(1, sizeof *e);
         e->id = ((DPID)(BOT_MACHINE + k) << 16) | 1;
-        e->shortn = wdup(L"Open slot"); e->longn = wdup(L"Open slot");
+        int planned = 0;                                          /* bots (bots.c): the first places are theirs */
+        for (int j = 0; j < k; j++) if (g_bot[j].ai) planned++;
+        BOOL ai = planned < bots_wanted();
+        const WCHAR *nm = ai ? ai_name(ge->nmem) : L"Open slot";
+        e->shortn = wdup(nm); e->longn = wdup(nm);
         S.ent[S.nent++] = e;
         if (ge->nmem < MAX_MEMBERS) ge->members[ge->nmem++] = e->id;
         g_bot[k].id = e->id; g_bot[k].index = ge->nmem - 1; g_bot[k].said_buttons = FALSE;
         g_bot[k].peer = -1; g_bot[k].cursor = 0; g_bot[k].handover = 0;
         g_bot[k].last = 0; g_bot[k].has_last = FALSE; g_bot[k].explicit_ = FALSE; g_bot[k].joined = FALSE;
+        g_bot[k].ai = ai; g_bot[k].ai_last = 0;
         QMsg *m = sysmsg(DPSYS_CREATEPLAYERORGROUP); snap_ent(m, e); m->cur = player_count(); queue(m);
         m = sysmsg(DPSYS_ADDPLAYERTOGROUP); m->a = group; m->b = e->id; queue(m);
         WBuf b = w_begin(M_ADD); w_ent(&b, e); send_out(&b, -1); free(b.p);
         b = w_begin(M_GADD); w_u32(&b, group); w_u32(&b, e->id); send_out(&b, -1); free(b.p);
-        gl_log("bots: open slot %d = player %lX, index %d", k, e->id, g_bot[k].index);
+        gl_log("bots: open slot %d = player %lX, index %d%s", k, e->id, g_bot[k].index, ai ? " (a bot will play it)" : "");
         g_nbots++;
     }
     bcast_desc_update();
@@ -1849,6 +1865,7 @@ static BOOL dyn_on(void) { return slots_on(); }
 static void dyn_reset(void)
 {
     g_npend = 0;
+    g_ai_want = 0; g_ai_next = 0; bots_ai_reset();
     memset(g_slot_last, 0, sizeof g_slot_last); memset(g_slot_seen, 0, sizeof g_slot_seen);
     memset(g_slot_time, 0, sizeof g_slot_time); memset(g_behind_since, 0, sizeof g_behind_since);
     memset(g_left_peer, 0, sizeof g_left_peer);
@@ -1893,7 +1910,9 @@ static void bot_frame(int k, DWORD f)
     if (g_bot[k].has_last && (LONG)(f - g_bot[k].last) <= 0) return;
     BYTE m[6] = { 0x09, (BYTE)f };
     DWORD n = 2;
-    if (g_bot[k].explicit_) { m[0] = 0x01; n = 6; g_bot[k].explicit_ = FALSE; }
+    DWORD v = g_bot[k].ai ? bots_ai_input(g_bot[k].index) & 0xFFF : 0;   /* a bot's buttons (bots.c), else none */
+    if (g_bot[k].explicit_ || v != g_bot[k].ai_last) { m[0] = 0x01; memcpy(m + 2, &v, 4); n = 6; g_bot[k].explicit_ = FALSE; }   /* 09 repeats the frame before */
+    g_bot[k].ai_last = v;
     bot_say(k, DPID_ALLPLAYERS, m, n);
     g_bot[k].last = f; g_bot[k].has_last = TRUE;
     int idx = g_bot[k].index;
@@ -1904,13 +1923,81 @@ static void bot_frame(int k, DWORD f)
 static void dyn_start(void)
 {
     if (!dyn_on()) return;
-    for (int k = 0; k < g_nbots; k++) slot_announce(0, g_bot[k].index, FALSE);
+    g_ai_want = bots_wanted(); g_ai_next = 0;
+    int ai = 0;
+    for (int k = 0; k < g_nbots; k++) {
+        if (g_bot[k].ai && ai < g_ai_want) { ai++; ai_on(k); continue; }   /* a bot's place keeps its ped */
+        g_bot[k].ai = FALSE;
+        slot_announce(0, g_bot[k].index, FALSE);
+    }
+    if (g_ai_want) gl_log("bots: the host wants %d bot(s), %d start with the game", g_ai_want, ai);
+}
+
+/* ---------------------------------------------------------------- bots (computer players, bots.c)
+ *
+ * A host option: up to g_ai_want of the places nobody plays are played by a bot. For the transport such a place
+ * is an open slot like before (our layer sends its frame messages on the host), only its frames carry the
+ * buttons bots.c decides on the host, and the place has a ped: it is not emptied at the start, and a place that
+ * becomes free later (a player left) is occupied again for a bot a few seconds on, with a slot event like a
+ * drop-in joiner's. A human who joins takes an empty place first; when all free places are bots', a bot makes
+ * room: its place empties when the joiner starts catching up and is the joiner's at the handover. Every machine
+ * sees only inputs and slot events it already understands, so nothing but the host knows about bots. */
+static const WCHAR *ai_name(int index)
+{
+    static const WCHAR *const names[5] = { L"Bot Zaibatsu", L"Bot Loonie", L"Bot Yakuza", L"Bot Redneck", L"Bot Krishna" };
+    return names[(index + 4) % 5];
+}
+
+/* host (lock held): a new name for a player, on every machine (netnames.c shows it in the running game) */
+static void ent_rename(DPID id, const WCHAR *name)
+{
+    Ent *e = find_ent(id);
+    if (!e || (e->shortn && !wcscmp(e->shortn, name))) return;
+    free(e->shortn); free(e->longn);
+    e->shortn = wdup(name); e->longn = wdup(name);
+    QMsg *m = sysmsg(DPSYS_SETPLAYERORGROUPNAME); snap_ent(m, e); queue(m);
+    WBuf b = w_begin(M_NAME); w_u32(&b, id); w_wstr(&b, e->shortn); w_wstr(&b, e->longn); send_out(&b, -1); free(b.p);
+}
+
+/* host (lock held): a bot plays open slot k from now on (the caller sees to the place's ped) */
+static void ai_on(int k)
+{
+    g_bot[k].ai = TRUE;
+    ent_rename(g_bot[k].id, ai_name(g_bot[k].index));
+    bots_ai_set(g_bot[k].index, TRUE);
+    gl_log("bots: host: a bot plays place %d (slot %d) from frame %lu", g_bot[k].index, k, g_frame);
+}
+
+/* host (lock held): the bot of slot k makes room: no buttons from the next frame on, the place empties */
+static void ai_off(int k)
+{
+    if (!g_bot[k].ai) return;
+    g_bot[k].ai = FALSE;
+    bots_ai_set(g_bot[k].index, FALSE);
+    if (g_npend < 16) { g_pend[g_npend].idx = g_bot[k].index; g_pend[g_npend].occ = FALSE; g_npend++; }
+    gl_log("bots: host: the bot of place %d (slot %d) makes room at frame %lu", g_bot[k].index, k, g_frame);
+}
+
+/* host, game thread (lock held), every frame: a free place for a bot while the host wants more of them */
+static void ai_balance(void)
+{
+    if (!g_ai_want || (LONG)(g_frame - g_ai_next) < 0 || g_npend >= 16) return;
+    int ai = 0, best = -1;
+    for (int k = 0; k < g_nbots; k++) {
+        if (g_bot[k].ai) ai++;
+        else if (g_bot[k].peer < 0 && !g_bot[k].handover && (best < 0 || g_bot[k].index < g_bot[best].index)) best = k;
+    }
+    if (ai >= g_ai_want || best < 0) return;
+    ai_on(best);
+    g_pend[g_npend].idx = g_bot[best].index; g_pend[g_npend].occ = TRUE; g_npend++;
+    g_ai_next = g_frame + 50;
 }
 
 /* host, game thread (lock held): its own frame message is about to go out: pending slot events first */
 static void dyn_host_frame(void)
 {
     if (!dyn_on()) return;
+    ai_balance();
     for (int k = 0; k < g_nbots; k++)
         if (g_bot[k].peer >= 0 && g_bot[k].handover && g_frame >= g_bot[k].handover && !g_bot[k].joined && g_npend < 16) {
             g_bot[k].joined = TRUE;                               /* the joiner's own input starts with this frame */
@@ -1944,6 +2031,7 @@ static void slot_left(DPID id, int peer, const char *why)
     for (DWORD f = g_bot[k].has_last ? from : 0; (LONG)(f - g_frame) <= 0; f++) bot_frame(k, f);   /* up to the host */
     if (g_npend < 16) { g_pend[g_npend].idx = idx; g_pend[g_npend].occ = FALSE; g_npend++; }
     g_behind_since[idx] = 0;
+    g_ai_next = g_frame + 75;                 /* bots: the place stays empty for 3 s before a bot may take it */
     hp_forget(idx);
     gl_log("slots: player %lX (place %d) left (%s): bot %d plays the place from frame %lu, place free again", id, idx, why, k, from);
     dyn_notice(id, L"(left the game)");

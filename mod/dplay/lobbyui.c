@@ -6,13 +6,17 @@
  * The chosen map and game type go to the session layer for other players' game lists (Steam lobby data).
  * The "Players Required: N" label would still claim N players are needed, so it shows "Max Players: N":
  * its static is subclassed, N is kept from every text GTA2 sets and the label gets our wording.
- * The dialog is subclassed when it opens (WH_CALLWNDPROCRET hook on the game's UI thread). */
+ * The dialog is subclassed when it opens (WH_CALLWNDPROCRET hook on the game's UI thread).
+ * Bots (bots.c): the host page gets a "Bots" list (0..5) right of that label, in the dialog's own font: how many
+ * of the places nobody plays are played by computer players. Kept as "Bots" in our settings key, read by the
+ * session layer when Start is pressed. */
 #include "gta2online.h"
 #include <commctrl.h>
 #include <string.h>
 #include <stdlib.h>
 
-enum { ID_START = 1021, ID_PLAYERS = 1024, ID_REQUIRED = 1033, ID_MAP = 1026, ID_MODE = 1036, TIMER_ID = 0x6A21 };
+enum { ID_START = 1021, ID_PLAYERS = 1024, ID_REQUIRED = 1033, ID_MAP = 1026, ID_MODE = 1036, TIMER_ID = 0x6A21,
+       ID_BOTS_LABEL = 0x6B01, ID_BOTS = 0x6B02 };
 
 static HHOOK g_hook;
 static HWND g_dlg;
@@ -118,10 +122,50 @@ static void maps_six(HWND d)
     gl_log("lobby: %d maps, each as its 6-player variant (dynamic player slots)", keep);
 }
 
+/* the host's "Bots" list: made once per dialog, shown on the host page only */
+static void bots_ui(HWND d)
+{
+    HWND cb = GetDlgItem(d, ID_BOTS), req = GetDlgItem(d, ID_REQUIRED);
+    BOOL show = host_page(d) && slots_on() && req && IsWindowVisible(req);
+    if (!cb && show) {
+        RECT r;
+        GetWindowRect(req, &r); MapWindowPoints(NULL, d, (POINT *)&r, 2);
+        HFONT font = (HFONT)SendMessageA(req, WM_GETFONT, 0, 0);
+        SIZE max = { 80, 13 }, lab = { 26, 13 };
+        HDC dc = GetDC(req);
+        HGDIOBJ old = font ? SelectObject(dc, font) : NULL;
+        GetTextExtentPoint32A(dc, "Max Players: 6", 14, &max);
+        GetTextExtentPoint32A(dc, "Bots:", 5, &lab);
+        if (old) SelectObject(dc, old);
+        ReleaseDC(req, dc);
+        int h = r.bottom - r.top, x = r.left + max.cx + 16, cw = lab.cy * 3 + 8;
+        SetWindowPos(req, NULL, 0, 0, max.cx + 8, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);   /* room beside it */
+        HWND st = CreateWindowExA(0, "STATIC", "Bots:", WS_CHILD | SS_LEFT, x, r.top, lab.cx + 4, h, d, (HMENU)ID_BOTS_LABEL, NULL, NULL);
+        cb = CreateWindowExA(0, "COMBOBOX", "", WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST,
+                             x + lab.cx + 8, r.top - 4, cw, 160, d, (HMENU)ID_BOTS, NULL, NULL);
+        if (!st || !cb) return;
+        SendMessageA(st, WM_SETFONT, (WPARAM)font, TRUE); SendMessageA(cb, WM_SETFONT, (WPARAM)font, TRUE);
+        for (int i = 0; i <= 5; i++) { char t[4]; wsprintfA(t, "%d", i); SendMessageA(cb, CB_ADDSTRING, 0, (LPARAM)t); }
+        SendMessageA(cb, CB_SETCURSEL, bots_wanted(), 0);
+        gl_log("lobby: Bots list added (now %d)", bots_wanted());
+    }
+    if (!cb) return;
+    HWND st = GetDlgItem(d, ID_BOTS_LABEL);
+    if (IsWindowVisible(cb) != show) { ShowWindow(cb, show ? SW_SHOWNA : SW_HIDE); if (st) ShowWindow(st, show ? SW_SHOWNA : SW_HIDE); }
+}
+
 static LRESULT CALLBACK lobby_proc(HWND d, UINT msg, WPARAM w, LPARAM l)
 {
+    if (msg == WM_COMMAND && LOWORD(w) == ID_BOTS) {
+        if (HIWORD(w) == CBN_SELCHANGE) {
+            int n = (int)SendMessageA((HWND)l, CB_GETCURSEL, 0, 0);
+            if (n >= 0 && n <= 5) { portreg_set_own("Bots", (DWORD)n); gl_log("lobby: Bots: %d", n); }
+        }
+        return 0;                                  /* ours: GTA2's dialog never sees it */
+    }
     if (msg == WM_TIMER && w == TIMER_ID) {
         if (host_page(d) && !g_maps_done) maps_six(d);
+        bots_ui(d);
         if (host_page(d)) {
             /* map and game type for the game list of other players (Steam lobby data, session.c) */
             WCHAR map[64] = L"", mode[32] = L"";

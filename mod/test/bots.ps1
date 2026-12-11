@@ -1,6 +1,8 @@
 # Open-slot test: one host alone with -Bots open slots (GTA2_BOTS) creates a LAN game and starts it.
+# -Ai <n>: n of the empty places are played by computer players (GTA2_AIBOTS, mod/dplay/bots.c); with the lobby's
+# own Start (dynamic slots) every free place is filled anyway, so -Bots 0 -Ai 3 is a host with three bots.
 # Runs in the background (invisible test desktop, no sound; -Visible: on the user's screen). Screenshots and the host's log lines go to -Out.
-param([int]$Bots = 1, [string]$Out = (Join-Path $env:TEMP 'gta2-bots'), [int]$Map = -1, [int]$Seconds = 15, [switch]$Visible, [switch]$Hidden)   # -Hidden: no-op
+param([int]$Ai = 0, [int]$Bots = 1, [string]$Out = (Join-Path $env:TEMP 'gta2-bots'), [int]$Map = -1, [int]$Seconds = 15, [switch]$Visible, [switch]$Hidden)   # -Hidden: no-op
 $ErrorActionPreference = 'Stop'
 $t = Join-Path $PSScriptRoot 'gta2.ps1'
 $game = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'dist\GTA2'
@@ -17,7 +19,8 @@ function New-Pid($exe) {
 }
 
 T stop | Out-Null
-$env:GTA2_BOTS = "$Bots"
+if ($Bots -gt 0) { $env:GTA2_BOTS = "$Bots" } else { Remove-Item Env:GTA2_BOTS -ErrorAction SilentlyContinue }
+if ($Ai -gt 0) { $env:GTA2_AIBOTS = "$Ai" } else { Remove-Item Env:GTA2_AIBOTS -ErrorAction SilentlyContinue }
 $since = Get-Date
 if ($Visible) { T start -Exe manager -Visible -Pos '0,0' } else { T start -Exe manager }
 T tab -Id 4 -Title 'GTA2 Manager'
@@ -36,5 +39,5 @@ T dump -Proc $a -Title 'Network GTA2' | Select-String 'Start|Required|Player' | 
 T cmd -Proc $a -Title 'Network GTA2' -Id 1021    # Start
 Start-Sleep $Seconds
 try { T shot -Id $a -Out (Join-Path $Out 'game.png') } catch { "no frame: $_" }
-Get-Content $log | Select-String "\[$a\]" | Select-String 'bots:|session:|FAULT' | Select-Object -Last 15 | ForEach-Object { $_.Line.Substring(13) }
+Get-Content $log | Select-String "\[$a\]" | Select-String 'bots:|session:|FAULT' | Select-Object -Last 40 | ForEach-Object { $_.Line.Substring(13) }
 "host = $a"
