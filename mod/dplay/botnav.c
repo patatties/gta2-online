@@ -9,7 +9,8 @@
  *
  * Walkable cell: the highest block of its column that is not air is the ground, at level h (a ped on it has
  * z = h + 1; on a ramp it is inside the block). From a cell a ped can step to a neighbour (north, south, west,
- * east) of the same level, or one level up or down where one of the two is a ramp, unless a face with the wall
+ * east) of the same level, one level up or down where one of the two is a ramp, or down off a ledge of
+ * up to DROP_MAX levels (one way), unless a face with the wall
  * bit stands between them on the ground level or the level above it (fences, walls). Water is no ground.
  * Everything above or below that one surface per cell (tunnels, roads under a bridge, roofs) is unknown to the
  * bots: there they walk straight at their goal.
@@ -24,6 +25,7 @@
 #define N 256
 #define CELLS (N * N)
 #define F_WALL 0x400
+#define DROP_MAX 2        /* levels a ped steps down off a ledge unharmed (one way: it cannot climb back) */
 
 uint8_t nav_h[CELLS];
 uint8_t nav_ways[CELLS];
@@ -89,8 +91,13 @@ void nav_build(const NavSrc *s, int (*water)(unsigned tile))
                 int j = ny * N + nx, nh = nav_h[j];
                 if (nh == NAV_NONE) continue;
                 int step = abs(nh - h);
-                if (step > 1 || (step == 1 && !ramp[i] && !ramp[j])) continue;
-                if (!walled(s, x, y, h < nh ? h : nh, d)) nav_ways[i] |= (uint8_t)(1 << d);
+                if (step == 1 && (ramp[i] || ramp[j])) {          /* a ramp up or down */
+                    if (!walled(s, x, y, h < nh ? h : nh, d)) nav_ways[i] |= (uint8_t)(1 << d);
+                } else if (!step) {
+                    if (!walled(s, x, y, h, d)) nav_ways[i] |= (uint8_t)(1 << d);
+                } else if (nh < h && step <= DROP_MAX) {           /* off a ledge: one way only, down */
+                    if (!walled(s, x, y, h + 1, d)) nav_ways[i] |= (uint8_t)(1 << d);
+                }
             }
         }
 }

@@ -141,6 +141,8 @@ static DWORD g_in_last = 0xFFFFFFFF;   /* last frame whose input was read (joine
 static BYTE g_played[6];               /* place had a player (ped) at some tick of this game: end screen rows */
 static DWORD g_played_tick;
 static DWORD g_noticed[6];             /* tick + 1 of the last join/leave line shown per place (a tick run again shows none) */
+static WCHAR g_who[6][16];              /* the name a place had while it was played: the "left" line names who left (a joiner's name
+                                         * can come in before the place of the bot it replaces empties) */
 
 static BOOL code_is(DWORD at, const char *bytes, int n)
 {
@@ -476,6 +478,7 @@ static void notice(int idx, BOOL joined, DWORD tick)
     g_noticed[idx] = tick + 1;
     WCHAR name[16], s[64];
     if (!netnames_get(idx, name, 16)) wcscpy(name, L"A player");
+    if (!joined && g_who[idx][0]) wcscpy(name, g_who[idx]);
     _snwprintf(s, 63, joined ? L"%ls joined the game" : L"%ls left the game", name);
     s[63] = 0;
     chat_notice(s);
@@ -488,7 +491,7 @@ static void before_tick(void)
     BYTE *game = G_GAME;
     if (!game || IsBadReadPtr(game, 0x40)) return;
     DWORD now = slots_now();
-    if (now < g_played_tick) { memset(g_played, 0, sizeof g_played); memset(g_noticed, 0, sizeof g_noticed); }   /* a new game */
+    if (now < g_played_tick) { memset(g_played, 0, sizeof g_played); memset(g_noticed, 0, sizeof g_noticed); memset(g_who, 0, sizeof g_who); }   /* a new game */
     for (;;) {
         EnterCriticalSection(&g_lock);
         if (g_head == g_tail || g_ev[g_head].tick > now) { LeaveCriticalSection(&g_lock); break; }
@@ -500,6 +503,8 @@ static void before_tick(void)
         BOOL ok = TRUE, had = pl[PL_IN_USE] && *(BYTE **)(pl + PL_PED);
         if (e.occupied) ok = make_occupied(game, pl, e.idx); else make_empty(game, pl, e.idx);
         if (e.occupied ? ok && !had : had) notice(e.idx, e.occupied, now);
+        if (!e.occupied) g_who[e.idx][0] = 0;
+        else if (!netnames_get(e.idx, g_who[e.idx], 16)) g_who[e.idx][0] = 0;
         gl_log("slots: tick %lu: player %d %s%s", now, e.idx, e.occupied ? (ok ? "joins (ped spawned)" : "join FAILED") : "is empty (no ped)",
                e.tick != now ? " (LATE: event was for an earlier tick)" : "");
     }
@@ -508,7 +513,10 @@ static void before_tick(void)
     g_played_tick = now;
     for (int i = 0; i < game[GAME_NPLAYERS] && i < 6; i++) {
         BYTE *p = player(game, i);
-        if (p && p[PL_IN_USE] && *(BYTE **)(p + PL_PED)) g_played[i] = 1;
+        if (p && p[PL_IN_USE] && *(BYTE **)(p + PL_PED)) {
+            g_played[i] = 1;
+            if (!g_who[i][0] && !netnames_get(i, g_who[i], 16)) g_who[i][0] = 0;
+        }
     }
 }
 

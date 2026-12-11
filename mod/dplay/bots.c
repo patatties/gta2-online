@@ -21,6 +21,8 @@
  *   - with nobody to hunt it wanders;
  *   - stuck (a parked car, a lamp post, a ledge the map does not show): it backs off, turns, jumps, takes another
  *     way, and after a few times gives that goal up for a while.
+ *   - a goal it gets no closer to in 12 s (a pickup on a roof, a player the map shows no way to) is left for a
+ *     while; a pickup with no way to it at all at once.
  * Turning is done as a person does: hold the key for big corrections, tap it for small ones.
  *
  * Game data read (names from the gta2_re decompilation, offsets as in slots.c / syncprobe.c / pickups.c):
@@ -100,7 +102,9 @@ typedef struct {
     int wander_cell; DWORD wander_until;
     DWORD seen_ticks, burst_until, rest_until, next_weapon_at;
     char mode;                         /* for the log: h hunt, f fight, p pickup, w wander, u unstick, c car, d dead */
-    float goal_dist;
+    BOOL dead; DWORD deaths; DWORD nolog_at;           /* for the log */
+    float goal_dist, gx, gy;           /* the goal this tick (for the log) */
+    int prog_goal; float prog_best; DWORD prog_at;   /* getting closer to the goal? */
 } Bot;
 
 static volatile LONG g_on[6];          /* session.c: a bot plays this place */
@@ -137,6 +141,8 @@ static BOOL test_on(void)
     if (g_test < 0) { char v[4]; g_test = GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1'; }
     return g_test == 1;
 }
+
+#define blog(...) do { if (test_on() || gl_debug_on()) gl_log(__VA_ARGS__); } while (0)   /* test / debug log only */
 
 /* the host's setting: how many bots fill the empty places (0..5) */
 int bots_wanted(void)
@@ -261,9 +267,9 @@ static void calibrate(Bot *b, DWORD tick)
         if (g_left_votes[!inc] < 1000) g_left_votes[!inc]++;
         int want = g_left_votes[0] >= g_left_votes[1];
         if (want != g_left_inc) { g_left_inc = want; gl_log("bots: measured: Left turns towards %s rotations", want ? "larger" : "smaller"); }
-        float was = g_turn_step;
         g_turn_step += (fabsf(d) - g_turn_step) * 0.1f;
-        if (fabsf(was - 24) < 0.01f || (int)(was / 4) != (int)(g_turn_step / 4)) gl_dbg("bots: measured: %.1f rotation units per tick of turning", g_turn_step);
+        static float logged;
+        if (fabsf(g_turn_step - logged) > 6) { logged = g_turn_step; blog("bots: measured: %.1f rotation units per tick of turning", g_turn_step); }
     }
 }
 
@@ -312,6 +318,9 @@ static DWORD walk(Bot *b, int idx, float gx, float gy, DWORD tick)
                 NavAvoid av[6]; int nav = 0;
                 for (int i = 0; i < 6; i++) if (b->avoid_until[i] > tick) av[nav++] = b->avoid[i];
                 int n = nav_path(mc, gc, b->path, ROUTE_MAX, av, nav, 40000);
+                if (n < 0 && (!b->no_path || gc != b->goal_cell) && tick - b->nolog_at > TICKS(10)) {
+                    b->nolog_at = tick;
+                    blog("bots: place %d finds no way from %d,%d (level %d) to %d,%d (level %d)", idx, mc % 256, mc / 256, nav_h[mc], gc % 256, gc / 256, nav_h[gc]); }
                 b->no_path = n < 0; b->npath = n < 0 ? 0 : n; b->ipath = 0; b->goal_cell = gc;
                 b->replan_at = tick + TICKS(2) + (DWORD)idx * 3;
             }
@@ -391,8 +400,10 @@ static DWORD think(Bot *b, int idx, BYTE *game, DWORD tick)
     b->hx[tick & 7] = b->x; b->hy[tick & 7] = b->y; b->hrot[tick & 7] = b->rot;
     if (pl[PL_WASTED] || *(int *)(ped + PED_STATE) == 9 || *(short *)(ped + PED_HEALTH) <= 0) {
         route_clear(b); b->seen_ticks = 0; b->unstick_until = 0; b->stuck_check = 0; b->mode = 'd';
+        if (!b->dead) { b->dead = TRUE; b->deaths++; blog("bots: place %d is dead (%lu) at %.1f,%.1f, tick %lu", idx, b->deaths, b->x, b->y, tick); }
         return 0;
     }
+    if (b->dead) { b->dead = FALSE; blog("bots: place %d plays again at %.1f,%.1f,%.1f, tick %lu", idx, b->x, b->y, b->z, tick); }
     if (*(BYTE **)(ped + PED_CAR) || !spr) {                        /* in a car: out again (a tap now and then) */
         route_clear(b); b->stuck_check = 0; b->mode = 'c';
         return tick % 20 == 0 ? B_ENTER : 0;
@@ -403,7 +414,7 @@ static DWORD think(Bot *b, int idx, BYTE *game, DWORD tick)
         b->mode = 'u';
         DWORD t = tick - b->unstick_from;
         if (t < 10) return B_BACK | (b->unstick_side ? B_LEFT : B_RIGHT);
-        return B_FWD | (t == 10 || t == 17 ? B_JUMP : 0);
+        return B_FWD | (t >= 10 && (t < 16 || b->stuck_count >= 2) ? B_JUMP : 0);   /* stuck again: jump all the way */
     }
 
     /* whom to hunt: the nearest living player, with some loyalty to the one it is after */
@@ -464,10 +475,15 @@ static DWORD think(Bot *b, int idx, BYTE *game, DWORD tick)
         b->mode = 'p';
         goal_id = 100 + pick;
         btn = walk(b, idx, px, py, tick);
+        b->gx = px; b->gy = py;
+        if (b->no_path) {                                          /* lies where the map shows no way to */
+            b->ignore = goal_id; b->ignore_until = tick + TICKS(20); route_clear(b);
+        }
     } else if (tp) {                                               /* go and find it */
         b->mode = 'h';
         goal_id = target;
         btn = walk(b, idx, tx, ty, tick);
+        b->gx = tx; b->gy = ty;
     } else {                                                       /* nobody about: wander */
         b->mode = 'w';
         int mc = cell_of(b->x, b->y);
@@ -478,12 +494,25 @@ static DWORD think(Bot *b, int idx, BYTE *game, DWORD tick)
         if (b->wander_cell >= 0) btn = walk(b, idx, (float)(b->wander_cell % 256) + 0.5f, (float)(b->wander_cell / 256) + 0.5f, tick);
     }
 
+    /* no closer to a pickup or a player for a long time (it lies on a roof, behind a fence the map does not show,
+     * the route goes round in circles): another goal for a while */
+    if ((b->mode == 'p' || b->mode == 'h') && goal_id >= 0) {
+        float gd = sqrtf((b->gx - b->x) * (b->gx - b->x) + (b->gy - b->y) * (b->gy - b->y));
+        if (goal_id != b->prog_goal) { b->prog_goal = goal_id; b->prog_best = gd; b->prog_at = tick; }
+        else if (gd < b->prog_best - 1.5f) { b->prog_best = gd; b->prog_at = tick; }
+        else if (tick - b->prog_at > TICKS(12)) {
+            b->ignore = goal_id; b->ignore_until = tick + TICKS(25); b->prog_goal = -1;
+            b->wander_cell = -1; route_clear(b);
+            blog("bots: place %d gets no closer to goal %d at %.1f,%.1f (%.1f away), tries another", idx, goal_id, b->gx, b->gy, gd);
+        }
+    } else b->prog_goal = -1;
+
     /* stuck: wanted to walk for a second and a half and got nowhere */
     if (btn & B_FWD) b->moving++;
     if (!b->stuck_check) { b->stuck_check = tick + TICKS(1.5); b->sx = b->x; b->sy = b->y; b->moving = 0; }
     else if (tick >= b->stuck_check) {
         float d2 = (b->x - b->sx) * (b->x - b->sx) + (b->y - b->sy) * (b->y - b->sy);
-        if (b->moving >= 28 && d2 < 0.25f * 0.25f) {
+        if (b->moving >= 28 && d2 < 0.6f * 0.6f) {
             if (tick - b->stuck_last > TICKS(12)) b->stuck_count = 0;
             b->stuck_count++; b->stuck_last = tick;
             avoid_step(b, tick);
@@ -492,7 +521,7 @@ static DWORD think(Bot *b, int idx, BYTE *game, DWORD tick)
             if (b->stuck_count >= 4 && goal_id >= 0) {             /* this goal is not to be had from here */
                 b->ignore = goal_id; b->ignore_until = tick + TICKS(12); b->stuck_count = 0;
                 b->wander_cell = -1; route_clear(b);
-                gl_dbg("bots: place %d gives up on goal %d for a while (stuck at %.1f,%.1f)", idx, goal_id, b->x, b->y);
+                blog("bots: place %d gives up on goal %d for a while (stuck at %.1f,%.1f)", idx, goal_id, b->x, b->y);
             }
         }
         b->stuck_check = 0;
@@ -519,17 +548,21 @@ static void before_tick(void)
         if (!b->live) {
             memset(b, 0, sizeof *b);
             b->live = TRUE; b->rng = GetTickCount() * 2654435761u + (DWORD)i * 40503u;
-            b->target = b->ignore = b->wander_cell = b->goal_cell = -1;
+            b->target = b->ignore = b->wander_cell = b->goal_cell = b->prog_goal = -1;
             gl_log("bots: a bot plays place %d from tick %lu", i, tick);
         }
         DWORD btn = think(b, i, game, tick) & 0xFFF;
         b->same_btn = btn == b->last_btn ? b->same_btn + 1 : 0;
         b->last_btn = btn;
         g_out[i] = btn;
-        if (tick % 250 == (DWORD)i * 7 && (test_on() || gl_debug_on()))
-            gl_log("bots: place %d %c at %.2f,%.2f,%.2f rot %.0f buttons %03lX target %d dist %.1f route %d/%d%s stuck %lu turn %.1f",
-                   i, b->mode, b->x, b->y, b->z, b->rot, btn, b->target, b->goal_dist < 1e8f ? b->goal_dist : -1.0f, b->ipath, b->npath,
+        if (tick % 250 == (DWORD)i * 7 && (test_on() || gl_debug_on())) {
+            BYTE *pl = player(game, i), *ped = pl ? *(BYTE **)(pl + PL_PED) : NULL, *tp = live_ped(game, b->target);
+            int wt = -1, ammo = 0;
+            if (ped && *(BYTE **)(ped + PED_WEAPON)) { BYTE *w = *(BYTE **)(ped + PED_WEAPON); wt = *(int *)(w + WPN_TYPE); ammo = *(WORD *)(w + WPN_AMMO); }
+            gl_log("bots: place %d %c at %.2f,%.2f,%.2f rot %.0f health %d weapon %d ammo %d deaths %lu buttons %03lX target %d (health %d) dist %.1f goal %.1f,%.1f route %d/%d%s stuck %lu turn %.1f",
+                   i, b->mode, b->x, b->y, b->z, b->rot, ped ? *(short *)(ped + PED_HEALTH) : -1, wt, ammo, b->deaths, btn, b->target, tp ? *(short *)(tp + PED_HEALTH) : -1, b->goal_dist < 1e8f ? b->goal_dist : -1.0f, b->gx, b->gy, b->ipath, b->npath,
                    b->no_path ? " (none)" : "", b->stuck_count, g_turn_step);
+        }
     }
 }
 
