@@ -882,9 +882,8 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       joiner): no crash, sound comes back, the game stays in sync
 - [ ] Sprite mask cache kept across restores (0.4.79): in sync in every test, but no test screenshot had a car in it.
       Check in a real online game that damaged cars, police lights and open doors look right
-- [ ] Game file check: a player with the CD version is refused everywhere, also on maps where the files are the same
-      (only Residential differs). Possible follow-up: compare only the chosen map, or patch the CD's two weapon
-      generators to the freeware's on load (reG2 cd_scripts: 5 bytes per script)
+- [x] Game file check: a player with the CD version is refused everywhere (only Residential differs). The user decided
+      (2026-12-11) this stays as it is: no per-map comparison, no patching of the CD scripts
 - [x] 0.4.81 bots: computer players fill the empty places of a network game, a host option (idea from reG2: a bot
       only presses buttons; all code our own). Host lobby: "Bots" list 0..5 right of "Max Players" (lobbyui.c, own
       setting "Bots"; GTA2_AIBOTS=<n> for tests). mod/dplay/bots.c decides every bot's buttons on the host once per
