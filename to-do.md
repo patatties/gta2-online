@@ -828,7 +828,7 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       cars / roadblocks, in sync 14 checkpoints; two wanted players (GTA2_TEST_WANTED2=<tick>): in sync; cops off: police
       skipped, in sync; single player police unchanged. lan2.ps1 -Cops ticks the box (starts unticked).
 - [ ] Test point for the user (0.4.74): host a network game with "Cops" ticked, get wanted with two players at once:
-      both get chased, stars fade, no desync. Is six stars online fun, or should the host choose the most stars?
+      both get chased, stars fade, no desync. (0.4.85: at most 4 stars online.)
 - [x] 0.4.75 scoreboard (idea from reG2, own code, scoreboard.c): hold Tab (controller: Back) in a network game for a
       panel with every player: name in the player's HUD colour, the game's score (frags; money in a points game; time
       "it" in a tag game), frags, deaths and ping, best first, the own row marked, "dead" / "IT" notes. Scores are
@@ -931,3 +931,11 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       (no tunnels, roads under bridges), do not dodge traffic and have one skill level. Only Downtown was played
 - [ ] Test point for the user (0.4.81): host a game with Bots 3 in the lobby: do they feel fair (aim, reaction),
       and does a friend joining a full game take a bot's place over Steam?
+- [x] 0.4.85 cops online: at most 4 stars (police and SWAT, no FBI or army); Peter: no six stars online. Police+0x660
+      = 4 in network games with Cops ticked (the game clamps wanted points to it in Ped::AddWanted); single player
+      unchanged. Test: LAN -Sync, Cops, GTA2_TEST_WANTED=12000 (hook now clamps like the game): level 4, in sync (map 1).
+- [ ] Desync with Cops on and a wanted player on map 0 / map 4 of the network list (already in 0.4.74): lan2.ps1 -Cops
+      -Sync, GTA2_TEST_WANTED=12000: DESYNC at frame 800; in sync with GTA2_POLICEFAR=0, without a wanted player, and on
+      map 1. Not the rollback (also with GTA2_ROLLBACK=0) and not the three pursuit fixes (also with
+      GTA2_TEST_NETCOPS_OLD=1): something in police.c's far placement / aggro code. -RandLog: first different draw at
+      tick 706 (an impact, Object::HandleImpactNoSprite, on one machine only); the state differs earlier without rand.

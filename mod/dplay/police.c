@@ -716,7 +716,13 @@ static void police_tick(void)
         BYTE *pl2 = g_test_wanted2 && game && game[GAME_NPLAYERS] > 1 ? *(BYTE **)(game + GAME_PLAYERS + 4) : NULL;
         BYTE *ped2 = pl2 ? *(BYTE **)(pl2 + 0x2C4) : NULL;
         if (ped2 && *(short *)(ped2 + 0x20A) < g_test_wanted) *(short *)(ped2 + 0x20A) = (short)g_test_wanted;
-        if (G_POLICE && G_POLICE[0x660] < 6) G_POLICE[0x660] = 6;   /* network games: the game allows 1 star (Police+0x660) */
+        if (G_POLICE && G_POLICE[0x660] < 4) G_POLICE[0x660] = 4;   /* network games: the game allows 1 star, cops on 4 (Police+0x660) */
+        for (int i = 0; G_POLICE && i < 2; i++) {   /* as Ped::AddWanted does (0x435402): never above the cap */
+            BYTE *pd = i ? ped2 : ped;
+            BYTE cap = G_POLICE[0x660];
+            if (pd && ((BYTE (__fastcall *)(void *, void *))0x434C00)(pd, NULL) > cap)
+                ((void (__fastcall *)(void *, void *, int))0x434CD0)(pd, NULL, cap);
+        }
         if (G_POLICE && ++t % 50 == 1) {   /* Police::RegisterCriminal (0x4A9D60): a pursuit for these points */
             if (ped && !let_go) ((void (__fastcall *)(void *, void *, void *))0x4A9D60)(G_POLICE, NULL, ped);
             if (ped2) ((void (__fastcall *)(void *, void *, void *))0x4A9D60)(G_POLICE, NULL, ped2);
@@ -768,7 +774,8 @@ static void police_tick(void)
  *     pursuit never went to "searching", so his stars never timed out;
  *   - the "have criminals" flag (0x66B7A4) is set to 1 when a pursuit starts and decremented when one ends: with
  *     two pursuits the end of one stopped all police work until the next crime.
- * Network games with cops on get the three fixed, and up to six stars like single player (Police+0x660, the
+ * Network games with cops on get the three fixed, and up to four stars (police and SWAT, no FBI or army; Peter:
+ * no six stars online) instead of one (Police+0x660, the
  * constructor sets 1 in network games). Everything is decided from game state in Police::Service itself, so
  * every machine does the same; with cops off (or in single player) the original code runs unchanged. */
 #define VA_POL_SERVICE    0x4AEF70   /* void Police::Service(), thiscall: starts with mov al,[0x66B7A4] */
@@ -783,6 +790,7 @@ static void police_tick(void)
 #define TGT_SIZE          0x7C
 #define N_TARGETS         4
 #define POL_MAX_STARS     0x660
+#define NETCOPS_MAX_STARS 4         /* Peter (2026-12-11): no six stars online; 4 = police and SWAT, no FBI or army */
 
 static ThisVoid_t g_service_orig;
 BYTE g_netcops;                            /* this Police::Service call: network game with cops on (game state) */
@@ -849,14 +857,14 @@ static void __fastcall police_service(BYTE *police, void *edx)
 {
     BOOL on = G_NETGAME && !G_SKIP_POLICE;
     g_netcops = on && !g_netcops_old;
-    if (on && police[POL_MAX_STARS] == 1) police[POL_MAX_STARS] = 6;
+    if (on && police[POL_MAX_STARS] == 1) police[POL_MAX_STARS] = NETCOPS_MAX_STARS;
     if (on) {
         if (g_netcops) {
             BYTE any = 0;
             for (int i = 0; i < N_TARGETS; i++) if (*(void **)(police + POL_TARGETS + i * TGT_SIZE)) any = 1;
             G_HAVE_CRIMINALS = any;
         }
-        if (g_netcops_ticks++ == 0) gl_log("police: network game with cops: up to 6 stars, every wanted player followed");
+        if (g_netcops_ticks++ == 0) gl_log("police: network game with cops: up to 4 stars (police and SWAT, no FBI or army), every wanted player followed");
     }
     g_service_orig(police, edx);
 }

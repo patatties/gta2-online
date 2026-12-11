@@ -115,7 +115,7 @@ and `gta2-settings.ini` stay.
   (no character) until someone joins the running game. Anyone can leave at any time; their place becomes
   free again. If the host leaves, the game ends for everyone.
 - **Cops:** tick *Cops* in the host lobby for police in a network game (off by default; the host's choice counts for
-  everyone). The police then chase every wanted player at once, up to six stars as in single player (the original
+  everyone). The police then chase every wanted player at once, up to four stars, police and SWAT, no FBI or army (the original
   allowed one star online and lost track of a second wanted player).
 - GTA2 multiplayer is lockstep: every PC computes the whole game. The host sets the pace: it never waits
   for a slow player (host-paced lockstep, since 0.4.1). On top of that every PC predicts: your own keys show

@@ -94,7 +94,7 @@ static const Row g_rows[] = {
     { "Scoreboard", "Hold Tab (controller: Back) in a network game: every player with score, frags, deaths and ping, best first.", NULL },
     { "Tag games without a time limit", "The time you are \"it\" counts in every tag game now; without a time limit the original stayed at 0:00 for everyone.", NULL },
     { "Player names", "Every player's name floats above their character, at a size you can read, and a legendary criminal is your name until you pick your own.", NULL },
-    { "Cops online", "Tick \"Cops\" in the host lobby and the police join the game: every wanted player gets chased, up to six stars, just like in single player.", NULL },
+    { "Cops online", "Tick \"Cops\" in the host lobby and the police join the game: every wanted player gets chased, up to four stars (police and SWAT, no FBI or army).", NULL },
     { "Password-protected games", "Set a password and only your friends get in.", NULL },
     { "LAN parties", "Games on the local network show up by themselves.", NULL },
 
