@@ -814,3 +814,18 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
 - [ ] Test points for the user (0.4.76): walk and drive with W A S D, F into a car; on foot aim with the mouse and
       shoot with the left button, fullscreen and in a window; check that the mouse feels right (speed of the aim)
       and that a keyboard-only player is not bothered by it (switch: Control tab)
+- [x] 0.4.77 (reG2 ideas, Peter: "pak ze allemaal"): gunfire and breaking lamps light the night (explo.c, drawing only,
+      own code; ideas and sprite numbers checked against reG2's port/src/lights.cpp). A muzzle flash (object definition
+      112 sprites base+197..200, additive) lights the street around the shooter in warm white for its three steps;
+      electro gun arcs (base+175..190) glow violet blue with a crackle; a rocket in flight (object model 128, type-4
+      sprite) carries a warm light along. Sources of one colour close together merge into one light. Headlights: a
+      newly smashed corner (Car+0x08 bits 0-3) sputters for 0.7 s, then stays dark (before: the beam just vanished);
+      lamps of a car with a damaged engine (Car+0x8C level 3 smoking, 4 burning) flicker now and then, often while it
+      burns. Same switches as the fire lights (Smoother textures, GTA2_FIRELIGHT=0) and headlights (GTA2_HEADLIGHTS=0).
+      Tests (1280x720, area 1, Dusk): pistol 72 flash sprites lit, rocket launcher 18 rocket + 9 flash sprites, electro
+      gun (car target in reach) 518 arc sprites lit, screenshots show the flash and the lit car; GTA2_TEST_SMASH=<tick>
+      (test hook: car nearest the screen middle loses its front right lamp, 60 ticks later the left one, level 3 / 4
+      after 120 / 240): sputter in 44 frames, one beam left between the smashes, none after; LAN -Sync with player 0
+      firing: in sync for 9 checkpoints. Log line "explo: coloured lights: ..." every 300 ticks while any is drawn
+- [ ] Test point for the user (0.4.77): shoot at night (pistol, machine gun, electro gun, rocket launcher): does the
+      flash look right, not too bright? Ram a car's front: does the lamp sputter out? Is the flicker of a smoking car OK?

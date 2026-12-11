@@ -66,6 +66,8 @@ static const Row g_rows[] = {
     { "Brake, tail and reversing lights", "Red rear lamps on every car, brighter when it brakes, and a soft white light when it backs up: you see what the car in front is going to do.", NULL },
     { "Fire lights up the street", "Explosions, burning cars, molotovs and flamethrowers light up everything around them, brightest at the fire. A burning person runs around like a torch, also by day.", st_textures },
     { "Cigarette glow", "Stand still for a while and your character lights a cigarette: its red tip glows on the ground in the dark.", NULL },
+    { "Gunfire lights up", "Every shot flashes on the street around the shooter, the electro gun's arcs glow violet and a rocket carries its light along as it flies.", st_textures },
+    { "Lamps that break", "Smash a car's corner and its lamp sputters and goes out. A car with a smoking or burning engine has lights that flicker.", NULL },
 
     { NULL, "A living city" },
     { "A city that stays", "People, bodies and parked cars stay where you left them. Traffic, wrecks and empty cars are cleared only far out of sight, never before your eyes, so the streets never jam up.", NULL },

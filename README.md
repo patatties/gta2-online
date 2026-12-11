@@ -24,6 +24,7 @@ This project contains none of Rockstar's files.
 **Looks**
 - Sharper textures (4x upscaled), high-res fireballs that roll out smoothly, and fire that lights up the street around it (a burning person is a torch, also by day).
 - Headlight beams from each car's own lamps (full at Dusk, soft at Noon), red rear lamps that brighten when a car brakes, a soft white reversing lamp, and the red glow of your idling character's cigarette.
+- Gunfire lights up the street: a flash at every shot, violet glow from the electro gun's arcs, a light that flies with every rocket. A smashed lamp sputters and goes out; a car with a smoking or burning engine has flickering lights.
 
 **Single player**
 - All levels and bonus stages are open from the start.
