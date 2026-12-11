@@ -67,8 +67,7 @@ connection for the first install (dgVoodoo2 is downloaded from its official rele
 3. Double-click **`install.cmd`**. It checks that `gta2.exe` is version 9.6, downloads dgVoodoo2 2.87.6
    (checked against a fixed SHA-256), writes a `dgVoodoo.conf` for GTA2 and adds the missing attract-mode
    file. Files it replaces are kept as `*.gta2online-backup`. Nothing outside the folder is changed.
-4. Start **`gta2 manager.exe`**: Video for the resolution, Network for LAN/Steam games, then GTA2 or
-   *Start Network Game*.
+4. Start **`gta2 manager.exe`**: Video for the resolution, Online to host or join LAN/Steam games, then GTA2.
 
 **Updates:** at start, GTA2 Manager (or `gta2.exe` when started on its own) checks the latest release here
 in the background and installs a newer version for the next start. It downloads only this mod's zip from
@@ -94,6 +93,18 @@ and `gta2-settings.ini` stay.
 
 ## Playing online
 
+- **Online tab (easiest):** GTA2 Manager → *Online*. Pick the connection (LAN, Steam everyone, Steam friends
+  only) and your name, then:
+  - **Host a game:** choose map, game type, frags/points, time limit, speed, bots, cops and an optional
+    password, press *Host game*. GTA2 starts straight in your host lobby with those settings; press *Start*
+    when everyone is in.
+  - **Join a game:** the list shows LAN games found right now (players, map), your favourites and the games you
+    joined before. Select one and press *Join* (or double-click): GTA2 starts and joins that game by itself.
+    *All games...* opens the full game list (all public Steam games and your friends' games).
+  - **Favourites:** *Favourite* keeps a game from the list; *Add address...* adds a host by IP address or
+    computer name (also over a VPN such as Tailscale or Radmin VPN: the game asks that address directly);
+    *Rename...* and *Remove* tidy the list. A favourite shows whether that host is hosting right now.
+    Steam games you joined before can be made favourites too: joining them asks that host directly.
 - **LAN:** Network tab → *LAN* → *Start Network Game*. One player clicks *Create*, the others see the game
   in the list and click *Join*. Windows asks once to let `gta2.exe` through the firewall.
 - **Steam:** Steam must be running. Network tab → *Steam (everyone)* or *Steam (friends only)* →
