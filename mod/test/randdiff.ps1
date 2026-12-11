@@ -13,11 +13,14 @@ if (-not $A -and $p.Count -ge 2) { $A = Join-Path $Dir "gta2-randlog-$($p[0]).tx
 if (-not $A -or -not $B) { 'rand diff: give -Pids <a>,<b> or -A <file> -B <file>'; exit 2 }
 foreach ($f in $A, $B) { if (-not (Test-Path -LiteralPath $f)) { "rand diff: no log $f (run the game with GTA2_RANDLOG=1)"; exit 2 } }
 
+# the games may still be running and writing: open with sharing, never lock them out
+function Open-Log([string]$path) { New-Object IO.StreamReader((New-Object IO.FileStream($path, 'Open', 'Read', 'ReadWrite, Delete'))) }
+
 # pass 1: per tick of the last game in the file: line number of its T line, state before, state after, draws,
 # and the number of draws outside ticks since the tick before
 function Read-Index([string]$path) {
     $idx = @{}
-    $r = New-Object IO.StreamReader($path)
+    $r = Open-Log $path
     try {
         $n = 0; $outside = 0; $last = -1; $cur = $null
         while ($null -ne ($l = $r.ReadLine())) {
@@ -43,7 +46,7 @@ function Read-Index([string]$path) {
 
 # the lines of one tick (from its T line to its E line) and up to $before lines of draws outside ticks before it
 function Read-Tick([string]$path, $entry, [int]$before) {
-    $r = New-Object IO.StreamReader($path)
+    $r = Open-Log $path
     $pre = New-Object 'System.Collections.Generic.Queue[string]'
     $draws = New-Object 'System.Collections.Generic.List[string]'
     try {
@@ -79,6 +82,7 @@ $bad = $null; $same = 0
 foreach ($t in $common) {
     $x = $ia[$t]; $y = $ib[$t]
     if ($x.After -eq '' -or $y.After -eq '') { continue }       # a tick cut off at the end of a log
+    if ($t -eq $common[-1] -and $t -eq ((@($ia.Keys) + @($ib.Keys) | Measure-Object -Maximum).Maximum)) { continue }   # the last line may be half written
     if ($x.Before -ne $y.Before -or $x.After -ne $y.After -or $x.Draws -ne $y.Draws) { $bad = $t; break }
     $same++
 }
