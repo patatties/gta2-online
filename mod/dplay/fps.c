@@ -146,7 +146,7 @@ static int g_flip_hooked;
    least 1, rounded down so the rate is never below the target: 60 Hz 1, 120/144 Hz 2 = 60/72 fps, 240 Hz 4):
    the next draw starts so that its drawing ends a quarter refresh before the N-th refresh after the last flip
    (it cannot make an earlier one), and its blend is taken for the moment its flip will show it, not for when it starts. */
-static long long g_flip_end, g_flip_end_prev;   /* end of the last flip and of the one before (us) */
+static long long g_flip_end;           /* end of the last flip (us) */
 static long long g_flip_wait_avg;      /* time inside the flip per draw, smoothed */
 static long long g_refresh_us;         /* the screen's refresh period, 0 = not known */
 static int g_vsync;                    /* the flips wait for the screen (hysteresis on g_flip_wait_avg) */
@@ -197,7 +197,7 @@ static long long due_in(long long t)
         long long at = g_flip_end;
         if (n > 1 && n * r - g_render_cost - r / 4 > 0) at += n * r - g_render_cost - r / 4;
         /* never faster than one picture per N refreshes, should the flips stop waiting (a hidden or minimised window) */
-        long long min_start = g_flip_end_prev ? g_flip_end_prev + n * r - 1000 : 0;
+        long long min_start = g_draw_start + n * r - 1000;
         return (at > min_start ? at : min_start) - t;
     }
     return g_draw_start + g_draw_us - 500 - t;
@@ -632,7 +632,6 @@ static void __stdcall flip_hook(void *arg)
         if (k == g_refreshes) g_st.held_n++; else g_st.held_other++;
     }
     if (!g_refresh_us && !g_flip_end) refresh_update();
-    g_flip_end_prev = g_flip_end;
     g_flip_end = end;
 }
 
