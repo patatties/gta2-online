@@ -48,6 +48,7 @@ static int st_rollback(char *o, size_t c) { int m = rb_setting(); return st_set(
 static int st_dropin(char *o, size_t c) { return st_set(o, c, ses_dropin_on() ? "On" : "Off (GTA2_DROPIN=0)"); }
 static int st_debuglog(char *o, size_t c) { return st_set(o, c, portreg_get_own("DebugLog", 0) ? "On" : "Off"); }
 static int st_fpscount(char *o, size_t c) { return st_set(o, c, portreg_get_own("FpsCounter", 0) ? "On" : "Off"); }
+static int st_bots(char *o, size_t c) { int n = (int)portreg_get_own("Bots", 0); if (n > 0 && n <= 5) snprintf(o, c, "On (%d as host)", n); else st_set(o, c, "Off (host lobby: Bots)"); return 0; }
 static int st_version(char *o, size_t c) { return st_set(o, c, GTA2_VERSION); }
 static int st_update(char *o, size_t c) { update_status(o, c); return 0; }
 
@@ -83,6 +84,7 @@ static const Row g_rows[] = {
     { "Join games in progress", "Jump into a game that already started: you take over a free place and play on. Everyone sees you arrive, with your name and an arrow on their screen.", st_dropin },
     { "Come and go", "Players can leave at any time and the game plays on for the others; their place is free for the next one. \"... joined the game\" and \"... left the game\" tell you who is who.", NULL },
     { "Start with any number of players", "No waiting for a full map: start with whoever is there, from 1 to 6 players.", NULL },
+    { "Bots", "Nobody around? The host picks 0 to 5 bots in the lobby and computer players fill the empty places: they grab a gun, hunt you down and shoot back. A friend who joins takes a bot's place.", st_bots },
     { "In-game chat", "Talk to the other players while you play: press T, type, Enter. With a controller: click the left stick for quick messages.", NULL },
     { "Player names", "Every player's name floats above their character, at a size you can read, and a legendary criminal is your name until you pick your own.", NULL },
     { "Password-protected games", "Set a password and only your friends get in.", NULL },

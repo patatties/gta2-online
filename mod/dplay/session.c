@@ -1923,23 +1923,24 @@ static void bot_frame(int k, DWORD f)
 static void dyn_start(void)
 {
     if (!dyn_on()) return;
-    g_ai_want = bots_wanted(); g_ai_next = 0;
-    int ai = 0;
+    /* bots: their places start empty too and are occupied right after the start, the way a joiner's is: at
+     * a restart zone. A map's own start point can be a spot only a human gets out of (Downtown's place 3 is a
+     * fenced planter: the bot stood there for the whole game). */
+    g_ai_want = bots_wanted(); g_ai_next = 10;
     for (int k = 0; k < g_nbots; k++) {
-        if (g_bot[k].ai && ai < g_ai_want) { ai++; ai_on(k); continue; }   /* a bot's place keeps its ped */
         g_bot[k].ai = FALSE;
         slot_announce(0, g_bot[k].index, FALSE);
     }
-    if (g_ai_want) gl_log("bots: the host wants %d bot(s), %d start with the game", g_ai_want, ai);
+    if (g_ai_want) gl_log("bots: the host wants %d bot(s)", g_ai_want);
 }
 
 /* ---------------------------------------------------------------- bots (computer players, bots.c)
  *
  * A host option: up to g_ai_want of the places nobody plays are played by a bot. For the transport such a place
  * is an open slot like before (our layer sends its frame messages on the host), only its frames carry the
- * buttons bots.c decides on the host, and the place has a ped: it is not emptied at the start, and a place that
- * becomes free later (a player left) is occupied again for a bot a few seconds on, with a slot event like a
- * drop-in joiner's. A human who joins takes an empty place first; when all free places are bots', a bot makes
+ * buttons bots.c decides on the host, and the place has a ped: a free place (all of them right after the start,
+ * later one a player left, a few seconds on) is occupied for a bot with a slot event like a drop-in joiner's,
+ * so the bot appears at a restart zone. A human who joins takes an empty place first; when all free places are bots', a bot makes
  * room: its place empties when the joiner starts catching up and is the joiner's at the handover. Every machine
  * sees only inputs and slot events it already understands, so nothing but the host knows about bots. */
 static const WCHAR *ai_name(int index)
@@ -1990,7 +1991,7 @@ static void ai_balance(void)
     if (ai >= g_ai_want || best < 0) return;
     ai_on(best);
     g_pend[g_npend].idx = g_bot[best].index; g_pend[g_npend].occ = TRUE; g_npend++;
-    g_ai_next = g_frame + 50;
+    g_ai_next = g_frame + (g_frame < 250 ? 5 : 50);   /* at the start one after the other, quickly */
 }
 
 /* host, game thread (lock held): its own frame message is about to go out: pending slot events first */
