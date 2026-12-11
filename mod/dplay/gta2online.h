@@ -85,6 +85,10 @@ DWORD portreg_get_dword(const char *key, const char *name, DWORD def);   /* any 
 void portreg_set_own(const char *name, DWORD value);
 void portreg_get_own_str(const char *name, char *out, size_t cap);   /* LogFolder */
 void portreg_set_own_str(const char *name, const char *value);       /* NULL or "" removes it */
+void portreg_set_value(const char *key, const char *name, DWORD type, const void *data, DWORD size);   /* any value (full key path) */
+void portreg_get_str(const char *key, const char *name, char *out, size_t cap);
+void portreg_player_name(char *out, size_t cap);   /* the name a network game uses (typed, or this session's criminal) */
+#define GTA2_NETWORK_KEY "HKEY_LOCAL_MACHINE\\SOFTWARE\\DMA Design Ltd\\GTA2\\Network"
 
 /* names.c: default multiplayer player names */
 const char *criminal_name_random(const char *avoid);
@@ -224,6 +228,11 @@ DWORD net_pending(int peer);           /* bytes waiting to go to a connection (d
 void net_broadcast(const void *data, DWORD len);
 void net_send_udp(const struct sockaddr_in *to, const void *data, DWORD len);
 WORD net_tcp_port(void);
+void net_query_ip(DWORD ip, const void *data, DWORD len);   /* "find games" to one address, every discovery port */
+void net_browse_send(const void *data, DWORD len, const DWORD *ips, int nips);   /* GTA2 Manager's own game list */
+int net_browse_recv(struct sockaddr_in *from, BYTE *buf, int cap);
+void net_browse_stop(void);
+DWORD net_resolve(const char *host);   /* "1.2.3.4" or a host name -> IPv4 (0: unknown) */
 /* steam.c: Steam transport; Steam players are connections STEAM_PEER_BASE.. */
 #define STEAM_PEER_BASE 16
 BOOL steam_present(void);
@@ -239,6 +248,7 @@ void steam_query(const void *data, DWORD len);
 void steam_host(BOOL on, const WCHAR *game_name);
 void steam_set_public(BOOL everyone);   /* host: public lobby (everyone finds it) or friends only */
 const char *steam_name(void);
+void steam_add_target(unsigned long long sid);   /* "find games" also goes to this host (a favourite) */
 
 /* A hosted game as others see it: what the host answers to "find games" and what its Steam lobby data says
  * (lobby browser). Filled by the host (ses_advert), and by a joiner from a public lobby's data (ses_found_lobby). */
@@ -258,6 +268,19 @@ void ses_found_lobby(const SesAdvert *a, unsigned long long host_sid);   /* join
 void ses_set_details(const WCHAR *map, const WCHAR *mode);   /* host lobby dialog (lobbyui.c): map and game type */
 void net_on_steam(unsigned long long sid, int peer, const void *data, DWORD len);
 void ses_set_steam(BOOL steam);
+/* Online tab of GTA2 Manager (onlineui.c) and the game it starts (netauto.c) */
+typedef struct {
+    char target[96];                  /* "lan:1.2.3.4" or "steam:<id>": how the game finds this host again */
+    WCHAR name[64], map[64];
+    DWORD people, max; BOOL started, haspass, joinable, other_ver;
+} SesBrowse;
+int ses_browse_lan(SesBrowse *out, int max, const DWORD *ips, int nips);   /* GTA2 Manager: ask (LAN + these addresses) and list */
+void ses_target_set(const char *target);  /* game: list only this host's games ("" = all) */
+BOOL ses_target_active(void);
+int ses_target_found(void);               /* games of the target host in the list now */
+void netauto_tick(HWND dlg);              /* netauto.c: lobbyui.c's timer on "Network GTA2" (every 250 ms) */
+void netauto_init(void);
+void onlineui_add(HWND sheet);            /* onlineui.c: the "Online" tab */
 void ses_init(void);
 void ses_fill_open_slots(int n);   /* host lobby: add n open slots (bots) */
 

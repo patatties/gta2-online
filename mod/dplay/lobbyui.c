@@ -164,6 +164,7 @@ static LRESULT CALLBACK lobby_proc(HWND d, UINT msg, WPARAM w, LPARAM l)
         return 0;                                  /* ours: GTA2's dialog never sees it */
     }
     if (msg == WM_TIMER && w == TIMER_ID) {
+        netauto_tick(d);                           /* GTA2 Manager > Online: host or join for the player */
         if (host_page(d) && !g_maps_done) maps_six(d);
         bots_ui(d);
         if (host_page(d)) {
@@ -227,6 +228,7 @@ void lobbyui_init(void)
     GetModuleFileNameA(NULL, exe, sizeof exe);
     const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
     if (_stricmp(base, "gta2.exe")) return;
+    netauto_init();
     g_hook = SetWindowsHookExA(WH_CALLWNDPROCRET, ret_hook, NULL, GetCurrentThreadId());
     if (!g_hook) gl_log("lobby: hook failed (%lu)", GetLastError());
 }

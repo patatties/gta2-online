@@ -385,7 +385,8 @@ static void version_label(HWND sheet)
 {
     HWND play = GetDlgItem(sheet, IDOK), tabs = GetDlgItem(sheet, 12320);
     if (!play || !tabs || GetDlgItem(sheet, ID_VERSION)) return;
-    improvements_add(sheet);                     /* once per sheet: the "Improvements" tab (improvements.c) */
+    onlineui_add(sheet);                         /* once per sheet: the "Online" tab (onlineui.c) */
+    improvements_add(sheet);                     /* and the "Improvements" tab (improvements.c) */
     g_sheet = sheet;
     RECT b = rect_of(sheet, play), t = rect_of(sheet, tabs);
     HFONT font = (HFONT)SendMessageA(sheet, WM_GETFONT, 0, 0);

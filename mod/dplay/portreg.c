@@ -758,3 +758,45 @@ DWORD portreg_get_dword(const char *key, const char *name, DWORD def)
     LeaveCriticalSection(&g_lock);
     return r;
 }
+
+/* any value of the settings file (full key path), written at once: GTA2 Manager's Online tab (onlineui.c) sets the
+ * host lobby's defaults (Network\map_index, game_type, ...) and the protocol before it starts the game */
+void portreg_set_value(const char *key, const char *name, DWORD type, const void *data, DWORD size)
+{
+    EnterCriticalSection(&g_lock);
+    maybe_reload();
+    set_value(get_key(key), name, type, (const BYTE *)data, size);
+    g_dirty = TRUE;
+    save_file();
+    LeaveCriticalSection(&g_lock);
+}
+
+/* a text value of any key ("" when not set) */
+void portreg_get_str(const char *key, const char *name, char *out, size_t cap)
+{
+    if (!cap) return;
+    out[0] = 0;
+    EnterCriticalSection(&g_lock);
+    maybe_reload();
+    RegKey *k = find_key(key);
+    RegValue *v = k ? find_value(k, name) : NULL;
+    if (v && v->type == REG_SZ && v->size) {
+        size_t n = v->size < cap ? v->size : cap - 1;
+        memcpy(out, v->data, n);
+        out[n] = 0;
+    }
+    LeaveCriticalSection(&g_lock);
+}
+
+/* the player name a network game will use: the one the player typed, else this session's criminal name */
+void portreg_player_name(char *out, size_t cap)
+{
+    if (!cap) return;
+    EnterCriticalSection(&g_lock);
+    maybe_reload();
+    RegKey *k = find_key("HKEY_LOCAL_MACHINE\\SOFTWARE\\DMA Design Ltd\\GTA2\\Network");
+    RegValue *v = k ? find_value(k, "PlayerName") : NULL;
+    if (g_session_name[0] && name_is_default(v)) lstrcpynA(out, g_session_name, (int)cap);
+    else value_str(v, out, cap);
+    LeaveCriticalSection(&g_lock);
+}
