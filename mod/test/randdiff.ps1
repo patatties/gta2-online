@@ -102,6 +102,13 @@ if ($x.Before -ne $y.Before) {
 } else {
     $n = [Math]::Min($ta.Draws.Count, $tb.Draws.Count); $i = 0
     while ($i -lt $n -and $ta.Draws[$i] -eq $tb.Draws[$i]) { $i++ }
+    if ($i -eq $ta.Draws.Count -and $i -eq $tb.Draws.Count) {
+        "  All $i draws of the tick are the same on both, yet the state after it differs: code wrote the rand state"
+        '  after the last draw of the tick without drawing (the -Nudge test of the sync detector does exactly that).'
+        '  The last draws of the tick:'
+        for ($k = [Math]::Max(0, $i - $Context); $k -lt $i; $k++) { "    both: $(Callers $ta.Draws[$k])" }
+        exit 1
+    }
     "  The first $i draws of the tick are the same. Draw $($i + 1):"
     for ($k = [Math]::Max(0, $i - $Context); $k -lt $i; $k++) { "    both: $(Callers $ta.Draws[$k])" }
     "    A   : $(if ($i -lt $ta.Draws.Count) { Callers $ta.Draws[$i] } else { '(no more draws in this tick)' })"
