@@ -233,6 +233,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         crashfix_init();
         fpscounter_init();
         chat_init();
+        scoreboard_init();
         arrows_init();
         widehud_init();
         pools_init();

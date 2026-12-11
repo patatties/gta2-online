@@ -18,7 +18,8 @@ enum { M_QUERY = 1, M_INFO, M_JOIN, M_JOIN_OK, M_JOIN_FAIL, M_ADD, M_DEL, M_DATA
        M_APP, M_CHAT, M_BYE, M_HANDOVER, M_SLOT,     /* M_SLOT: dynamic player slots, see "dynamic slots" */
        M_RECS, M_PROGRESS,                           /* drop-in: batched recording feed; the joiner's catch-up frame */
        M_INPUT, M_PACE,                              /* host-paced lockstep: a client's input; the game's mode */
-       M_GCHAT };                                    /* in-game chat line (chat.c), never part of a frame */
+       M_GCHAT,                                      /* in-game chat line (chat.c), never part of a frame */
+       M_PING, M_PONG, M_PINGS };                    /* ping: host -> client, its echo, the host's table (scoreboard) */
 
 /* ---------------------------------------------------------------- state */
 
@@ -379,6 +380,75 @@ static DWORD hp_heard(int idx);
 static void hp_forget(int idx);
 static void pace_restore(void);
 
+/* ---------------------------------------------------------------- ping (scoreboard.c)
+ *
+ * Beside the lockstep, never in a frame: once a second, while a game runs, the host sends every connection an
+ * M_PING with its clock, the client echoes it at once (M_PONG) and the host keeps the round trip per connection
+ * (smoothed). The host then sends everyone its table, player id -> ms (0: the host itself, -2: an open slot,
+ * -1: not measured yet), so every machine shows every player's ping to the host. */
+#define MAX_PINGS 24
+static struct { DPID id; int ms; } g_ping[MAX_PINGS];
+static int g_nping;
+static int g_rtt[NPEERS];                     /* host: smoothed round trip per connection, ms + 1 (0 = none yet) */
+static DWORD g_ping_at;
+
+static void pings_read(RBuf *r)
+{
+    DWORD n = r_u32(r);
+    if (n > MAX_PINGS) n = MAX_PINGS;
+    int k = 0;
+    for (DWORD i = 0; i < n && !r->bad; i++) {
+        DPID id = r_u32(r); int ms = (int)r_u32(r);
+        if (!r->bad) { g_ping[k].id = id; g_ping[k].ms = ms; k++; }
+    }
+    g_nping = k;
+}
+
+static void ping_pong(int peer, DWORD sent)
+{
+    DWORD rtt = GetTickCount() - sent;
+    if (peer < 0 || peer >= NPEERS || rtt > 60000) return;
+    g_rtt[peer] = g_rtt[peer] ? (int)(((DWORD)(g_rtt[peer] - 1) * 3 + rtt) / 4) + 1 : (int)rtt + 1;
+}
+
+static void ping_host_tick(void)              /* host, network thread, lock held */
+{
+    DWORD now = GetTickCount();
+    if (now - g_ping_at < 1000) return;
+    g_ping_at = now;
+    WBuf b = w_begin(M_PING); w_u32(&b, now);
+    for (int p = 0; p < NPEERS; p++) if (S.peer_machine[p]) net_send(p, b.p, b.n);
+    free(b.p);
+    int k = 0;
+    for (int i = 0; i < S.nent && k < MAX_PINGS; i++) {
+        Ent *e = S.ent[i];
+        if (e->group) continue;
+        WORD m = (WORD)(e->id >> 16);
+        int ms = -1;
+        if (m == S.machine) ms = 0;
+        else {
+            for (int p = 0; p < NPEERS; p++) if (S.peer_machine[p] == m && g_rtt[p]) { ms = g_rtt[p] - 1; break; }
+            if (ms < 0 && m >= BOT_MACHINE && m < BOT_MACHINE + MAX_BOTS) ms = -2;
+        }
+        g_ping[k].id = e->id; g_ping[k].ms = ms; k++;
+    }
+    g_nping = k;
+    b = w_begin(M_PINGS); w_u32(&b, (DWORD)k);
+    for (int i = 0; i < k; i++) { w_u32(&b, g_ping[i].id); w_u32(&b, (DWORD)g_ping[i].ms); }
+    send_out(&b, -1); free(b.p);
+}
+
+/* scoreboard.c: the ping of GTA2's player number idx in ms; 0 for the host, -2 an open slot, -1 unknown */
+int ses_ping_of_index(int idx)
+{
+    int ms = -1;
+    if (!g_init) return -1;
+    EnterCriticalSection(&S.lock);
+    for (int i = 0; i < g_nping; i++) if (slots_index_of(g_ping[i].id) == idx) { ms = g_ping[i].ms; break; }
+    LeaveCriticalSection(&S.lock);
+    return ms;
+}
+
 static void bcast_desc_update(void)
 {
     if (!S.host) return;
@@ -516,6 +586,16 @@ static void apply(BYTE type, RBuf *r, int from_peer)
         free(name); free(text);
         break;
     }
+    case M_PING: {                            /* client: the host's ping, echoed at once */
+        DWORD t = r_u32(r);
+        if (r->bad || S.host) break;
+        WBuf b = w_begin(M_PONG); w_u32(&b, t);
+        send_out(&b, -1); free(b.p);
+        break;
+    }
+    case M_PINGS:                             /* client: the host's ping table */
+        if (!S.host) pings_read(r);
+        break;
     case M_PACE:                              /* client: the host's mode for this game */
         g_pace = r_u32(r) != 0;
         if (!r->bad) gl_log("pace: %s", g_pace ? "host-paced lockstep (the host makes every place's input, nobody waits for the slowest)" : "classic lockstep");
@@ -976,6 +1056,12 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
                 LeaveCriticalSection(&S.lock);
                 return;
             }
+            if (type == M_PONG) {                           /* a client's echo of our ping */
+                DWORD t = r_u32(&r);
+                if (!r.bad) ping_pong(peer, t);
+                LeaveCriticalSection(&S.lock);
+                return;
+            }
             if (type == M_PROGRESS) {                       /* drop-in joiner: how far its catch-up is */
                 DWORD f = r_u32(&r);
                 for (int k = 0; k < g_nbots; k++)
@@ -1040,6 +1126,7 @@ void net_on_peer_lost(int peer)
     if (S.host && S.peer_machine[peer]) {
         WORD m = S.peer_machine[peer];
         S.peer_machine[peer] = 0;
+        g_rtt[peer] = 0;
         gl_log("session: machine %u left", m);
         BOOL slot_back = FALSE;
         for (int k = 0; k < g_nbots; k++)              /* a drop-in joiner that left before playing: slot is open again */
@@ -1071,7 +1158,7 @@ void net_on_peer_lost(int peer)
 void net_on_tick(void)
 {
     EnterCriticalSection(&S.lock);
-    if (S.host && S.open && g_started) { dropin_pump(); dyn_watchdog(); }
+    if (S.host && S.open && g_started) { dropin_pump(); dyn_watchdog(); ping_host_tick(); }
     if (!S.host && S.open && g_dropin) dropin_joiner_tick();
     if (S.async && GetTickCount() - S.last_query > 1000) {
         S.last_query = GetTickCount();

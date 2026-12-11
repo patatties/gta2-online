@@ -265,6 +265,11 @@ void chat_init(void);
 void chat_show(const WCHAR *name, const WCHAR *text);
 HRESULT chat_get_data(HRESULT (WINAPI *real)(void *, DWORD, void *, DWORD *, DWORD), void *self, DWORD cb, void *data, DWORD *count, DWORD flags);
 BOOL chat_pad(WORD buttons, SHORT ly);
+void scoreboard_init(void);              /* scoreboard.c: hold Tab / the pad's Back in network games */
+void scoreboard_draw(void);
+void scoreboard_key(DWORD dik, BOOL down);
+void scoreboard_pad(WORD buttons);
+int ses_ping_of_index(int idx);          /* session.c: ms, 0 the host, -2 an open slot, -1 unknown */
 BOOL chat_blocks_input(void);
 void ses_game_chat(const WCHAR *text);   /* session.c: send a chat line to every player */
 

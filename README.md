@@ -40,6 +40,7 @@ This project contains none of Rockstar's files.
 - **Game password:** a *Password* field in *Network GTA2* keeps a game (also a public Steam game) to the friends who know it.
 - **Less lag:** every PC reads the keys right before each game tick instead of a whole tick (40 ms) earlier. **Instant controls** (rollback netcode, always on) go further: your own game runs a few ticks ahead with a guess of the other players' keys, so your character and car react at once, also far from the host, and it corrects itself quietly when their real keys arrive (rollback netcode). The match itself stays the same on every PC.
 - **In-game chat:** press T, type, Enter (controller: click the left stick for quick messages).
+- **Scoreboard:** hold Tab (controller: Back) for every player's score, frags, deaths and ping.
 - Random legendary criminal as your player name until you type your own.
 
 **Tidy and portable**

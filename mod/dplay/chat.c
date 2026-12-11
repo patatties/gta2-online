@@ -209,6 +209,7 @@ static BOOL filter_event(DWORD dik, BOOL down)
     }
     if (down && dik == DIK_F10 && *(volatile BOOL *)VA_NETGAME) { g_eaten[dik] = 1; return TRUE; }   /* GTA2's own chat stays shut */
     g_game_down[dik] = down ? 1 : 0;
+    scoreboard_key(dik, down);
     return FALSE;
 }
 
@@ -249,6 +250,7 @@ HRESULT chat_get_data(HRESULT (WINAPI *real)(void *, DWORD, void *, DWORD *, DWO
 /* pad.c: the pad's buttons of this tick. TRUE: the chat uses the pad now (no control bits from it). */
 BOOL chat_pad(WORD b, SHORT ly)
 {
+    scoreboard_pad(b);
     if (!g_on) return FALSE;
     WORD pressed = b & ~g_pad_prev;
     BOOL up = ly > 16000 && g_pad_ly_prev <= 16000, dn = ly < -16000 && g_pad_ly_prev >= -16000;
@@ -312,6 +314,7 @@ static void __fastcall draw_hook(void *chat, void *edx)
         y -= sp;
     }
     LeaveCriticalSection(&g_lock);
+    scoreboard_draw();
 }
 
 /* ---------------------------------------------------------------- init */

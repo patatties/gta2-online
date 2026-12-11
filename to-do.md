@@ -789,3 +789,12 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       skipped, in sync; single player police unchanged. lan2.ps1 -Cops ticks the box (starts unticked).
 - [ ] Test point for the user (0.4.74): host a network game with "Cops" ticked, get wanted with two players at once:
       both get chased, stars fade, no desync. Is six stars online fun, or should the host choose the most stars?
+- [x] 0.4.75 scoreboard (idea from reG2, own code, scoreboard.c): hold Tab (controller: Back) in a network game for a
+      panel with every player: name in the player's HUD colour, the game's score (frags; money in a points game; time
+      "it" in a tag game), frags, deaths and ping, best first, the own row marked, "dead" / "IT" notes. Scores are
+      GTA2's own game state (GameSession frags/points, FragsByVictim for deaths, TagGame "it" seconds), so every
+      machine shows the same; the ping is new (session.c M_PING/M_PONG/M_PINGS once a second, beside the lockstep:
+      the host measures each connection and sends everyone the table). Tab still reaches the game (it is GTA2's
+      Special 1). Test: GTA2_TEST_SCOREBOARD=1 shows it all the time; LAN -Sync frag and tag games with
+      GTA2_TEST_LAG=60 (ping ~110 ms shown), deaths counted, in sync for 9 / 12 checkpoints.
+- [ ] Test point for the user (0.4.75): hold Tab in a network game with friends; are the pings plausible over Steam?
