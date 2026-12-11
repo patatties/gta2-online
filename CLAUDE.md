@@ -35,16 +35,18 @@ Read [goal.md](goal.md) and [to-do.md](to-do.md), then continue with the first o
 All tasks for the user's games are issues in the private repo `patatties/gamesdev-tracker`, one label per game
 (`cod2`, `cod4`, `generals`, `deathrally`, `tab`, `gta2`, `fifa98`). At the start of every session, look at the
 open issues with label `gta2` and pick them up under the rules here. When the work is committed, pushed and
-tested, it is released (by the project's release flow), and only then is the issue closed with a short comment
-saying what can be done now (e.g. new command-line options or environment variables) and in which version.
+tested on `main`, the task thread reports it ready for release; the project's release thread runs the release when the coordinator
+says so. Only after that release is the issue closed with a short comment saying what can be done now (e.g. new
+command-line options or environment variables) and in which version.
 Never copy private details from the tracker into this public repo.
 
 ## Working rules (agreed with the user)
 
 - **to-do.md is the single list of open work.** Add every new problem or wish; mark finished items; update it in the same commit as the work.
-- **Branches:** work happens on `dev`; `main` gets `dev` for releases (`mod\release.ps1`: public zip release + private full build).
+- **Branches:** one branch, `main` (the user, 2026-12-06): no `dev`. Build and test in a worktree under `wt\<task>`, then push to `main`.
 - **Commit and push** after each piece of work.
-- **Full build (`dist\GTA2.exe`, the whole game in one exe):** after every committed change to the game, run `mod\release-full.ps1` without asking. It builds the exe and puts it in:
+- **Full build (`dist\GTA2.exe`, the whole game in one exe):** `mod\release-full.ps1` builds it, but only the project's release thread runs it,
+  when the coordinator says so; task threads never release (the user, 2026-12-07). It puts the exe in:
   - the GitHub repo `patatties/full-games`, release `gta2`. That repo stays **private forever**;
   - the user's OneDrive, folder `OneDrive\Gamesdev\gta2-online\Full-games`, as ONE plain `GTA2.exe`.
 - **Development folder (the user, 2026-12-11):** everything for this project lives in `OneDrive\Gamesdev\gta2-online`

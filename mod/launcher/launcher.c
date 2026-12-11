@@ -503,7 +503,7 @@ static BOOL apply_update(const char *version)
 static void update_only_exit(const char *use, BOOL rewritten)
 {
     int code; char why[160];
-    if (!strncmp(g_upd_status, "Off", 3)) { code = 2; snprintf(why, sizeof why, "updates are off: %s", g_upd_status + 3); }
+    if (!strncmp(g_upd_status, "Off", 3)) { code = 2; snprintf(why, sizeof why, "updates are off%s", g_upd_status + 3); }
     else if (rewritten) { code = 0; snprintf(why, sizeof why, "updated, GTA2.exe is now %s", g_own_ver); }
     else if (use[0]) { code = 0; snprintf(why, sizeof why, "updated to %s (kept in update\\%s, applied at every start)", use, use); }
     else if (g_fetch_result == UPD_CURRENT) { code = 0; snprintf(why, sizeof why, "up to date (%s)", g_own_ver); }

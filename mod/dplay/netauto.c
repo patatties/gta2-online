@@ -74,7 +74,11 @@ static void take_protocol(const char *join_target)
     else if (join_target && !_strnicmp(join_target, "steam:", 6)) conn = now == 0 ? 1 : now;
     else if (who[0] && now != 0) conn = !_stricmp(who, "friends") ? 2 : 1;   /* WHO alone: the Steam choice only */
     if (who[0] && _stricmp(who, "all") && _stricmp(who, "friends")) gl_log("netauto: GTA2_NET_WHO=%s ignored (all or friends)", who);
-    if (conn < 0 || conn == now) return;
+    /* a settings file that never had a connection (TwoFly on a fresh profile, GTA2 Manager never opened):
+     * GTA2's Create would fail without one, so write the one chosen (or the default, LAN) */
+    BOOL stored = portreg_get_dword(GTA2_NETWORK_KEY, "UseConnections", 0) != 0;
+    if (conn < 0 && !stored) conn = now;
+    if (conn < 0 || (conn == now && stored)) return;
     online_write_protocol(conn);
     gl_log("netauto: connection %s", conn == 0 ? "LAN" : conn == 1 ? "Steam (everyone)" : "Steam (friends only)");
 }

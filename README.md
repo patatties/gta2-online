@@ -114,7 +114,7 @@ and `gta2-settings.ini` stay.
   | `GTA2_NET_JOIN` | `lan:<IP address or computer name>` or `steam:<Steam ID>` (join). Not found within 20 s: the full game list |
   | `GTA2_NET_PASS` | game password (host); never written to the log |
   | `GTA2_NET_NAME` | player name (= the game's name in the list), at most 15 characters (host and join) |
-  | `GTA2_NET_PROTO` | `lan` or `steam` (host and join; a join without it takes the connection from its target) |
+  | `GTA2_NET_PROTO` | `lan` or `steam` (host and join; a join without it takes the connection from its target; a host without it keeps the last one, LAN on a fresh profile) |
   | `GTA2_NET_WHO` | `all` or `friends`: who sees your Steam game |
   | `GTA2_NET_MAP` | `1` Downtown, `2` Face Off, `3` Hidden surprise, `4` Industrial, `5` Residential, `6` Tiny Town (or the name) |
   | `GTA2_NET_TYPE` | `frags`, `points` or `tag` |
