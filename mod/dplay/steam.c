@@ -154,6 +154,15 @@ static void add_target(uint64_t sid, const char *why)
     gl_log("steam: %s %s", why, st.FriendName ? st.FriendName(st.friends, sid) : "?");
 }
 
+/* a favourite host (GTA2 Manager > Online, netauto.c): "find games" goes to it too, friend or not */
+void steam_add_target(unsigned long long sid)
+{
+    if (!st.ready) return;
+    EnterCriticalSection(&st.lock);
+    add_target(sid, "favourite host:");
+    LeaveCriticalSection(&st.lock);
+}
+
 /* friends in a lobby of this app may be hosting a game: they get "find games" */
 static void scan_friends(void)
 {

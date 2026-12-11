@@ -303,3 +303,95 @@ DWORD net_pending(int peer)
     LeaveCriticalSection(&g_send_lock);
     return n;
 }
+
+/* "find games" straight to one address (a favourite or a typed address: another network, a VPN such as Tailscale
+ * or Radmin): every discovery port there, from the game's own discovery socket, so the answer is read as usual */
+void net_query_ip(DWORD ip, const void *data, DWORD len)
+{
+    if (g_udp == INVALID_SOCKET || !ip) return;
+    struct sockaddr_in a = { 0 };
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = ip;
+    for (int port = lan_port(); port < lan_port() + GTA2_LAN_PORTS; port++) {
+        a.sin_port = htons((u_short)port);
+        sendto(g_udp, data, (int)len, 0, (struct sockaddr *)&a, sizeof a);
+    }
+}
+
+/* GTA2 Manager's Online tab (onlineui.c via session.c): a small UDP socket of its own that asks for games and
+ * reads the answers, without the session transport (no listening TCP socket, no discovery port taken) */
+static SOCKET g_browse = INVALID_SOCKET;
+
+void net_browse_send(const void *data, DWORD len, const DWORD *ips, int nips)
+{
+    if (g_browse == INVALID_SOCKET) {
+        WSADATA wsa;
+        WSAStartup(MAKEWORD(2, 2), &wsa);
+        g_browse = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (g_browse == INVALID_SOCKET) return;
+        BOOL on = TRUE;
+        setsockopt(g_browse, SOL_SOCKET, SO_BROADCAST, (char *)&on, sizeof on);
+        u_long nb = 1;
+        ioctlsocket(g_browse, FIONBIO, &nb);
+        /* no WSAECONNRESET from "port unreachable" answers to our questions (most discovery ports have nobody
+         * listening): without this recvfrom fails on them and the real answers wait for the next round */
+        BOOL no_reset = FALSE;
+        DWORD got = 0;
+        WSAIoctl(g_browse, 0x9800000C /* SIO_UDP_CONNRESET */, &no_reset, sizeof no_reset, NULL, 0, &got, NULL, NULL);
+        struct sockaddr_in a = { 0 };
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = loopback_only() ? htonl(INADDR_LOOPBACK) : INADDR_ANY;
+        bind(g_browse, (struct sockaddr *)&a, sizeof a);
+    }
+    struct sockaddr_in a = { 0 };
+    a.sin_family = AF_INET;
+    for (int port = lan_port(); port < lan_port() + GTA2_LAN_PORTS; port++) {
+        a.sin_port = htons((u_short)port);
+        if (!loopback_only()) {
+            a.sin_addr.s_addr = INADDR_BROADCAST;
+            sendto(g_browse, data, (int)len, 0, (struct sockaddr *)&a, sizeof a);
+            for (int i = 0; i < nips; i++) {
+                if (!ips[i]) continue;
+                a.sin_addr.s_addr = ips[i];
+                sendto(g_browse, data, (int)len, 0, (struct sockaddr *)&a, sizeof a);
+            }
+        }
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        sendto(g_browse, data, (int)len, 0, (struct sockaddr *)&a, sizeof a);
+    }
+}
+
+/* one waiting answer: its length (0: none) */
+int net_browse_recv(struct sockaddr_in *from, BYTE *buf, int cap)
+{
+    if (g_browse == INVALID_SOCKET) return 0;
+    for (int tries = 0; tries < 64; tries++) {   /* skip errors of earlier sends (WSAECONNRESET) */
+        int fl = sizeof *from;
+        int n = recvfrom(g_browse, (char *)buf, cap, 0, (struct sockaddr *)from, &fl);
+        if (n > 0) return n;
+        if (n == 0 || WSAGetLastError() == WSAEWOULDBLOCK) return 0;
+    }
+    return 0;
+}
+
+void net_browse_stop(void)
+{
+    if (g_browse != INVALID_SOCKET) closesocket(g_browse);
+    g_browse = INVALID_SOCKET;
+}
+
+/* "1.2.3.4" or a host name -> IPv4 address (0: unknown) */
+DWORD net_resolve(const char *host)
+{
+    if (!host || !host[0]) return 0;
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    unsigned long ip = inet_addr(host);
+    if (ip != INADDR_NONE) return ip;
+    struct addrinfo hints = { 0 }, *res = NULL;
+    hints.ai_family = AF_INET;
+    DWORD r = 0;
+    if (!getaddrinfo(host, NULL, &hints, &res) && res) r = ((struct sockaddr_in *)res->ai_addr)->sin_addr.s_addr;
+    if (res) freeaddrinfo(res);
+    return r;
+}

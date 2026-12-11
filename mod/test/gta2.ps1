@@ -13,10 +13,10 @@
 #   gta2.ps1 click  -X n -Y n [-Title regex] [-Right]  window messages, client coordinates
 #   gta2.ps1 cmd    -Id n [-Title regex]            WM_COMMAND (button id); n from 0xF000: WM_SYSCOMMAND (0xF030 maximize);
 #                                                   0x10000 + message: sent with wParam 0, 0x20000 + message: wParam 1 (0x1001C focus lost, 0x2001C back)
-#   gta2.ps1 press  -Id n [-Title regex]            BM_CLICK on a button / check box in any page
-#   gta2.ps1 text   -Id n -Text s [-Title regex]    WM_SETTEXT on a dialog control
+#   gta2.ps1 press  -Id n [-Title regex] [-Post]    BM_CLICK on a button / check box in any page (-Post: posted, for a button that opens a modal dialog)
+#   gta2.ps1 text   -Id n -Text s [-Title regex]    WM_SETTEXT on a dialog control (also in a property sheet page)
 #   gta2.ps1 tab    -Id n [-Title regex]            property sheet page (GTA2 Manager tabs)
-#   gta2.ps1 select -Id ctrl -X index [-Title regex]  pick a list or combo box item (list view: scroll to the row)
+#   gta2.ps1 select -Id ctrl -X index [-Title regex] [-Pick]  pick a list or combo box item (list view: scroll to the row; -Pick: select it too)
 #   gta2.ps1 dump   [-Title regex]                  child controls (id, class, text)
 #   gta2.ps1 stop
 param(
@@ -32,7 +32,9 @@ param(
     [switch]$Visible,        # start: a window on the user's screen instead of the invisible desktop
     [switch]$Hidden,         # no-op (background is the default), kept for old command lines
     [string]$Pos = '0,0',    # start -Visible: window position x,y on the user's screen
-    [int]$Proc               # window commands: only windows of this process (several instances)
+    [int]$Proc,              # window commands: only windows of this process (several instances)
+    [switch]$Post,           # press: post BM_CLICK (a button that opens a modal dialog returns at once)
+    [switch]$Pick            # select on a list view: also select the row (Home, Down keys)
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path))
@@ -184,10 +186,11 @@ public static class TestDesk {
             return 0; });
     }
 
-    public static void Press(string desk, int[] pids, string title, int id) {
+    public static void Press(string desk, int[] pids, string title, int id, bool post) {
         OnDesk(desk, d => { var w = Find(d, pids, title); var c = FindCtl(w, id);
             if (c == IntPtr.Zero) throw new Exception("no control " + id);
-            SendMessageW(c, 0x00F5, IntPtr.Zero, IntPtr.Zero); return 0; });   // BM_CLICK: a button or check box in any page
+            if (post) PostMessageW(c, 0x00F5, IntPtr.Zero, IntPtr.Zero);   // posted: a button that opens a modal dialog
+            else SendMessageW(c, 0x00F5, IntPtr.Zero, IntPtr.Zero); return 0; });   // BM_CLICK: a button or check box in any page
     }
 
     public static void Cmd(string desk, int[] pids, string title, int id) {
@@ -206,13 +209,18 @@ public static class TestDesk {
     }
 
     // list box / combo box: select item index and tell the dialog (LBN_SELCHANGE / CBN_SELCHANGE)
-    public static void Select(string desk, int[] pids, string title, int id, int index) {
+    public static void Select(string desk, int[] pids, string title, int id, int index, bool select) {
         OnDesk(desk, d => {
             var w = Find(d, pids, title); var c = FindCtl(w, id);
             if (c == IntPtr.Zero) throw new Exception("no control " + id);
             if (Cls(c).ToLower().Contains("listview")) {   // LVM_ENSUREVISIBLE: scroll a list view to the row (past the end: the last row)
                 int n = (int)SendMessageW(c, 0x1004, IntPtr.Zero, IntPtr.Zero);   // LVM_GETITEMCOUNT
-                SendMessageW(c, 0x1013, (IntPtr)Math.Min(index, n - 1), IntPtr.Zero); return 0; }
+                SendMessageW(c, 0x1013, (IntPtr)Math.Min(index, n - 1), IntPtr.Zero);
+                if (select) {   // select the row like the keyboard does: Home, then Down (the dialog gets LVN_ITEMCHANGED)
+                    SendMessageW(c, 0x0100, (IntPtr)0x24, IntPtr.Zero); SendMessageW(c, 0x0101, (IntPtr)0x24, IntPtr.Zero);
+                    for (int i = 0; i < Math.Min(index, n - 1); i++) { SendMessageW(c, 0x0100, (IntPtr)0x28, IntPtr.Zero); SendMessageW(c, 0x0101, (IntPtr)0x28, IntPtr.Zero); }
+                }
+                return 0; }
             bool combo = Cls(c).ToLower().Contains("combo");
             SendMessageW(c, combo ? 0x014Eu : 0x0186u, (IntPtr)index, IntPtr.Zero);          // CB_SETCURSEL / LB_SETCURSEL
             PostMessageW(GetParent(c), 0x0111, (IntPtr)((1 << 16) | id), c);                   // WM_COMMAND, SELCHANGE = 1
@@ -220,7 +228,9 @@ public static class TestDesk {
     }
 
     public static void SetText(string desk, int[] pids, string title, int id, string text) {
-        OnDesk(desk, d => { var w = Find(d, pids, title); SendMessageW(GetDlgItem(w, id), 0x000C, IntPtr.Zero, text); return 0; });
+        OnDesk(desk, d => { var w = Find(d, pids, title); var c = GetDlgItem(w, id); if (c == IntPtr.Zero) c = FindCtl(w, id);   // also in a property sheet page
+            if (c == IntPtr.Zero) throw new Exception("no control " + id);
+            SendMessageW(c, 0x000C, IntPtr.Zero, text); return 0; });
     }
 }
 '@
@@ -327,11 +337,11 @@ switch ($Action) {
         "sent $(@($lines).Count) keys to pid $gp"
     }
     'click' { [TestDesk]::Click($Desk, $pids, $Title, $X, $Y, [bool]$Right) }
-    'press' { Invoke-Window { [TestDesk]::Press($Desk, $pids, $Title, $Id) } }
+    'press' { Invoke-Window { [TestDesk]::Press($Desk, $pids, $Title, $Id, [bool]$Post) } }
     'cmd' { Invoke-Window { [TestDesk]::Cmd($Desk, $pids, $Title, $Id) } }
     'text' { Invoke-Window { [TestDesk]::SetText($Desk, $pids, $Title, $Id, $Text) } }
     'tab' { Invoke-Window { [TestDesk]::Tab($Desk, $pids, $Title, $Id) } }
-    'select' { Invoke-Window { [TestDesk]::Select($Desk, $pids, $Title, $Id, $X) } }
+    'select' { Invoke-Window { [TestDesk]::Select($Desk, $pids, $Title, $Id, $X, [bool]$Pick) } }
     'stop' {
         foreach ($p in $pids) { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue }
         Start-Sleep -Milliseconds 300

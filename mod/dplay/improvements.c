@@ -80,6 +80,8 @@ static const Row g_rows[] = {
     { "W A S D and mouse", "Next to your own keys: W A S D walk and drive, F gets in and out. On foot the mouse turns you where you point it, the left button shoots, right or middle button changes weapon. Switches: Control tab.", NULL },
 
     { NULL, "Online multiplayer" },
+    { "Host and join from GTA2 Manager", "The Online tab: pick map, game type, bots, cops and a password and press Host game, or pick a game and press Join. GTA2 starts straight in the lobby, no extra menus.", NULL },
+    { "Favourite games", "Keep the games you like on the Online tab, or add a host by IP address or computer name (also over a VPN). The list shows LAN games and favourites that are hosting right now, and the games you joined before.", NULL },
     { "Steam multiplayer", "Play over the internet with Steam: no port forwarding, no IP addresses. Needs the Steam client running.", st_steam },
     { "Lobby browser", "See every public game and your friends' games in one list, and join with a click.", st_steam },
     { "Instant controls", "Your character and car react the moment you press a key, even far from the host: your PC plays a few ticks ahead and quietly corrects itself when the other players' moves arrive (rollback netcode).", st_rollback },

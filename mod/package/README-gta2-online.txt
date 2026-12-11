@@ -7,7 +7,7 @@ Install
 2. Unzip this zip INTO your GTA2 folder (next to gta2.exe).
 3. Double-click install.cmd. It checks your gta2.exe, downloads dgVoodoo2 2.87.6 from its official GitHub
    release and sets it up. Nothing outside the GTA2 folder is changed.
-4. Start "gta2 manager.exe" (settings, Network tab for LAN/Steam) or gta2.exe.
+4. Start "gta2 manager.exe" (settings; Online tab to host or join LAN/Steam games, with favourites) or gta2.exe.
 
 Updates: GTA2 Manager checks for a newer gta2-online release on GitHub at start and installs it for the
 next start (it only downloads this mod's own files from its GitHub release). To turn this off, create an

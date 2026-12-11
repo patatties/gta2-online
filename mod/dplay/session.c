@@ -846,10 +846,80 @@ static BOOL g_steam;          /* transport of this process: Steam (TRUE) or LAN,
 void ses_set_steam(BOOL steam) { g_steam = steam; }
 
 /* "find games" to everyone who may host: LAN broadcast or Steam friends */
+static char g_target[96];                /* netauto.c: list only this host's games ("lan:<ip or name>", "steam:<id>") */
+static DWORD g_target_ip;
+static unsigned long long g_target_sid;
+
 static void disc_send(const void *data, DWORD len)
 {
-    if (g_steam) steam_query(data, len); else net_broadcast(data, len);
+    if (g_steam) { if (g_target_sid) steam_add_target(g_target_sid); steam_query(data, len); }
+    else { net_broadcast(data, len); if (g_target_ip) net_query_ip(g_target_ip, data, len); }
 }
+
+/* GTA2 Manager > Online started this game to join one host: the game list shows only that host's games, and a
+ * typed address (another network, a VPN) is asked directly. "" lists every game again. */
+void ses_target_set(const char *t)
+{
+    ensure_init();
+    DWORD ip = 0;
+    unsigned long long sid = 0;
+    if (t && !strncmp(t, "lan:", 4)) ip = net_resolve(t + 4);
+    else if (t && !strncmp(t, "steam:", 6)) sid = _strtoui64(t + 6, NULL, 10);
+    EnterCriticalSection(&S.lock);
+    lstrcpynA(g_target, t && (ip || sid) ? t : "", sizeof g_target);
+    g_target_ip = ip; g_target_sid = sid;
+    LeaveCriticalSection(&S.lock);
+    if (t && t[0] && !ip && !sid) gl_log("session: join target '%s' not understood or not found, all games listed", t);
+    else if (t && t[0]) gl_log("session: game list shows only %s", t);
+}
+
+BOOL ses_target_active(void) { return g_target[0] != 0; }
+
+static BOOL target_match(const Found *f)
+{
+    if (g_target_sid) return f->sid == g_target_sid;
+    return !f->sid && f->ip == g_target_ip;
+}
+
+int ses_target_found(void)
+{
+    ensure_init();
+    int n = 0;
+    EnterCriticalSection(&S.lock);
+    DWORD now = GetTickCount();
+    for (int i = 0; i < S.nfound; i++)
+        if (now - S.found[i].seen <= (S.found[i].public_ ? 9000u : 4000u) && target_match(&S.found[i])) n++;
+    LeaveCriticalSection(&S.lock);
+    return n;
+}
+
+/* a joined game goes to the top of GTA2 Manager's "recent" list (Online tab): Recent1..8 = "<target>|<name>" */
+static void recent_add(const Found *f)
+{
+    char t[96], line[200], name[64];
+    if (f->sid) snprintf(t, sizeof t, "steam:%llu", f->sid);
+    else { struct in_addr a; a.s_addr = f->ip; snprintf(t, sizeof t, "lan:%s", inet_ntoa(a)); }
+    if (!WideCharToMultiByte(CP_ACP, 0, f->name, -1, name, sizeof name, NULL, NULL)) name[0] = 0;
+    for (char *c = name; *c; c++) if (*c == '|') *c = '/';
+    char keep[8][200];
+    int n = 0;
+    snprintf(keep[n++], 200, "%s|%s", t, name);
+    for (int i = 1; i <= 8 && n < 8; i++) {
+        char key[16];
+        snprintf(key, sizeof key, "Recent%d", i);
+        portreg_get_own_str(key, line, sizeof line);
+        size_t tl = strlen(t);
+        if (!line[0] || (!strncmp(line, t, tl) && line[tl] == '|')) continue;
+        lstrcpynA(keep[n++], line, 200);
+    }
+    for (int i = 0; i < 8; i++) {
+        char key[16];
+        snprintf(key, sizeof key, "Recent%d", i + 1);
+        portreg_set_own_str(key, i < n ? keep[i] : "");
+    }
+}
+
+
 
 /* host (lock held): the session as others see it, in "find games" answers and in the Steam lobby data */
 static void advert_desc(DPSESSIONDESC2 *d)
@@ -1025,6 +1095,49 @@ void net_on_udp(const struct sockaddr_in *from, const BYTE *data, DWORD len)
     EnterCriticalSection(&S.lock);
     discovery(from, 0, type, &r);
     LeaveCriticalSection(&S.lock);
+}
+
+/* GTA2 Manager > Online: LAN games (and games at the given addresses), from its own small socket. Each call asks
+ * again and lists what answered in the last 5 s. */
+int ses_browse_lan(SesBrowse *out, int max, const DWORD *ips, int nips)
+{
+    ensure_init();
+    EnterCriticalSection(&S.lock);
+    WBuf b = w_begin(M_QUERY); w_guid(&b, &S.query_app);
+    LeaveCriticalSection(&S.lock);
+    net_browse_send(b.p, b.n, ips, nips);
+    free(b.p);
+    BYTE buf[2048];
+    struct sockaddr_in from;
+    int len;
+    while ((len = net_browse_recv(&from, buf, sizeof buf)) > 0) {
+        RBuf r = { buf, (DWORD)len, 0, FALSE };
+        if (r_u32(&r) != MAGIC) continue;
+        BYTE type = r_u8(&r);
+        if (type != M_INFO) continue;
+        EnterCriticalSection(&S.lock);
+        discovery(&from, 0, type, &r);
+        LeaveCriticalSection(&S.lock);
+    }
+    int n = 0;
+    EnterCriticalSection(&S.lock);
+    DWORD now = GetTickCount();
+    for (int i = 0; i < S.nfound && n < max; i++) {
+        const Found *f = &S.found[i];
+        if (f->sid || now - f->seen > 5000) continue;
+        SesBrowse *e = &out[n++];
+        memset(e, 0, sizeof *e);
+        struct in_addr a; a.s_addr = f->ip;
+        snprintf(e->target, sizeof e->target, "lan:%s", inet_ntoa(a));
+        lstrcpynW(e->name, f->name, 64); lstrcpynW(e->map, f->map, 64);
+        e->started = f->started; e->haspass = f->haspass;
+        e->people = f->people;
+        e->max = f->started ? f->people + (DWORD)f->open_slots : f->desc.dwMaxPlayers;
+        e->joinable = desc_joinable(&f->desc);
+        e->other_ver = ver_other(f->ver);
+    }
+    LeaveCriticalSection(&S.lock);
+    return n;
 }
 
 /* a Steam message: discovery, or a session frame from a Steam player (a new one only with JOIN) */
@@ -1288,6 +1401,7 @@ HRESULT ses_EnumSessions(BOOL w, DPSESSIONDESC2 *sd, DWORD timeout, LPDPENUMSESS
         for (int i = 0; i < S.nfound; i++) {
             Found *f = &S.found[i];
             if (now - f->seen > (f->public_ ? 9000u : 4000u)) continue;   /* gone (the lobby list comes every 3 s) */
+            if (g_target[0] && !target_match(f)) continue;               /* GTA2 Manager > Online: one host's games */
             if ((flags & DPENUMSESSIONS_AVAILABLE) || !(flags & DPENUMSESSIONS_ALL)) {
                 if (f->desc.dwFlags & (DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED)) continue;
                 if (f->desc.dwMaxPlayers && f->desc.dwCurrentPlayers >= f->desc.dwMaxPlayers) continue;
@@ -1381,6 +1495,7 @@ static HRESULT join_once(const Found *f, const WCHAR *pw, WCHAR host_ver[24], WC
     if (r != DP_OK) { S.open = FALSE; net_close_peer(peer); S.host_peer = -1; }
     else gl_log("session: joined '%ls' as machine %u, %d players/groups", S.name, S.machine, S.nent);
     LeaveCriticalSection(&S.lock);
+    if (r == DP_OK) recent_add(f);
     return r;
 }
 

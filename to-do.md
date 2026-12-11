@@ -394,6 +394,17 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
       Downtown 5Player`); LAN entries unchanged. M_INFO answers carry the same details (older versions ignore
       them). Tested on one PC/account (hidden): public lobby with data, second instance finds and lists it
       (lobby and running with 4 open slots), friends-only lobby not listed, LAN 2-instance test still passes
+- [x] GTA2 Manager > "Online" tab (user's wish, 2026-12-11, mod/dplay/onlineui.c + netauto.c): host and join
+      straight from the launcher. Host: connection, name, map, game type, frags/points, time limit, speed, bots,
+      cops, password; written where GTA2 keeps its host lobby choices (Network\map_index, game_type, f_limit,
+      s_limit, game_time_limit, game_speed, police; our Bots), protocol written as the Network tab does, then
+      "gta2.exe -N" with GTA2_NET_AUTO=host: netauto.c presses Create. Join: list of LAN games found by the Manager
+      (own UDP socket, ses_browse_lan), favourites (Favorite1..20 = "<target>|<name>", target lan:<ip/name> or
+      steam:<id>) and recent games (Recent1..8, written on every join); Join starts the game with
+      GTA2_NET_JOIN=<target>: the game list shows only that host's games (a typed address is asked directly, so
+      VPNs work) and the first is joined; not found in 20 s: a notice and the full list. "All games..." = the
+      Network tab's Start Network Game
+- [ ] Online tab: user test (host + join from the Manager on two PCs, LAN and Steam; favourite by address over a VPN)
 - [ ] Lobby browser: user test with two Steam accounts (public game found by a non-friend, join, drop-in into
       a running public game; friends-only game not visible to a non-friend)
 - [x] Game password (branch gamepass, 2026-12-05, mod/dplay/passui.c + session.c): GTA2 has no password support
