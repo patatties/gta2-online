@@ -97,6 +97,7 @@ static const Row g_rows[] = {
     { "Your saves and settings", g_saves_line, NULL },
     { "Updates itself", "Always the latest version: a new release is downloaded when you start the game. The button at the bottom left of GTA2 Manager says \"Up to date\", or downloads the new version with a progress bar and restarts with it. Everyone in a game needs the same version.", st_update },
     { "Fewer crashes", "Old crashes of GTA2 itself fixed: shots that stopped hitting anyone after many respawns in a long deathmatch, a pile-up of colliding cars, playing many levels in a row, a car bomb in a truck with a trailer, jumping into a car with the flamethrower firing, and two players taking the same car door at once.", NULL },
+    { "Alt+Tab without stuck keys", "Switch to another window while you hold a key and your character no longer walks or drives on by itself: every key is let go when the game loses the focus.", NULL },
     { "Crash reports", "If the game ever crashes or freezes, gta2-online.log says why. For even more detail switch on \"Debug log (crash reports)\" on the Welcome tab (Log file).", st_debuglog },
     { "Send feedback", "Found a bug, or an idea? Press \"Send feedback...\" below: write a few words and they go straight to the developer, with your log file if you like.", NULL },
     { "gta2-online version", "The version of this mod.", st_version },

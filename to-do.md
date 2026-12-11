@@ -767,3 +767,12 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
          neither driver nor passenger (crash when the wreck is driven): after every tick such a player is put out
          beside the car (SetObjective/SetObjective2 0, StartPedWalking 0x43AD50).
       8. Map block list overflow on 21:9 (MapRenderer 1500 entries): already capped by zoom.c since 0.4.x.
+- [x] 0.4.73 keys stuck after Alt+Tab (idea from reG2): the game keeps its own "held" table from the buffered
+      DirectInput key events; with the window in the background its foreground keyboard is not acquired, so the
+      release of a key let go after Alt+Tab never arrived and the player walked or drove on (in a network game, which
+      keeps running, until the key was pressed again). inputgate.c tracks every key event the game gets and, when the
+      window loses the focus (WM_ACTIVATEAPP / WM_ACTIVATE / WM_KILLFOCUS, thread hook WH_CALLWNDPROC on the game's
+      window thread), hands the game a release for every key it still holds. Log "inputgate: window lost the focus".
+      Test: `gta2.ps1 cmd -Id 0x1001C` sends WM_ACTIVATEAPP(FALSE) (0x2001C = back). LAN -Sync test with the joiner
+      holding Up: its player stops at the focus loss, in sync for 13 checkpoints.
+- [ ] Test point for the user (0.4.73): hold a key (e.g. walk), Alt+Tab away, let go, come back: the player stands still

@@ -43,6 +43,7 @@ This project contains none of Rockstar's files.
 - Random legendary criminal as your player name until you type your own.
 
 **Tidy and portable**
+- **Alt+Tab** without stuck keys: a key you held when you switched away is let go, so your character does not walk or drive on by itself.
 - No registry: all settings go to `gta2-settings.ini` in the game folder.
 - GTA2 Manager shows only settings that matter today and has an **Improvements** tab listing all of the above. Its
   **Send feedback...** button (also on the Welcome tab: "Let Patatties know something went wrong.") sends a message (and, if you tick it, your `gta2-online.log`) straight to the developer.

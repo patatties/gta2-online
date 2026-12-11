@@ -120,13 +120,68 @@ static HRESULT WINAPI h_GetDeviceState(void *self, DWORD size, void *data)
     return r;
 }
 
+/* ---------------------------------------------------------------- focus loss (Alt+Tab)
+ * The game keeps its own "held" table from the buffered key events. With the window in the background its
+ * foreground keyboard device is not acquired, so the release of a key let go after Alt+Tab never arrives: the
+ * key stays held (the player walks or drives on, also in a network game, which keeps running). Every key event
+ * the game is handed is tracked here; when the window loses the focus (WM_ACTIVATEAPP / WM_ACTIVATE / WM_KILLFOCUS,
+ * seen by a thread hook on the game's window thread) the next reads hand the game a release for every key it
+ * still holds, whatever the real device says. A key still held at the return has to be pressed again. */
+static BYTE g_down[256];               /* keys whose press the game got and whose release it did not (game thread) */
+static volatile LONG g_release_all;    /* set on focus loss */
+static HHOOK g_focus_hook;
+
+static LRESULT CALLBACK focus_hook(int code, WPARAM wp, LPARAM lp)
+{
+    if (code == HC_ACTION) {
+        const CWPSTRUCT *m = (const CWPSTRUCT *)lp;
+        if ((m->message == WM_ACTIVATEAPP && !m->wParam) || (m->message == WM_ACTIVATE && LOWORD(m->wParam) == WA_INACTIVE) ||
+            m->message == WM_KILLFOCUS) {
+            if (!InterlockedExchange(&g_release_all, 1)) gl_log("inputgate: window lost the focus (message 0x%x): held keys released", m->message);
+        }
+    }
+    return CallNextHookEx(g_focus_hook, code, wp, lp);
+}
+
+/* the releases the game still needs after a focus loss; 0 = none left */
+static DWORD release_held(void *data, DWORD cb, DWORD cap)
+{
+    DWORD n = 0;
+    for (int k = 0; k < 256 && n < cap; k++)
+        if (g_down[k]) {
+            g_down[k] = 0;
+            DWORD *e = (DWORD *)((BYTE *)data + n * cb);
+            memset(e, 0, cb);
+            e[0] = (DWORD)k; e[1] = 0;
+            if (cb >= 12) e[2] = GetTickCount();
+            n++;
+        }
+    return n;
+}
+
+static void track(const void *data, DWORD cb, DWORD n)
+{
+    for (DWORD i = 0; i < n; i++) {
+        const DWORD *e = (const DWORD *)((const BYTE *)data + i * cb);
+        g_down[e[0] & 0xFF] = (e[1] & 0x80) ? 1 : 0;
+    }
+}
+
 static HRESULT WINAPI h_GetDeviceData(void *self, DWORD cb, void *data, DWORD *count, DWORD flags)
 {
+    if (g_release_all && is_keyboard(self) && data && count && *count && !flags && cb >= 8) {
+        DWORD n = release_held(data, cb, *count);
+        if (n) { *count = n; gl_log("inputgate: %lu held key(s) released for the game", n); return 0; }   /* DI_OK even while the device is not acquired */
+        g_release_all = 0;
+    }
     HRESULT r;
     if (!blocked() && is_keyboard(self)) r = chat_get_data((GetData_t)vorig(self, DEV_GETDATA), self, cb, data, count, flags);   /* chat.c: typed keys */
     else r = ((GetData_t)vorig(self, DEV_GETDATA))(self, cb, data, count, flags);   /* drains the real buffer */
     if (count && blocked()) *count = 0;
-    else if (SUCCEEDED(r) && is_keyboard(self)) pad_kbd_data(data, cb, count, flags);
+    else if (SUCCEEDED(r) && is_keyboard(self)) {
+        pad_kbd_data(data, cb, count, flags);
+        if (data && count && !(flags & 1) && cb >= 8) track(data, cb, *count);   /* not a peek (DIGDD_PEEK) */
+    }
     return r;
 }
 
@@ -135,8 +190,13 @@ static HRESULT WINAPI h_CreateDevice(void *self, REFGUID g, void **out, void *ou
     HRESULT r = ((CreateDevice_t)vorig(self, DI_CREATEDEVICE))(self, g, out, outer);
     if (SUCCEEDED(r) && out && *out) {
         testmode_input_device(*out);               /* scripted keys first: the gate goes around them */
-        if (IsEqualGUID(g, &g_sys_keyboard))
+        if (IsEqualGUID(g, &g_sys_keyboard)) {
             for (int i = 0; i < 4; i++) if (!g_kbd[i]) { g_kbd[i] = *out; break; }
+            if (!g_focus_hook) {   /* the game's window thread creates its devices */
+                g_focus_hook = SetWindowsHookExA(WH_CALLWNDPROC, focus_hook, NULL, GetCurrentThreadId());
+                gl_log("inputgate: focus watch %s", g_focus_hook ? "on" : "failed");
+            }
+        }
         vpatch(*out, DEV_GETSTATE, (void *)h_GetDeviceState);
         vpatch(*out, DEV_GETDATA, (void *)h_GetDeviceData);
     }
