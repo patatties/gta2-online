@@ -479,8 +479,17 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       it was. Also suspected for a crash he had when stopping a car (zoom back in): it grew single player's
       simulation range x 1.3. Not reproduced after the removal: drive / brake / stand still x 6 with a spawned car
       (GTA2_TEST_CAR=<model + 1>, test mode), no fault, 60 draws/s. Needs the user's log if it happens again
-- [ ] HUD, exploding scores, arrows interpolated per draw. Low value: arrows are placed per tick relative to the
-      player (Hud_Arrow::UpdateScreenPos 0x5D0850), and the player stays at the same screen spot between ticks too
+- [x] HUD, exploding scores, arrows interpolated per draw (0.4.72; arrows already per frame since 0.4.26, arrows.c)
+- [x] 60 fps leftovers found in reG2 (0.4.72, perdraw.c + fps.c): (1) the light transition (ambient fade step 0x46C1A0,
+      called from the map draw at 0x47213A) and the exploding scores' pull towards the screen middle (in their draw
+      0x4B94B0) stepped once per DRAWN frame, so twice as fast at 60 fps: now once per tick. (2) Exploding scores
+      (call 0x45A614 -> perdraw.c scores_draw, own draw with the game's sprite call 0x4CBA50): position, spread, size
+      and fade blended between ticks; middle-half band, digit offsets and "on screen" test for the real screen (the
+      original's 640x480 numbers pulled scores to the top left and hid them past x 640 on HD screens), digits at the
+      HUD's scale. (3) Vsync frame pacing (fps.c due_in): with vsync and a known refresh rate every picture stays N =
+      refresh / 60 refreshes (rounded down, min 1: 144 Hz -> 72 fps), the blend taken for the moment the flip shows
+      it; stats line "fps: vsync ... pictures shown that long X, other Y". GTA2_PERDRAW=0 for A/B; test mode
+      GTA2_TEST_SCORE=<n> pushes a score above the player every n ticks
 - [x] Light glow: headlights and explosions (explo.c draws both: fire lights, headlight beams)
 - [x] Lower input lag (single player, fps.c): the pending input step runs right before ExecuteGame instead of right
       after the draw (same calls, same order), so a key pressed while waiting for the tick counts a tick sooner

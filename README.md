@@ -17,7 +17,7 @@ This project contains none of Rockstar's files.
 - Fixes for crashes in GTA2 itself: shots that stopped hitting anyone after about 254 respawns in a long deathmatch, a crash after many cars collide at once, a crash after about 10 level loads, a car bomb in a truck with a trailer, getting into a car while using the flamethrower, and two players getting into one car by the same door at once.
 
 **Smoother play**
-- 60 fps drawing, in single player and network games: the game still runs at its own tick rate (30 per second in single player, 20/25/30 in network games by Game Speed); the frames in between are drawn with interpolated positions.
+- 60 fps drawing, in single player and network games: the game still runs at its own tick rate (30 per second in single player, 20/25/30 in network games by Game Speed); the frames in between are drawn with interpolated positions. Score pop-ups and light fades keep their original speed at 60 fps, score pop-ups fly out smoothly and are placed for the real screen size (no longer stuck in the top left on HD screens), and with vertical sync every picture stays on the screen for the same number of refreshes (even motion on 120/144 Hz screens).
 - **W A S D and the mouse** next to your own keys (GTA2 Manager, Control tab): W A S D walk and drive, F gets in and out; on foot the mouse turns you where you point it, the left button shoots, the right and middle buttons change weapon.
 - Zoom out with the **mouse wheel** or **PageUp / PageDown** (up to 2x). Wide screens show more to the sides instead of less on top and bottom, and people and cars appear and disappear outside the picture, not at its edges.
 

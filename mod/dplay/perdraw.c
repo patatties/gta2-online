@@ -273,14 +273,18 @@ void perdraw_init(void)
     GetModuleFileNameA(NULL, exe, sizeof exe);
     const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
     if (_stricmp(base, "gta2.exe")) return;
-    if (GetEnvironmentVariableA("GTA2_PERDRAW", v, sizeof v) && v[0] == '0') { gl_log("perdraw: off (GTA2_PERDRAW=0)"); return; }
+    if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_SCORE", v, sizeof v))
+        g_test_score = atoi(v) > 0 ? atoi(v) : 0;
+    if (GetEnvironmentVariableA("GTA2_PERDRAW", v, sizeof v) && v[0] == '0') {   /* test scores still pushed: A/B */
+        if (g_test_score) tick_add(NULL, after_tick);
+        gl_log("perdraw: off (GTA2_PERDRAW=0)");
+        return;
+    }
     BOOL amb = call_is(VA_AMBIENT_CALL, VA_AMBIENT_STEP), sco = call_is(VA_SCORES_CALL, VA_SCORES_DRAW);
     if (!amb && !sco) { gl_log("perdraw: unknown gta2.exe, unchanged"); return; }
     if (!tick_add(NULL, after_tick)) { gl_log("perdraw: no tick hook, unchanged"); return; }
     if (amb) set_call(VA_AMBIENT_CALL, (void *)ambient_step);
     if (sco) set_call(VA_SCORES_CALL, (void *)scores_draw);
-    if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_SCORE", v, sizeof v))
-        g_test_score = atoi(v) > 0 ? atoi(v) : 0;
     gl_log("perdraw: light transition %s, exploding scores %s", amb ? "once per tick" : "unchanged (unknown code)",
            sco ? "pulled once per tick, blended between ticks, at the real screen size" : "unchanged (unknown code)");
 }

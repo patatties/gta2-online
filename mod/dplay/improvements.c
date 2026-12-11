@@ -53,7 +53,7 @@ static int st_update(char *o, size_t c) { update_status(o, c); return 0; }
 
 static const Row g_rows[] = {
     { NULL, "Smoother and sharper" },
-    { "60 fps", "Twice the original frame rate: the whole city glides past, smooth on every screen (also with vertical sync), in single player and online. Switch: Video tab.", st_fps },
+    { "60 fps", "Twice the original frame rate: the whole city glides past, smooth on every screen (with vertical sync every picture stays up for the same number of refreshes, also on 120/144 Hz), in single player and online. Score pop-ups fly out smoothly at the size of your screen. Switch: Video tab.", st_fps },
     { "Sharper textures", "Cars, people, streets and the HUD upscaled 4x: crisp edges, same classic look. Switch: Video tab.", st_textures },
     { "Smooth explosions", "Brand-new high-res fireballs that roll out fluidly at 60 fps. Just as big and bright as you know them. Switch: Video tab (Smoother textures).", st_textures },
     { "Widescreen up to 21:9", "16:9 and 21:9 resolutions up to 4K: you see more of the city to the sides instead of a stretched picture. The HUD, mission briefings and area names stay in one piece on wide screens.", st_widescreen },
