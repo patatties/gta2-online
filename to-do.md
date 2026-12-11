@@ -869,6 +869,8 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
            no sound calls and streams get made-up handles (0.4.67).
 - [ ] Test point for the user (0.4.79): Alt+Tab out of and back into a fullscreen online game a few times (host and
       joiner): no crash, sound comes back, the game stays in sync
+- [ ] Sprite mask cache kept across restores (0.4.79): in sync in every test, but no test screenshot had a car in it.
+      Check in a real online game that damaged cars, police lights and open doors look right
 - [ ] Game file check: a player with the CD version is refused everywhere, also on maps where the files are the same
       (only Residential differs). Possible follow-up: compare only the chosen map, or patch the CD's two weapon
       generators to the freeware's on load (reG2 cd_scripts: 5 bytes per script)
