@@ -30,6 +30,15 @@ The user talks to you in Dutch. Answer in Dutch. Code, comments, commits and doc
 
 Read [goal.md](goal.md) and [to-do.md](to-do.md), then continue with the first open item (through sub-agents).
 
+## Task tracker (the user, 2026-12-11)
+
+All tasks for the user's games are issues in the private repo `patatties/gamesdev-tracker`, one label per game
+(`cod2`, `cod4`, `generals`, `deathrally`, `tab`, `gta2`, `fifa98`). At the start of every session, look at the
+open issues with label `gta2` and pick them up under the rules here. When the work is committed, pushed and
+tested, it is released (by the project's release flow), and only then is the issue closed with a short comment
+saying what can be done now (e.g. new command-line options or environment variables) and in which version.
+Never copy private details from the tracker into this public repo.
+
 ## Working rules (agreed with the user)
 
 - **to-do.md is the single list of open work.** Add every new problem or wish; mark finished items; update it in the same commit as the work.

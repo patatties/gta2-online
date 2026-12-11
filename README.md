@@ -105,6 +105,32 @@ and `gta2-settings.ini` stay.
     computer name (also over a VPN such as Tailscale or Radmin VPN: the game asks that address directly);
     *Rename...* and *Remove* tidy the list. A favourite shows whether that host is hosting right now.
     Steam games you joined before can be made favourites too: joining them asks that host directly.
+- **Starting from another launcher (command line, e.g. TwoFly):** start `GTA2.exe -N` with environment variables;
+  each is read once and removed, so a game started from that one does not inherit it.
+
+  | Variable | Value |
+  |---|---|
+  | `GTA2_NET_AUTO` | `host`: straight into your host lobby; `join`: join `GTA2_NET_JOIN` |
+  | `GTA2_NET_JOIN` | `lan:<IP address or computer name>` or `steam:<Steam ID>` (join). Not found within 20 s: the full game list |
+  | `GTA2_NET_PASS` | game password (host); never written to the log |
+  | `GTA2_NET_NAME` | player name (= the game's name in the list), at most 15 characters (host and join) |
+  | `GTA2_NET_PROTO` | `lan` or `steam` (host and join; a join without it takes the connection from its target) |
+  | `GTA2_NET_WHO` | `all` or `friends`: who sees your Steam game |
+  | `GTA2_NET_MAP` | `1` Downtown, `2` Face Off, `3` Hidden surprise, `4` Industrial, `5` Residential, `6` Tiny Town (or the name) |
+  | `GTA2_NET_TYPE` | `frags`, `points` or `tag` |
+  | `GTA2_NET_LIMIT` | frag or points target (frags / points games) |
+  | `GTA2_NET_TIME` | time limit in minutes, `0` = none |
+  | `GTA2_NET_SPEED` | game speed `0`-`2` (the order of GTA2's lobby list) |
+  | `GTA2_NET_COPS` | `0` / `1` |
+  | `GTA2_NET_BOTS` | `0`-`5` |
+
+  The host settings only count with `GTA2_NET_AUTO=host`. Like the Online tab, they are saved as the next
+  defaults (in `gta2-settings.ini`). A wrong value is skipped and noted in `gta2-online.log`.
+- **Update only:** `GTA2.exe --update-only` (the one-file exe) runs the normal self-update and exits without
+  starting the game. No message box waits for a click; a small window shows only while a download runs.
+  Exit code `0` = up to date or updated, `1` = update failed (offline, bad download), `2` = updates are off
+  (the `no-update` file or `GTA2_NOUPDATE=1`). One line `update-only: exit <code> (...)` goes to
+  `Documents\My Games\GTA2\update\update.log`. After an update `GTA2.exe` itself is the new version.
 - **LAN:** Network tab → *LAN* → *Start Network Game*. One player clicks *Create*, the others see the game
   in the list and click *Join*. Windows asks once to let `gta2.exe` through the firewall.
 - **Steam:** Steam must be running. Network tab → *Steam (everyone)* or *Steam (friends only)* →

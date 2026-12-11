@@ -19,6 +19,12 @@
  * (GTA2_TEST=1) unless GTA2_UPDATE_URL points at a test server. GTA2 Manager's "Install update" button
  * (mod/dplay/update.c) leaves "gta2-restart" in the run folder: after GTA2 Manager has closed, the launcher
  * cleans up and starts this exe again, which applies the update.
+ *
+ * "GTA2.exe --update-only" (TwoFly's UPDATE button): the same self-update, then exit, never starting the game.
+ * No message box ever waits for a click (TwoFly may start it hidden); the small "Updating ..." window shows only
+ * while a download runs. GitHub gets 30 s to answer instead of 4. Exit code: 0 = up to date or updated, 1 = the
+ * update failed (offline, bad download), 2 = updates are off (no-update file, GTA2_NOUPDATE=1, test mode). One
+ * line "update-only: exit <code> (<why>)" goes to Documents\My Games\GTA2\update\update.log.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -45,11 +51,26 @@ static pak_entry *g_ent;
 static char **g_name;
 static char g_fill_file[MAX_PATH]; static DWORD g_fill_err;   /* fill_run: the file that could not be written */
 
+static BOOL g_update_only;                       /* "--update-only": update, then exit (TwoFly) */
+
 static void die(const char *fmt, ...)
 {
     char msg[1024]; va_list ap; va_start(ap, fmt); vsnprintf(msg, sizeof msg, fmt, ap); va_end(ap);
-    MessageBoxA(NULL, msg, "GTA2", MB_ICONERROR | MB_OK);
+    if (!g_update_only) MessageBoxA(NULL, msg, "GTA2", MB_ICONERROR | MB_OK);   /* --update-only: never wait for a click */
     ExitProcess(1);
+}
+
+/* removes the word "--update-only" from the command line; TRUE when it was there */
+static BOOL take_switch(char *cmd, const char *sw)
+{
+    size_t n = strlen(sw);
+    for (char *s = cmd; s && *s; ) {
+        while (*s == ' ' || *s == '\t') s++;
+        char *e = s; while (*e && *e != ' ' && *e != '\t') e++;
+        if ((size_t)(e - s) == n && !_strnicmp(s, sw, n)) { memmove(s, e, strlen(e) + 1); return TRUE; }
+        s = e;
+    }
+    return FALSE;
 }
 
 static int read_at(uint64_t off, void *buf, DWORD n)
@@ -228,7 +249,7 @@ static DWORD WINAPI fetch_thread(void *arg)
     ZFile files[MAX_FILES]; int nf = 0;
     char have[32];                                /* a version kept already is not downloaded again */
     if (!upd_cache_best(g_upd_root, g_own_ver, have)) lstrcpynA(have, g_own_ver, sizeof have);
-    g_fetch_result = upd_fetch(api, have, version, files, &nf, 4000, on_found, NULL);
+    g_fetch_result = upd_fetch(api, have, version, files, &nf, g_update_only ? 30000 : 4000, on_found, NULL);
     if (g_fetch_result == UPD_GOT) {
         if (!upd_cache_store(g_upd_root, version, files, nf)) g_fetch_result = UPD_FAILED;
         for (int i = 0; i < nf; i++) free(files[i].data);
@@ -303,7 +324,7 @@ static void self_update(char use[32])
         DWORD start = GetTickCount();
         BOOL late = FALSE;
         for (;;) {
-            DWORD spent = GetTickCount() - start, limit = wnd ? 90000 : 4000;
+            DWORD spent = GetTickCount() - start, limit = wnd ? 90000 : g_update_only ? 30000 : 4000;
             if (spent >= limit) { late = TRUE; break; }
             DWORD r = MsgWaitForMultipleObjects(1, &t, FALSE, limit - spent, QS_ALLINPUT);
             if (r != WAIT_OBJECT_0 + 1) { late = r != WAIT_OBJECT_0; break; }
@@ -478,9 +499,29 @@ static BOOL apply_update(const char *version)
     return TRUE;
 }
 
+/* "--update-only": the self-update has run; say how it went (exit code and update.log) and exit */
+static void update_only_exit(const char *use, BOOL rewritten)
+{
+    int code; char why[160];
+    if (!strncmp(g_upd_status, "Off", 3)) { code = 2; snprintf(why, sizeof why, "updates are off: %s", g_upd_status + 3); }
+    else if (rewritten) { code = 0; snprintf(why, sizeof why, "updated, GTA2.exe is now %s", g_own_ver); }
+    else if (use[0]) { code = 0; snprintf(why, sizeof why, "updated to %s (kept in update\\%s, applied at every start)", use, use); }
+    else if (g_fetch_result == UPD_CURRENT) { code = 0; snprintf(why, sizeof why, "up to date (%s)", g_own_ver); }
+    else { code = 1; snprintf(why, sizeof why, "update failed: %s", g_fetch_result == UPD_OFFLINE ? "no answer from GitHub" : "see the lines above"); }
+    if (!g_upd_logf && g_upd_root[0]) {          /* updates off: the log was not opened */
+        CreateDirectoryA(g_upd_root, NULL);
+        char p[MAX_PATH]; snprintf(p, sizeof p, "%s\\update.log", g_upd_root);
+        g_upd_logf = fopen(p, "a");
+    }
+    upd_file_log("update-only: exit %d (%s)", code, why);
+    if (g_upd_logf) fclose(g_upd_logf);
+    ExitProcess((UINT)code);
+}
+
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
 {
     (void)inst; (void)prev; (void)show;
+    g_update_only = take_switch(cmd, "--update-only");
     GetModuleFileNameA(NULL, g_self, sizeof g_self);
     open_pak();
 
@@ -495,18 +536,21 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     delete_old_exes();
     char use[32];
     self_update(use);
+    BOOL rewritten = FALSE;
     if (use[0]) {                               /* GTA2.exe itself becomes the new version */
         HWND wnd = show_updating(use);
         MSG m; while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&m);
         BOOL done = !env_is("GTA2_UPDATE_INPLACE", "0") && rewrite_exe(use);
         if (wnd) DestroyWindow(wnd);
         if (done) {
+            rewritten = TRUE;
             close_pak();
             open_pak();
             own_version();
             use[0] = 0;                         /* nothing to put over the run folder: the exe has it */
         }
     }
+    if (g_update_only) update_only_exit(use, rewritten);
 
     char temp[MAX_PATH]; GetTempPathA(sizeof temp, temp);
     char tv[4];

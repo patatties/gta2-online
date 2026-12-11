@@ -102,8 +102,24 @@ static void clean_name(char *s) { for (; *s; s++) if (*s == '|' || (unsigned cha
 
 /* ---------------------------------------------------------------- starting the game */
 
-/* the protocol as GTA2 Manager's Network tab writes it on "Start Network Game" */
-static void write_protocol(int conn)
+/* GTA2_NET_MAP (netauto.c): 1-6 in the Online tab's order, or the map's name (case and spaces ignored) */
+BOOL online_map_lookup(const char *v, DWORD *index)
+{
+    char want[32]; int n = 0;
+    for (; *v && n < 31; v++) if (*v != ' ' && *v != '-' && *v != '_') want[n++] = (char)(*v | 0x20);
+    want[n] = 0;
+    if (n == 1 && want[0] >= '1' && want[0] <= '0' + MAP_COUNT) { *index = g_maps[want[0] - '1'].index; return TRUE; }
+    for (int i = 0; i < MAP_COUNT; i++) {
+        char nm[32]; int k = 0;
+        for (const char *c = g_maps[i].name; *c && k < 31; c++) if (*c != ' ') nm[k++] = (char)(*c | 0x20);
+        nm[k] = 0;
+        if (!strcmp(nm, want) || (n >= 4 && !strncmp(nm, want, (size_t)n))) { *index = g_maps[i].index; return TRUE; }
+    }
+    return FALSE;
+}
+
+/* the protocol as GTA2 Manager's Network tab writes it on "Start Network Game" (also netauto.c: GTA2_NET_PROTO) */
+void online_write_protocol(int conn)
 {
     static const GUID *sps[] = { &GTA2_SP_LAN, &GTA2_SP_STEAM, &GTA2_SP_STEAM_FRIENDS };
     static const GUID total = { 0x1318F560, 0x912C, 0x11D0, { 0x9D, 0xAA, 0x00, 0xA0, 0xC9, 0x0A, 0x43, 0xCB } };
@@ -176,7 +192,7 @@ static void host_clicked(HWND d)
     net_set("police", IsDlgButtonChecked(d, ID_COPS) == BST_CHECKED);
     if (bots >= 0 && bots <= 5) portreg_set_own("Bots", (DWORD)bots);
     save_name(d);
-    write_protocol(conn_now(d));
+    online_write_protocol(conn_now(d));
     WCHAR pw[64] = L"";
     GetDlgItemTextW(d, ID_PASS, pw, 64);
     start_game(d, "host", NULL, pw);
@@ -202,14 +218,14 @@ static void join_clicked(HWND d)
     else if (conn == 0) conn = 1;                                     /* Steam: either Steam choice finds it */
     if (conn != conn_now(d)) SendDlgItemMessageA(d, ID_CONN, CB_SETCURSEL, conn, 0);
     save_name(d);
-    write_protocol(conn);
+    online_write_protocol(conn);
     start_game(d, "join", r->target, NULL);
 }
 
 static void all_clicked(HWND d)
 {
     save_name(d);
-    write_protocol(conn_now(d));
+    online_write_protocol(conn_now(d));
     start_game(d, NULL, NULL, NULL);
 }
 

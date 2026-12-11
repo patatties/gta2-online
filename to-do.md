@@ -442,6 +442,11 @@ lobbyui.c "maps for 6". GTA2_DYNSLOTS=0 turns it off (old behaviour: map variant
 
 ## To do – other
 
+- [x] 0.4.88 Starting from other launchers (TwoFly, tracker issue gta2): host settings for one start as
+      GTA2_NET_NAME/MAP/TYPE/LIMIT/TIME/SPEED/COPS/BOTS/PROTO/WHO next to GTA2_NET_AUTO (netauto.c, written like the
+      Online tab writes them), and `GTA2.exe --update-only` (launcher: self-update, then exit 0/1/2, no message boxes,
+      one line in update.log). Documented in README.md
+
 - [ ] Fullscreen widescreen: user to try (1920x1080, 3440x1440); HUD/view OK? (HUD: height / 480 since 0.4.26/0.4.30)
 - [x] Peds and cars popped in and out at the edges on ultrawide / zoomed out: spawning and removal follow the game
       camera's 4:3 rectangle. That rectangle (and the scripts' on-screen check) now grows with the view, the ped

@@ -280,6 +280,8 @@ BOOL ses_target_active(void);
 int ses_target_found(void);               /* games of the target host in the list now */
 void netauto_tick(HWND dlg);              /* netauto.c: lobbyui.c's timer on "Network GTA2" (every 250 ms) */
 void netauto_init(void);
+void online_write_protocol(int conn);   /* onlineui.c: 0 LAN, 1 Steam (everyone), 2 Steam (friends only) */
+BOOL online_map_lookup(const char *v, DWORD *index);   /* onlineui.c: GTA2_NET_MAP -> Network\\map_index */
 void onlineui_add(HWND sheet);            /* onlineui.c: the "Online" tab */
 void ses_init(void);
 void ses_fill_open_slots(int n);   /* host lobby: add n open slots (bots) */

@@ -81,6 +81,7 @@ static const Row g_rows[] = {
 
     { NULL, "Online multiplayer" },
     { "Host and join from GTA2 Manager", "The Online tab: pick map, game type, bots, cops and a password and press Host game, or pick a game and press Join. GTA2 starts straight in the lobby, no extra menus.", NULL },
+    { "Start from other launchers", "Other launchers (such as TwoFly) can host or join with one command: GTA2.exe -N with GTA2_NET_* settings (map, game type, limits, bots, cops, name, LAN or Steam), and update without playing with GTA2.exe --update-only. See the README.", NULL },
     { "Favourite games", "Keep the games you like on the Online tab, or add a host by IP address or computer name (also over a VPN). The list shows LAN games and favourites that are hosting right now, and the games you joined before.", NULL },
     { "Steam multiplayer", "Play over the internet with Steam: no port forwarding, no IP addresses. Needs the Steam client running.", st_steam },
     { "Lobby browser", "See every public game and your friends' games in one list, and join with a click.", st_steam },
