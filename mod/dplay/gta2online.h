@@ -42,6 +42,13 @@ void rb_tick_start(void);
 void rb_tick_end(DWORD frame, BOOL exiting);
 void rb_drop(void);
 void rb_local_input(DWORD v);
+/* smooth.c: other players glide over corrections of their predicted place (drawing only) */
+void smooth_init(void);
+void smooth_reset(void);
+void smooth_frame(DWORD f, BYTE *game, int np, int last);
+int smooth_draw(BYTE *spr, DWORD tick, int alpha, int blended, LONG pos[3], short *rot);
+void smooth_log(void);
+DWORD fps_tick(void);                  /* fps.c: our count of executed ticks */
 DWORD slots_last_frame(void);          /* slots.c: the frame of the last input read (network step) */
 void gl_log_folder_apply(void);         /* main.c: log to the LogFolder setting (GTA2 Manager), else the default */
 const char *gl_log_default_dir(void);

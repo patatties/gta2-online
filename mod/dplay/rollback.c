@@ -739,7 +739,7 @@ static void confirmed_back(void)
 /* after the confirmed ExecuteGame of a network tick (frame = the frame it used) */
 void rb_tick_end(DWORD frame, BOOL exiting)
 {
-    if (exiting || !rb_active()) { g_have = 0; return; }
+    if (exiting || !rb_active()) { g_have = 0; smooth_reset(); return; }
     BYTE *game = G_GAME;
     if (!ses_is_host() && !ses_lead()) ses_set_lead(2);         /* clients: inputs aimed 2 frames ahead to start with */
     int lead = ses_is_host() ? 0 : ses_lead();
@@ -752,6 +752,7 @@ void rb_tick_end(DWORD frame, BOOL exiting)
     int np = game[GAME_NPLAYERS];
     if (np > 6) np = 6;
     pred_compare(frame, game, np);
+    smooth_frame(frame, game, np, 0);                           /* smooth.c: k = 0, the confirmed state */
     BYTE *local = *(BYTE **)(game + GAME_LOCAL_PL);
     DWORD in[6];
     BYTE *pl[6];
@@ -762,6 +763,7 @@ void rb_tick_end(DWORD frame, BOOL exiting)
         if (lead && !ses_sent_input(frame + k, &mine)) mine = g_local_last;
         for (int i = 0; i < np; i++) if (pl[i]) *(DWORD *)(pl[i] + PL_INPUT) = pl[i] == local ? mine & ~PACE_KEYEV : in[i];
         ((Execute_t)A_EXECUTE)();
+        smooth_frame(frame + k, game, np, k == p);
     }
     g_rb_predicting = 0;
     if (g_fw) { fw_flag(FW_TICK); fw_snapshot(); fw_report(FALSE); }   /* tests: frame-write check */
@@ -784,6 +786,7 @@ void rb_tick_end(DWORD frame, BOOL exiting)
             gl_log("rollback: predicted vs confirmed ped positions: own %lu checks, %lu exact, avg %.0f max %ld; others %lu checks, %lu exact, avg %.0f max %ld (Fix16, 16384 = a block)",
                    (unsigned long)g_pe.local_n, (unsigned long)g_pe.local_exact, g_pe.local_n ? g_pe.local_sum / g_pe.local_n : 0.0, (long)g_pe.local_max,
                    (unsigned long)g_pe.n, (unsigned long)g_pe.exact, g_pe.n ? g_pe.sum / g_pe.n : 0.0, (long)g_pe.max);
+        smooth_log();
         memset(&g_pe, 0, sizeof g_pe);
         memset(&g_ps, 0, sizeof g_ps); memset(&g_st, 0, sizeof g_st);
         last = now;
@@ -822,6 +825,7 @@ void rollback_init(void)
     g_mode = rb_setting();
     if (GetEnvironmentVariableA("GTA2_RUNAHEAD", v, sizeof v)) g_runahead = atoi(v) < 0 ? 0 : atoi(v) > 2 ? 2 : atoi(v);
     if (g_mode <= 0) gl_log("rollback: off, classic netcode (%s)", GetEnvironmentVariableA("GTA2_ROLLBACK", v, sizeof v) ? "GTA2_ROLLBACK" : "ClassicNetcode in gta2-settings.ini");
+    smooth_init();
     if (g_mode > 0) gl_log("rollback: prediction on%s (run-ahead %d)", g_mode == 2 ? " for clients" : g_mode == 3 ? " for the host" : "", g_runahead);
     if (GetEnvironmentVariableA("GTA2_RB_PROOF", v, sizeof v) && atoi(v) > 0) g_proof = atoi(v) > 16 ? 16 : atoi(v);
     g_proof_client_only = GetEnvironmentVariableA("GTA2_RB_PROOF_CLIENT", v, sizeof v) && v[0] == '1';

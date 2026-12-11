@@ -190,7 +190,17 @@ sends, no slot events, no sync probe.
 - [x] Enter-car and fire keys in the key script (buttons 010/020 read; a car nearby not verified), lag 60, prediction
       on: in sync, screenshots normal. Other players mispredicted by up to half a block while moving
 - [ ] Edge cases on screen (explosions, really in and out of a car,
-      dying/respawn, snapping of mispredicted players)
+      dying/respawn)
+- [x] 0.4.82: Snapping of mispredicted players (smooth.c, draw only): when a rollback moves another player, the jump is
+      spread over ~2 ticks (a draw offset that fades out, rotation too). Snaps at once for big jumps (> 1.5 blocks,
+      teleport/respawn), entering/leaving a car (other sprite), a new game, drop-in; never the own player or a car
+      you sit in. Bookkeeping lives outside the rolled-back memory, the game state is not touched. GTA2_RB_SMOOTH=0
+      measures only (A/B). Log line every 10 s: "rollback: smoothing on ...: corrections, snaps, largest offset,
+      draw steps, step change". Drop-in test next to each other, both walking/turning/firing, the joiner's view
+      of the host (A = GTA2_RB_SMOOTH=0, B = on): lag 60 largest jump per draw 4768 -> 3260, largest change of
+      step between draws 4188 -> 2465, steps changing by more than 1/8 block 28 -> 16; lag 120: 7262 -> 4670,
+      6620 -> 3286, 35 -> 26. In sync. Corrections up to ~0.8 block (lag 120) still give some visible steps
+      spread over 2 ticks; a longer smear (3-4 ticks) would hide more but lags further behind
 - [x] 0.4.55 (Peter: "niet optioneel, schakel hem gewoon in, houd de oude netcode beschikbaar"): rollback is always on,
       no switch in GTA2 Manager. Fallback to the old netcode: "ClassicNetcode"=dword:00000001 in the gta2-online
       section of gta2-settings.ini, or GTA2_ROLLBACK=0 (log: "rollback: off, classic netcode"). The 0.4.50-0.4.53

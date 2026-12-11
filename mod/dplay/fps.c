@@ -210,6 +210,7 @@ typedef struct {
     DWORD tick;                        /* tick of cur */
     LONG cur[3], prev[3];
     short rcur, rprev;
+    BYTE hist;                         /* prev is where it was drawn last tick (else: new, or not drawn last tick) */
 } SprPos;
 
 #define SPR_SLOTS 8192                 /* power of two */
@@ -247,21 +248,36 @@ static void __fastcall spr_draw(BYTE *spr, void *edx_unused)
         if (e->tick == g_tick - 1) {   /* seen last tick: that is the previous position */
             memcpy(e->prev, e->cur, sizeof e->prev);
             e->rprev = e->rcur;
+            e->hist = 1;
         } else {                       /* new or not drawn last tick: no history */
             memcpy(e->prev, pos, sizeof e->prev);
             e->rprev = *rot;
+            e->hist = 0;
         }
         memcpy(e->cur, pos, sizeof e->cur);
         e->rcur = *rot;
         e->tick = g_tick;
     }
-    if (labs(e->cur[0] - e->prev[0]) > SNAP_XY || labs(e->cur[1] - e->prev[1]) > SNAP_XY ||
-        labs(e->cur[2] - e->prev[2]) > SNAP_Z) {
-        g_st.snaps++;
-        draw(spr);
-        return;
+    int snap = labs(e->cur[0] - e->prev[0]) > SNAP_XY || labs(e->cur[1] - e->prev[1]) > SNAP_XY ||
+               labs(e->cur[2] - e->prev[2]) > SNAP_Z;
+    int moved = !snap && (memcmp(e->prev, e->cur, sizeof e->cur) || e->rprev != e->rcur);
+    LONG want[3];
+    short want_rot = *rot;
+    memcpy(want, pos, sizeof want);
+    if (moved) {
+        for (int i = 0; i < 3; i++) want[i] = lerp(e->prev[i], e->cur[i], g_alpha);
+        int d = e->rcur - e->rprev;    /* shortest way round */
+        if (d > 720) d -= 1440;
+        if (d < -720) d += 1440;
+        int r = e->rprev + ((d * g_alpha) >> 8);
+        if (r < 0) r += 1440;
+        if (r >= 1440) r -= 1440;
+        want_rot = (short)r;
     }
-    if (!memcmp(e->prev, e->cur, sizeof e->cur) && e->rprev == e->rcur) { draw(spr); return; }
+    /* rollback: other players glide over a correction of their predicted place (smooth.c) */
+    int smoothed = G_NETGAME && smooth_draw(spr, g_tick, g_alpha, e->hist && !snap, want, &want_rot);
+    if (snap) g_st.snaps++;
+    if (!moved && !smoothed) { draw(spr); return; }
 
     LONG save_pos[3];
     short save_rot = *rot;
@@ -270,14 +286,8 @@ static void __fastcall spr_draw(BYTE *spr, void *edx_unused)
     BYTE save_shape[SHAPE_SIZE];
     if (shape) memcpy(save_shape, shape, SHAPE_SIZE);
 
-    for (int i = 0; i < 3; i++) pos[i] = lerp(e->prev[i], e->cur[i], g_alpha);
-    int d = e->rcur - e->rprev;        /* shortest way round */
-    if (d > 720) d -= 1440;
-    if (d < -720) d += 1440;
-    int r = e->rprev + ((d * g_alpha) >> 8);
-    if (r < 0) r += 1440;
-    if (r >= 1440) r -= 1440;
-    *rot = (short)r;
+    memcpy(pos, want, sizeof want);
+    *rot = want_rot;
     if (shape) shape[0x48] = 0;        /* corners must be computed for the blended position */
     g_st.sprites++;
 
@@ -666,6 +676,9 @@ static BOOL patch_call(DWORD at, DWORD old_target, void *new_target, const char 
     FlushInstructionCache(GetCurrentProcess(), p, 5);
     return TRUE;
 }
+
+/* smooth.c: our count of executed ticks (the draws after tick n blend towards it) */
+DWORD fps_tick(void) { return g_tick; }
 
 /* explo.c: how far the picture being drawn is from the previous tick to the current one (0..256), -1 outside our
    blended draws (the original 30 fps loop, drop-in catch-up) */
