@@ -237,6 +237,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         scoreboard_init();
         tagtime_init();
         arrows_init();
+        perdraw_init();
         widehud_init();
         pools_init();
         explo_init();

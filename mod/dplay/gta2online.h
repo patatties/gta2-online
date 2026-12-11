@@ -276,6 +276,7 @@ void gameplay_init(void);
 void crashfix_init(void);                     /* crashfix.c: fixes of crashes in gta2.exe 9.6f itself (always on) */
 void fpscounter_init(void);
 void arrows_init(void);
+void perdraw_init(void);    /* perdraw.c: light transition and exploding scores once per tick, scores smooth and screen-sized */
 void pools_init(void);
 BOOL gameplay_wanted(void);
 BOOL gameplay_active(void);   /* 2027 gameplay applied for this tick */
