@@ -4,9 +4,12 @@
 # A creates a game, B joins it, A presses Start. Screenshots go to -Out.
 param([string]$Out = (Join-Path $env:TEMP 'gta2-lan2'), [switch]$NoStart, [switch]$Steam, [switch]$Visible, [switch]$Hidden, [int]$Bots = 0, [int]$Map = -1,   # -Hidden: no-op (background is the default); -Bots: open slots on the host; -Map: map list index   # -Steam: the Steam protocol instead of LAN
       [switch]$Sync, [int]$SyncEvery = 100, [int]$LanPort = 0, [int]$Nudge = 0, [string]$Keys = '', [int]$Play = 15,
-      [ValidateSet('', 'kill', 'quit')][string]$Leave = '', [switch]$Rejoin)   # -Leave: B leaves after -Play s (killed or Esc+Enter); -Rejoin: C takes its place
+      [ValidateSet('', 'kill', 'quit')][string]$Leave = '', [switch]$Rejoin, [switch]$RandLog, [string]$FakeData = '')   # -Leave: B leaves after -Play s (killed or Esc+Enter); -Rejoin: C takes its place
 # -Sync: lockstep desync probe on both (GTA2_SYNCPROBE, mod/dplay/syncprobe.c), checked at the end (synccheck.ps1);
 # -Nudge <tick>: the joiner's rand state is changed once at that game tick (proves the check finds a desync);
+# -RandLog: every rand() draw logged (GTA2_RANDLOG, mod/dplay/randlog.c) and compared at the end (randdiff.ps1): names the
+# first draw that differs; -FakeData <file>: the joiner pretends that game file (e.g. res-6p.scr) has other contents:
+# the host must refuse the join (game file check, mod/dplay/datacheck.c), exit code 1 when it does not;
 # -Keys: key script for both players after the start (e.g. 'up*2000 left*400 up*1500'); -Play: seconds of game
 $ErrorActionPreference = 'Stop'
 $t = Join-Path $PSScriptRoot 'gta2.ps1'
@@ -27,6 +30,8 @@ T stop | Out-Null
 $env:GTA2_BOTS = "$Bots"
 $env:GTA2_SYNCPROBE = $(if ($Sync) { "$SyncEvery" } else { '' })
 $env:GTA2_SYNCPROBE_NUDGE = ''
+$env:GTA2_RANDLOG = $(if ($RandLog) { '1' } else { '' })
+$env:GTA2_TEST_FAKEDATA = ''
 $env:GTA2_TEST_LANPORT = $(if ($LanPort) { "$LanPort" } else { '' })   # own discovery ports: parallel test runs never see each other's games
 $since = Get-Date
 
@@ -40,8 +45,10 @@ $a = New-Pid 'gta2.exe'
 Start-Sleep 4
 $since = Get-Date
 if ($Nudge) { $env:GTA2_SYNCPROBE_NUDGE = "$Nudge" }   # the joiner only
+if ($FakeData) { $env:GTA2_TEST_FAKEDATA = $FakeData }
 if ($Visible) { T start -GameArgs '-N' -Visible -Pos '0,520' } else { T start -GameArgs '-N' }
 $env:GTA2_SYNCPROBE_NUDGE = ''
+$env:GTA2_TEST_FAKEDATA = ''
 $b = New-Pid 'gta2.exe'
 Start-Sleep 2
 "host A = $a, joiner B = $b"
@@ -55,6 +62,16 @@ T cmd -Proc $b -Title 'Network GTA2' -Id 1001     # Join (first game in the list
 Start-Sleep 4
 T wshot -Proc $a -Title 'Network GTA2' -Out (Join-Path $Out 'lobby-host.png')
 T wshot -Proc $b -Title 'Network GTA2' -Out (Join-Path $Out 'lobby-joiner.png')
+if ($FakeData) {
+    # the host must have refused the joiner, and the joiner must know which file
+    $lines = @(Get-Content $log | Select-String "\[($a|$b)\]" | Select-String 'data check|game files|join refused')
+    $lines | ForEach-Object { $_.Line.Substring(13) }
+    $refused = @($lines | Where-Object { $_.Line -match "\[$a\].*join refused: the joiner's game files differ" }).Count -gt 0
+    $told = @($lines | Where-Object { $_.Line -match "\[$b\].*our game files differ" -and $_.Line -match [regex]::Escape($FakeData.ToLower()) }).Count -gt 0
+    T stop | Out-Null
+    if ($refused -and $told) { "game file check: PASS (join with another $FakeData refused, the joiner was told)"; exit 0 }
+    "game file check: FAIL (host refused: $refused, joiner told: $told)"; exit 1
+}
 if ($NoStart) { return }
 T cmd -Proc $a -Title 'Network GTA2' -Id 1021     # Start
 if ($Keys) {
@@ -96,3 +113,4 @@ if ($Leave) {
     Get-Content $log | Select-String "\[($rx)\]" | Select-String 'slots:|dropin:|FAULT' | Select-Object -Last 20 | ForEach-Object { $_.Line.Substring(13) }
 }
 if ($Sync) { foreach ($p in $pids[1..($pids.Count - 1)]) { & (Join-Path $PSScriptRoot 'synccheck.ps1') -Pids $a, $p } }
+if ($RandLog) { foreach ($p in $pids[1..($pids.Count - 1)]) { & (Join-Path $PSScriptRoot 'randdiff.ps1') -Pids $a, $p -Dir $game } }

@@ -429,6 +429,35 @@ static BOOL WINAPI vf_WritePrivateProfileStringA(LPCSTR app, LPCSTR key, LPCSTR 
     return WritePrivateProfileStringA(app, key, s, file ? vf_ini(file, 1, path) : NULL);
 }
 
+/* ---------------------------------------------------------------- our own reads (datacheck.c)
+ * A game file as the game itself gets it: saves folder, run folder, archive (single exe), or the plain file. */
+BYTE *vfs_read_all(const char *path, DWORD *size)
+{
+    HANDLE h = vf_CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    DWORD n = vf_GetFileSize(h, NULL), got = 0, at = 0;
+    BYTE *buf = n == INVALID_FILE_SIZE ? NULL : malloc(n ? n : 1);
+    while (buf && at < n && vf_ReadFile(h, buf + at, n - at, &got, NULL) && got) at += got;
+    vf_CloseHandle(h);
+    if (buf && at != n) { free(buf); buf = NULL; }
+    if (buf) *size = n;
+    return buf;
+}
+
+/* the file names matching a pattern (folders left out); returns how many were stored */
+int vfs_list(const char *pattern, char (*names)[MAX_PATH], int max)
+{
+    WIN32_FIND_DATAA fd;
+    int n = 0;
+    HANDLE h = vf_FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && n < max) lstrcpynA(names[n++], fd.cFileName, MAX_PATH);
+    } while (vf_FindNextFileA(h, &fd));
+    vf_FindClose(h);
+    return n;
+}
+
 /* ---------------------------------------------------------------- setup */
 
 /* Before the log is opened: the saves folder when running from GTA2.exe (log and settings go there). */

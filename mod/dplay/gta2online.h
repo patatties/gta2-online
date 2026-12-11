@@ -125,6 +125,17 @@ void chat_notice(const WCHAR *text);              /* chat.c: a line without a se
 /* vfs.c: single-exe build (GTA2.exe): game data read from the exe, writes go to the saves folder */
 void vfs_init(void);
 const char *vfs_saves_dir(void);   /* NULL in the folder build */
+BYTE *vfs_read_all(const char *path, DWORD *size);   /* a game file as the game reads it, malloc'd; NULL: none */
+int vfs_list(const char *pattern, char (*names)[MAX_PATH], int max);
+
+/* datacheck.c: the game files every machine in a network game must have the same */
+typedef struct { DWORD id, crc; char name[48]; } DataFile;   /* id: CRC-32 of the lower-case name */
+void datacheck_start(void);                    /* hash in the background (a network game is coming) */
+int datacheck_table(const DataFile **out);     /* the hashed files; waits for the hashing the first time */
+DWORD datacheck_crc(const void *p, size_t n, DWORD crc);
+
+/* randlog.c */
+void randlog_init(void);
 
 /* unlock.c: every singleplayer level opened in the player slots (gta2.exe only) */
 void unlock_levels(const char *dir);
@@ -150,6 +161,7 @@ void feedback_open(HWND owner);          /* feedback.c: the "Send feedback" wind
 BOOL patches_widescreen(void);     /* patches.c: GTA2 Manager's widescreen resolution patches are in place */
 int fps_target(void);              /* fps.c: single-player draw rate from GTA2_FPS, 0 = original 30 fps loop */
 int fps_draw_alpha(void);          /* fps.c: 0..256 between the previous and the current tick during a blended draw, else -1 */
+void fps_rb_hold(void);            /* fps.c: no draws until the next network tick has predicted again (rollback.c) */
 /* explo.c: smoother explosions (local drawing only) */
 void explo_init(void);
 int explo_uploading(void);         /* 0: no; 1: an explosion frame drawn additive; 2: one drawn with transparent pixels */

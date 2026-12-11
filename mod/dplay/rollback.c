@@ -209,6 +209,7 @@ static Range g_r[MAX_RANGES]; static int g_nr;
 static SIZE_T g_total;
 static BYTE *g_buf; static SIZE_T g_buf_res, g_buf_com;
 static LONG g_built_changes = -1;
+static DWORD g_build_gen;                    /* counts build(): the ranges (and their places in the buffer) changed */
 static int g_have;                           /* a snapshot is held */
 static struct { DWORD snaps, restores, pages, builds; long long snap_us, restore_us, build_us; DWORD max_pages; } g_st;
 
@@ -259,7 +260,7 @@ static int range_cmp(const void *a, const void *b) { const Range *x = a, *y = b;
 static BOOL build(void)
 {
     long long t0 = us_now();
-    g_nr = 0;
+    g_nr = 0; g_build_gen++;
     add_committed((BYTE *)DATA_START, (BYTE *)DATA_END);
     EnterCriticalSection(&g_lock);
     g_built_changes = g_alloc_changes;
@@ -359,6 +360,226 @@ static void stats(void)
            (unsigned long)g_st.max_pages, (unsigned long)g_st.builds, g_st.builds ? g_st.build_us / g_st.builds : 0,
            (unsigned long)g_ail_calls_predicted, (unsigned long)g_stream_fakes, (long)g_streams_open);
     memset(&g_st, 0, sizeof g_st);
+}
+
+/* ---- frame-write check (tests: GTA2_RB_FRAMEWRITES=1) ----
+ * With prediction the game memory is put back to the confirmed state before every tick (rb_tick_start). Whatever
+ * wrote game memory since the prediction ran - the draws, a window message, another thread, our own code - is
+ * undone with it. For most of it that is right or harmless; for memory that only such code writes it loses
+ * something for good (a cache says a texture holds what was drawn over since, a counter never advances).
+ * This check lists that memory: right after predicting, the whole state is copied a second time; right before the
+ * restore it is compared with the live memory. Every dword that differs was written between the ticks. It is also
+ * noted whether predicted ticks, or the input step and the confirmed tick, ever change the same dword ("tick",
+ * "step"): memory with neither is written by frame code only, and the restore can only do harm there.
+ * The list is logged every 20 s and when the game ends ("rollback: frame write ..." lines). */
+#define FW_TICK 1
+#define FW_STEP 2
+#define FW_SLOTS 65536
+typedef struct { DWORD addr, hits, was, now; BYTE flags; } FwEnt;
+static int g_fw;                             /* GTA2_RB_FRAMEWRITES=1 */
+static BYTE *g_fw_buf; static SIZE_T g_fw_size;
+static DWORD g_fw_gen; static int g_fw_have;
+static FwEnt *g_fw_tab; static DWORD g_fw_n, g_fw_lost, g_fw_checks;
+
+static FwEnt *fw_slot(DWORD addr, BOOL add)
+{
+    DWORD i = (addr * 2654435761u) >> 16;
+    for (int probe = 0; probe < 64; probe++, i = (i + 1) & (FW_SLOTS - 1)) {
+        if (g_fw_tab[i].addr == addr) return &g_fw_tab[i];
+        if (!g_fw_tab[i].addr) {
+            if (!add || g_fw_n >= FW_SLOTS / 2) break;
+            g_fw_tab[i].addr = addr; g_fw_n++;
+            return &g_fw_tab[i];
+        }
+    }
+    if (add) g_fw_lost++;
+    return NULL;
+}
+
+/* the saved copy (in buf) of the dword at addr, NULL when addr is in no range */
+static DWORD *saved_at(BYTE *buf, DWORD addr)
+{
+    int lo = 0, hi = g_nr - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if ((BYTE *)(ULONG_PTR)addr < g_r[mid].p) hi = mid - 1;
+        else if ((BYTE *)(ULONG_PTR)addr + 4 > g_r[mid].p + g_r[mid].n) lo = mid + 1;
+        else return (DWORD *)(buf + g_r[mid].off + ((BYTE *)(ULONG_PTR)addr - g_r[mid].p));
+    }
+    return NULL;
+}
+
+/* right after predicting: the second copy */
+static void fw_snapshot(void)
+{
+    g_fw_have = 0;
+    if (!g_fw_tab) g_fw_tab = VirtualAlloc(NULL, FW_SLOTS * sizeof(FwEnt), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (g_total > g_fw_size) {
+        if (g_fw_buf) real_VirtualFree(g_fw_buf, 0, MEM_RELEASE);
+        g_fw_size = g_total + (16u << 20);
+        g_fw_buf = VirtualAlloc(NULL, g_fw_size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (!g_fw_buf) g_fw_size = 0;
+    }
+    if (!g_fw_buf || !g_fw_tab) return;
+    for (int i = 0; i < g_nr; i++) memcpy(g_fw_buf + g_r[i].off, g_r[i].p, g_r[i].n);
+    g_fw_gen = g_build_gen;
+    g_fw_have = 1;
+}
+
+/* right before the restore: what was written since the second copy */
+static void fw_check(void)
+{
+    if (!g_fw_have || g_fw_gen != g_build_gen) return;
+    g_fw_have = 0;
+    g_fw_checks++;
+    for (int i = 0; i < g_nr; i++) {
+        BYTE *p = g_r[i].p, *s = g_fw_buf + g_r[i].off;
+        SIZE_T n = g_r[i].n & ~(SIZE_T)3;
+        for (SIZE_T o = 0; o < n; o += 4096) {
+            SIZE_T k = n - o < 4096 ? n - o : 4096;
+            if (!memcmp(p + o, s + o, k)) continue;
+            for (SIZE_T q = o; q < o + k; q += 4) {
+                DWORD was = *(DWORD *)(s + q), now = *(DWORD *)(p + q);
+                if (was == now) continue;
+                FwEnt *e = fw_slot((DWORD)(ULONG_PTR)(p + q), TRUE);
+                if (!e) continue;
+                if (!e->hits) e->was = was;
+                e->now = now; e->hits++;
+            }
+        }
+    }
+}
+
+/* which of the listed dwords differ between the saved confirmed state and the live memory: flag them */
+static void fw_flag(BYTE flag)
+{
+    if (!g_fw_tab || !g_have) return;
+    for (DWORD i = 0; i < FW_SLOTS; i++) {
+        FwEnt *e = &g_fw_tab[i];
+        if (!e->addr || (e->flags & flag)) continue;
+        DWORD *s = saved_at(g_buf, e->addr);
+        if (s && *s != *(DWORD *)(ULONG_PTR)e->addr) e->flags |= flag;
+    }
+}
+
+static int fw_cmp(const void *a, const void *b) { const FwEnt *x = a, *y = b; return x->addr < y->addr ? -1 : x->addr > y->addr; }
+
+/* "[0x5E4CA0]+0x1234": the pointer in gta2.exe's .data nearest below a heap address */
+static void fw_owner(DWORD addr, char *out, size_t cap)
+{
+    DWORD best = 0, at = 0;
+    for (DWORD a = DATA_START; a + 4 <= DATA_END; a += 4) {
+        DWORD v = *(DWORD *)(ULONG_PTR)a;
+        if (v <= addr && v > best && addr - v < 0x200000) { best = v; at = a; }
+    }
+    if (best) snprintf(out, cap, " = [0x%06lX]+0x%lX", (unsigned long)at, (unsigned long)(addr - best)); else out[0] = 0;
+}
+
+static void fw_report(BOOL final)
+{
+    static DWORD last;
+    DWORD now = GetTickCount();
+    if (!g_fw || !g_fw_tab || !g_fw_n) return;
+    if (!last) last = now;
+    if (!final && now - last < 20000) return;
+    last = now;
+    FwEnt *v = malloc(g_fw_n * sizeof *v);
+    if (!v) return;
+    DWORD n = 0, only = 0, data = 0;
+    for (DWORD i = 0; i < FW_SLOTS && n < g_fw_n; i++) if (g_fw_tab[i].addr) v[n++] = g_fw_tab[i];
+    qsort(v, n, sizeof *v, fw_cmp);
+    for (DWORD i = 0; i < n; i++) { only += !v[i].flags; data += v[i].addr >= DATA_START && v[i].addr < DATA_END; }
+    gl_log("rollback: frame writes after %lu ticks: %lu dwords written between ticks (%lu in gta2 .data, %lu on its heaps), %lu of them by frame code only%s",
+           (unsigned long)g_fw_checks, (unsigned long)n, (unsigned long)data, (unsigned long)(n - data), (unsigned long)only,
+           g_fw_lost ? " (table full: more were not listed)" : "");
+    int lines = 0, owners = 0;
+    for (DWORD i = 0; i < n && lines < 400; ) {
+        DWORD j = i + 1, hits = v[i].hits;
+        while (j < n && v[j].addr == v[j - 1].addr + 4 && v[j].flags == v[i].flags) { if (v[j].hits > hits) hits = v[j].hits; j++; }
+        BOOL in_data = v[i].addr >= DATA_START && v[i].addr < DATA_END;
+        char own[48] = "";
+        if (!in_data && owners < 80) { fw_owner(v[i].addr, own, sizeof own); owners++; }
+        gl_log("rollback: frame write %s 0x%08lX +%lu bytes%s: %s%s%s, in %lu of %lu ticks, %08lX -> %08lX",
+               in_data ? "data" : "heap", (unsigned long)v[i].addr, (unsigned long)((j - i) * 4), own,
+               v[i].flags ? "also" : "frame code only", v[i].flags & FW_TICK ? " tick" : "", v[i].flags & FW_STEP ? " step" : "",
+               (unsigned long)hits, (unsigned long)g_fw_checks, (unsigned long)v[i].was, (unsigned long)v[i].now);
+        lines++;
+        i = j;
+    }
+    free(v);
+}
+
+/* ---- window messages that change the game (focus, size, Alt+Enter) ----
+ * gta2.exe's window procedure 0x4D0A00 acts on a few messages itself: losing the focus releases the mouse device
+ * and the sound driver and may close the screen, getting it back reacquires them and sets the video mode again,
+ * Alt+Enter and maximize switch the screen mode, WM_SIZE keeps the minimized state. All of that is written into
+ * game memory, between two ticks - where, with prediction, the memory holds a predicted state that the next tick
+ * start throws away: the released device pointer came back (freed), the sound driver's state was the one before
+ * the release. So such a message first gets the confirmed state back and the prediction is dropped; the handler
+ * then changes the confirmed state and nothing is undone. The picture waits for the next tick (fps.c), 40 ms.
+ * A message that arrives inside a predicted tick or a draw cannot be handled this way (the state must not change
+ * under running game code); that is logged. Tests: GTA2_TEST_OLDFOCUS=1 leaves messages as before 0.4.72;
+ * GTA2_TEST_FOCUS=<s>: every s seconds the game window gets WM_KILLFOCUS and 300 ms later WM_SETFOCUS. */
+#define A_WNDPROC      0x4D0A00
+#define A_WNDPROC_REG  0x4D1245           /* mov dword [esp+0x5C], 0x4D0A00: WNDCLASS.lpfnWndProc in WinMain */
+static HWND g_game_hwnd;
+static int g_wm_old;
+static DWORD g_wm_confirmed, g_wm_unsafe;
+static void confirmed_back(void);
+
+static LRESULT WINAPI my_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (!g_game_hwnd) g_game_hwnd = h;
+    if (g_predicted && !g_wm_old &&
+        (m == WM_SETFOCUS || m == WM_KILLFOCUS || m == WM_ACTIVATE || m == WM_SIZE || m == WM_DESTROY || m == WM_SYSCOMMAND ||
+         (m == WM_SYSKEYDOWN && w == VK_RETURN))) {
+        if (g_rb_predicting || fps_draw_alpha() >= 0) {
+            g_wm_unsafe++;
+            gl_log("rollback: window message 0x%X inside %s: handled on the predicted state", m, g_rb_predicting ? "a predicted tick" : "a draw");
+        } else {
+            confirmed_back();
+            g_wm_confirmed++;
+            gl_dbg("rollback: window message 0x%X: confirmed state back first (%lu so far)", m, (unsigned long)g_wm_confirmed);
+        }
+    }
+    return ((WNDPROC)A_WNDPROC)(h, m, w, l);
+}
+
+static DWORD WINAPI focus_test_thread(void *arg)
+{
+    DWORD every = (DWORD)(ULONG_PTR)arg;
+    for (;;) {
+        Sleep(every * 1000);
+        if (!g_game_hwnd || !*(BYTE *volatile *)0x5EB4FC) continue;   /* only while a game runs */
+        gl_log("rollback: test: WM_KILLFOCUS, then WM_SETFOCUS, to the game window");
+        PostMessageA(g_game_hwnd, WM_KILLFOCUS, 0, 0);
+        Sleep(300);
+        PostMessageA(g_game_hwnd, WM_SETFOCUS, 0, 0);
+    }
+    return 0;
+}
+
+static void wndproc_init(void)
+{
+    static const BYTE reg[] = { 0xC7, 0x44, 0x24, 0x5C, 0x00, 0x0A, 0x4D, 0x00 };
+    char v[16], t[4];
+    BOOL test = GetEnvironmentVariableA("GTA2_TEST", t, sizeof t) && t[0] == '1';
+    if (IsBadReadPtr((void *)A_WNDPROC_REG, sizeof reg) || memcmp((void *)A_WNDPROC_REG, reg, sizeof reg)) {
+        gl_log("rollback: window procedure not hooked (unknown gta2.exe)");
+        return;
+    }
+    DWORD old, hook = (DWORD)(ULONG_PTR)my_wndproc;
+    VirtualProtect((void *)(A_WNDPROC_REG + 4), 4, PAGE_EXECUTE_READWRITE, &old);
+    memcpy((void *)(A_WNDPROC_REG + 4), &hook, 4);
+    VirtualProtect((void *)(A_WNDPROC_REG + 4), 4, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), (void *)A_WNDPROC_REG, 8);
+    g_wm_old = test && GetEnvironmentVariableA("GTA2_TEST_OLDFOCUS", v, sizeof v) && v[0] == '1';
+    if (g_wm_old) gl_log("rollback: test: window messages handled on the predicted state as before 0.4.72");
+    if (test && GetEnvironmentVariableA("GTA2_TEST_FOCUS", v, sizeof v) && atoi(v) > 0) {
+        HANDLE th = CreateThread(NULL, 0, focus_test_thread, (void *)(ULONG_PTR)atoi(v), 0, NULL);
+        if (th) CloseHandle(th);
+        gl_log("rollback: test: focus lost and back every %d s", atoi(v));
+    }
 }
 
 /* ---- proof mode: fps.c calls this right before the real ExecuteGame of every network tick */
@@ -466,10 +687,19 @@ void rb_tick_start(void)
     if (G_GAME != g_pred_game || G_RNG != g_pred_rng || !G_RNG || *(DWORD *)G_RNG != g_pred_count || g_alloc_changes != g_pred_changes) {   /* a new game or gta2 changed its memory meanwhile */
         g_ps.discards++;
         gl_log("rollback: predicted state dropped (%s)", G_GAME != g_pred_game ? "another game" : "memory changed");
-        g_have = 0;
+        g_have = 0; g_fw_have = 0;
         return;
     }
+    if (g_fw) fw_check();                    /* tests: what was written since the prediction */
     rb_load();
+}
+
+/* a window message is about to change the game (my_wndproc): the confirmed state back now, no predicted picture
+ * until the next tick has predicted again */
+static void confirmed_back(void)
+{
+    rb_tick_start();
+    fps_rb_hold();
 }
 
 /* after the confirmed ExecuteGame of a network tick (frame = the frame it used) */
@@ -482,6 +712,7 @@ void rb_tick_end(DWORD frame, BOOL exiting)
     int p = lead + g_runahead;
     if (p <= 0) return;
     long long t0 = us_now();
+    if (g_fw) fw_flag(FW_STEP);              /* tests: listed memory the input step or this tick changed */
     if (!rb_save()) return;
     long long t1 = us_now();
     int np = game[GAME_NPLAYERS];
@@ -499,6 +730,7 @@ void rb_tick_end(DWORD frame, BOOL exiting)
         ((Execute_t)A_EXECUTE)();
     }
     g_rb_predicting = 0;
+    if (g_fw) { fw_flag(FW_TICK); fw_snapshot(); fw_report(FALSE); }   /* tests: frame-write check */
     pred_record(frame + p, game, np);
     g_predicted = 1; g_pred_game = game; g_pred_changes = g_alloc_changes;
     g_pred_rng = G_RNG; g_pred_count = G_RNG ? *(DWORD *)G_RNG : 0;
@@ -528,7 +760,10 @@ void rb_tick_end(DWORD frame, BOOL exiting)
 void rb_drop(void)
 {
     if (g_predicted && G_GAME == g_pred_game && G_RNG == g_pred_rng && G_RNG && *(DWORD *)G_RNG == g_pred_count && g_alloc_changes == g_pred_changes) rb_load();
-    g_predicted = 0; g_have = 0;
+    g_predicted = 0; g_have = 0; g_fw_have = 0;
+    fw_report(TRUE);
+    if (g_wm_confirmed || g_wm_unsafe)
+        gl_log("rollback: %lu window messages handled on the confirmed state, %lu inside a tick or draw", (unsigned long)g_wm_confirmed, (unsigned long)g_wm_unsafe);
 }
 
 /* Rollback is how online play works (since 0.4.55). The old netcode (host-paced lockstep without prediction)
@@ -556,6 +791,9 @@ void rollback_init(void)
     if (g_mode > 0) gl_log("rollback: prediction on%s (run-ahead %d)", g_mode == 2 ? " for clients" : g_mode == 3 ? " for the host" : "", g_runahead);
     if (GetEnvironmentVariableA("GTA2_RB_PROOF", v, sizeof v) && atoi(v) > 0) g_proof = atoi(v) > 16 ? 16 : atoi(v);
     g_proof_client_only = GetEnvironmentVariableA("GTA2_RB_PROOF_CLIENT", v, sizeof v) && v[0] == '1';
+    g_fw = GetEnvironmentVariableA("GTA2_RB_FRAMEWRITES", v, sizeof v) && v[0] == '1';
+    if (g_fw) gl_log("rollback: test: memory written between ticks is listed (frame-write check)");
+    wndproc_init();
     /* the ownership hooks go in always (cheap): gta2.exe's CRT starts after this DLL */
     patch_exe("kernel32.dll", "HeapCreate", (void *)my_HeapCreate, (void **)&real_HeapCreate);
     patch_exe("kernel32.dll", "HeapDestroy", (void *)my_HeapDestroy, (void **)&real_HeapDestroy);

@@ -2,7 +2,7 @@
 # -Wait seconds B joins the running game, catches up and takes over the slot. Screenshots and log lines to -Out.
 param([string]$Out = (Join-Path $env:TEMP 'gta2-dropin'), [int]$Map = 0, [int]$Wait = 20, [int]$After = 25, [switch]$Visible, [switch]$Hidden, [string]$HostKeys = 'up*2000 right*300 up*2000', [string]$JoinKeys = '',   # -Hidden: no-op (background is the default); -HostKeys before the join, -JoinKeys after the handover
       [switch]$Sync, [int]$SyncEvery = 100, [int]$LanPort = 0, [ValidateSet('', 'kill', 'quit', 'freeze')][string]$Leave = '', [switch]$Rejoin,
-      [int]$TimeLimit = 0, [switch]$Third, [int]$EndWait = 0)
+      [int]$TimeLimit = 0, [switch]$Third, [int]$EndWait = 0, [switch]$RandLog)   # -RandLog: rand() draw logs compared at the end (randdiff.ps1)
 # -TimeLimit <minutes>: the game's time limit (the default ends a test game near frame 1830); -Third: a second joiner D
 # ('Third') drops in while B plays, three players at once; -EndWait <s>: at the end wait, then screenshots of every
 # machine still running (end screen when the time limit is over)
@@ -29,6 +29,7 @@ T stop | Out-Null
 $env:GTA2_BOTS = '0'
 $env:GTA2_SYNCPROBE = $(if ($Sync) { "$SyncEvery" } else { '' })
 $env:GTA2_SYNCPROBE_NUDGE = ''
+$env:GTA2_RANDLOG = $(if ($RandLog) { '1' } else { '' })
 $env:GTA2_TEST_LANPORT = $(if ($LanPort) { "$LanPort" } else { '' })   # own discovery ports: parallel test runs never see each other's games
 $since = Get-Date
 if ($Visible) { T start -Exe manager -Visible -Pos '0,0' } else { T start -Exe manager }
@@ -105,3 +106,4 @@ if ($EndWait) {
 $rx = ($pids -join '|')
 Get-Content $log | Select-String "\[($rx)\]" | Select-String 'dropin|bots:|session:|lobby:|slots:|FAULT|left' | Select-Object -Last 40 | ForEach-Object { $_.Line.Substring(13) }
 if ($Sync) { foreach ($p in $pids[1..($pids.Count - 1)]) { & (Join-Path $PSScriptRoot 'synccheck.ps1') -Pids $a, $p } }
+if ($RandLog) { foreach ($p in $pids[1..($pids.Count - 1)]) { & (Join-Path $PSScriptRoot 'randdiff.ps1') -Pids $a, $p -Dir $game } }

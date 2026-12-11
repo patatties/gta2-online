@@ -239,6 +239,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         explo_init();
         pickups_init();
         persist_init();                 /* after zoom_init: kept peds need its pedestrian limit patch */
+        randlog_init();                 /* tests (GTA2_RANDLOG): last, so its tick hooks sit right around the tick */
         rollback_init();                /* hooks gta2.exe imports before its CRT starts */
         managerui_init();
         lobbyui_init();
