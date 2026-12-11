@@ -96,6 +96,7 @@ static const Row g_rows[] = {
     { "One file, no install", "The whole game in one GTA2.exe. Nothing to install, nothing in the registry: take it to a LAN party on a USB stick.", st_single },
     { "Your saves and settings", g_saves_line, NULL },
     { "Updates itself", "Always the latest version: a new release is downloaded when you start the game. The button at the bottom left of GTA2 Manager says \"Up to date\", or downloads the new version with a progress bar and restarts with it. Everyone in a game needs the same version.", st_update },
+    { "Fewer crashes", "Old crashes of GTA2 itself fixed: shots that stopped hitting anyone after many respawns in a long deathmatch, a pile-up of colliding cars, playing many levels in a row, a car bomb in a truck with a trailer, jumping into a car with the flamethrower firing, and two players taking the same car door at once.", NULL },
     { "Crash reports", "If the game ever crashes or freezes, gta2-online.log says why. For even more detail switch on \"Debug log (crash reports)\" on the Welcome tab (Log file).", st_debuglog },
     { "Send feedback", "Found a bug, or an idea? Press \"Send feedback...\" below: write a few words and they go straight to the developer, with your log file if you like.", NULL },
     { "gta2-online version", "The version of this mod.", st_version },

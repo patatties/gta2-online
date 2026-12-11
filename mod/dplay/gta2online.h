@@ -252,6 +252,7 @@ void pad_init(void);
 
 /* gameplay.c: "2027 gameplay": longer slides, faster pistols and shotgun (simulation; always on in network games) */
 void gameplay_init(void);
+void crashfix_init(void);                     /* crashfix.c: fixes of crashes in gta2.exe 9.6f itself (always on) */
 void fpscounter_init(void);
 void arrows_init(void);
 void pools_init(void);

@@ -230,6 +230,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         zoom_init();
         police_init();
         gameplay_init();
+        crashfix_init();
         fpscounter_init();
         chat_init();
         arrows_init();

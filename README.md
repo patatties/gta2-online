@@ -14,6 +14,7 @@ This project contains none of Rockstar's files.
 - Renderer through [dgVoodoo2](https://github.com/dege-diosg/dgVoodoo2) (GTA2's DirectDraw/Direct3D path finds no device on modern Windows).
 - Widescreen resolutions up to 3840x2160, window mode on a 32-bit desktop, no crash in the intro movie (off by default: "Play Movie" on GTA2 Manager's Video tab switches it on).
 - Steady frame timing (1 ms timer) and the attract-mode demo that stopped the game after idling in the menu.
+- Fixes for crashes in GTA2 itself: shots that stopped hitting anyone after about 254 respawns in a long deathmatch, a crash after many cars collide at once, a crash after about 10 level loads, a car bomb in a truck with a trailer, getting into a car while using the flamethrower, and two players getting into one car by the same door at once.
 
 **Smoother play**
 - 60 fps drawing, in single player and network games: the game still runs at its own tick rate (30 per second in single player, 20/25/30 in network games by Game Speed); the frames in between are drawn with interpolated positions.

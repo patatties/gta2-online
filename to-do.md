@@ -746,3 +746,24 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       tracked positions are cleared when the Hud changes. Tests: 0.4.70 crashed on the Player Quit page's REPLAY
       PREVIOUS AREA; 0.4.71: area 1, quit + replay three times, Back to Main Menu + Play: 5 games in one process,
       no fault, arrows logged; LAN -Sync test in sync for 10 checkpoints
+- [x] 0.4.72 crash fixes in gta2.exe itself (mod/dplay/crashfix.c), found by reading reG2's reverse engineered code
+      (github.com/reG2-project/reG2: ideas and addresses only, its port/ code is AGPL and not used). Always on, same
+      on every machine:
+      1. Respawn leak: Ped::Reset (0x435720, called by ResetForPlayerRespawn at 0x435FBF) cleared the ped's ped
+         reference slot (+0x267) and every respawn took a new one; after ~254 respawns bullets hit nobody. The slot
+         is kept (Reset keeps the ped id).
+      2. CollisionSoundQueue (80 events, +0xC84): AddCollision 0x410210, AddBlockCollision 0x4102A0,
+         AddFloorCollision 0x410370 never checked the count (heap overwrite, crash much later). Past 80 a tick the
+         rest is not heard.
+      3. Station count 0x66BB49 never reset by SetupTrainAndBusStops 0x4B08A0 (crash after ~10 level loads in one
+         process, GetBusStopOnScreen read past the array): cleared at its start.
+      4. sound_obj +0x54F5 ("in a radio car") not cleared by InitMusicAndCopRadio 0x4B2F20: a game that ended in a
+         car made the next game write into the freed car. Cleared with +0x54F4 (in place at 0x4B2F6A).
+      5. Car::FireCarBomb 0x4295C0: a bomb in a truck goes off in the trailer (no driver, NULL read): the bomber is
+         the cab's driver.
+      6. Flamethrower + getting into a car: the flame particle (ped case at 0x4901CE) read the ped's freed Char;
+         it ends when the ped's Char is another.
+      7. Network games: two players entering one car by the same door in one tick left the first in the car as
+         neither driver nor passenger (crash when the wreck is driven): after every tick such a player is put out
+         beside the car (SetObjective/SetObjective2 0, StartPedWalking 0x43AD50).
+      8. Map block list overflow on 21:9 (MapRenderer 1500 entries): already capped by zoom.c since 0.4.x.
