@@ -333,6 +333,11 @@ void net_browse_send(const void *data, DWORD len, const DWORD *ips, int nips)
         setsockopt(g_browse, SOL_SOCKET, SO_BROADCAST, (char *)&on, sizeof on);
         u_long nb = 1;
         ioctlsocket(g_browse, FIONBIO, &nb);
+        /* no WSAECONNRESET from "port unreachable" answers to our questions (most discovery ports have nobody
+         * listening): without this recvfrom fails on them and the real answers wait for the next round */
+        BOOL no_reset = FALSE;
+        DWORD got = 0;
+        WSAIoctl(g_browse, 0x9800000C /* SIO_UDP_CONNRESET */, &no_reset, sizeof no_reset, NULL, 0, &got, NULL, NULL);
         struct sockaddr_in a = { 0 };
         a.sin_family = AF_INET;
         a.sin_addr.s_addr = loopback_only() ? htonl(INADDR_LOOPBACK) : INADDR_ANY;
@@ -360,9 +365,13 @@ void net_browse_send(const void *data, DWORD len, const DWORD *ips, int nips)
 int net_browse_recv(struct sockaddr_in *from, BYTE *buf, int cap)
 {
     if (g_browse == INVALID_SOCKET) return 0;
-    int fl = sizeof *from;
-    int n = recvfrom(g_browse, (char *)buf, cap, 0, (struct sockaddr *)from, &fl);
-    return n > 0 ? n : 0;
+    for (int tries = 0; tries < 64; tries++) {   /* skip errors of earlier sends (WSAECONNRESET) */
+        int fl = sizeof *from;
+        int n = recvfrom(g_browse, (char *)buf, cap, 0, (struct sockaddr *)from, &fl);
+        if (n > 0) return n;
+        if (n == 0 || WSAGetLastError() == WSAEWOULDBLOCK) return 0;
+    }
+    return 0;
 }
 
 void net_browse_stop(void)

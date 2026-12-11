@@ -57,7 +57,6 @@ static Row g_rows[MAX_ROWS];
 static int g_nrows;
 static int g_line = 13;
 static HFONT g_font;
-static HWND g_page;
 static DWORD g_fav_ip[MAX_FAV], g_fav_ip_at[MAX_FAV];   /* favourite addresses, looked up at most every 30 s */
 
 /* ---------------------------------------------------------------- settings */
@@ -560,7 +559,7 @@ static void make_controls(HWND d)
     SendMessageA(tm, EM_LIMITTEXT, 3, 0);
     SetDlgItemInt(d, ID_TIME, net_get("game_time_limit", 0), FALSE);
     static const char *bots[] = { "0", "1", "2", "3", "4", "5" };
-    int nb = bots_wanted();
+    int nb = (int)portreg_get_own("Bots", 0);              /* not bots_wanted(): that checks gta2.exe code, this is GTA2 Manager */
     child(d, "STATIC", "Bots", SS_LEFT | SS_CENTERIMAGE, 0, 0, 0, 10, 10, ID_BOTS_L);
     combo(d, ID_BOTS, bots, 6, nb >= 0 && nb <= 5 ? nb : 0);
     child(d, "BUTTON", "Cops", WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0, 0, 10, 10, ID_COPS);
@@ -575,7 +574,7 @@ static void make_controls(HWND d)
     HWND lv = child(d, "SysListView32", "", WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | LVS_SHOWSELALWAYS,
                     WS_EX_CLIENTEDGE, 0, 0, 10, 10, ID_LIST);
     if (lv) {
-        SendMessageA(lv, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_FULLROWSELECT, LVS_EX_FULLROWSELECT);
+        SendMessageA(lv, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_FULLROWSELECT | LVS_EX_LABELTIP, LVS_EX_FULLROWSELECT | LVS_EX_LABELTIP);   /* a cut-off name shows whole on hover */
         static const char *cols[] = { "Game", "Players", "Map", "Where" };
         static const int widths[] = { 120, 70, 70, 100 };
         for (int c = 0; c < 4; c++) {
@@ -590,7 +589,7 @@ static void make_controls(HWND d)
     child(d, "BUTTON", "Favourite", WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 0, 10, 10, ID_FAV);
     child(d, "BUTTON", "Rename...", WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 0, 10, 10, ID_RENAME);
     child(d, "BUTTON", "Remove", WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 0, 10, 10, ID_REMOVE);
-    child(d, "STATIC", "LAN games show up by themselves. Steam games: All games... (or a game you joined before).",
+    child(d, "STATIC", "LAN games show up here by themselves. Steam games: press All games..., or pick a game you joined before.",
           SS_LEFT | SS_NOPREFIX, 0, 0, 0, 10, 10, ID_HINT);
 }
 
@@ -615,51 +614,57 @@ static void place(HWND d)
     put(d, ID_NAME_L, m + lw + conn_w + 12, y, nw, rh); put(d, ID_NAME, c.right - m - name_w, y, name_w, rh);
     y += step + 2;
 
-    /* Host a game: three rows of label + field in three columns, Host game at the bottom right */
+    /* Host a game: two columns of label + field, four rows; Host game at the bottom right */
     int gx = m, gw = W, top = y, in = 8;
-    int ix = gx + in, iw = gw - 2 * in;
-    int colw = (iw - 2 * 10) / 3, labw = text_w(d, "Time limit (min)") + 6;
-    if (labw > colw - 40) labw = colw - 40;
-    int fw = colw - labw;
-    int r1 = top + g_line + 4;
-    int x0 = ix, x1 = ix + colw + 10, x2 = ix + 2 * (colw + 10);
-    put(d, ID_MAP_L, x0, r1, labw, rh);    put(d, ID_MAP, x0 + labw, r1, fw, cb_h);
-    put(d, ID_MODE_L, x1, r1, labw, rh);   put(d, ID_MODE, x1 + labw, r1, fw, cb_h);
-    put(d, ID_SPEED_L, x2, r1, labw, rh);  put(d, ID_SPEED, x2 + labw, r1, fw, cb_h);
-    int r2 = r1 + step;
-    put(d, ID_TARGET_L, x0, r2, labw, rh); put(d, ID_TARGET, x0 + labw, r2, fw, rh);
-    put(d, ID_TIME_L, x1, r2, labw, rh);   put(d, ID_TIME, x1 + labw, r2, fw, rh);
-    int bw = text_w(d, "Bots") + 6;
-    put(d, ID_BOTS_L, x2, r2, labw < bw ? bw : labw, rh);
-    put(d, ID_BOTS, x2 + labw, r2, fw / 2, cb_h);
-    put(d, ID_COPS, x2 + labw + fw / 2 + 8, r2, fw - fw / 2 - 8, rh);
-    int r3 = r2 + step;
-    int hostw = 100;
-    put(d, ID_PASS_L, x0, r3, labw, rh);   put(d, ID_PASS, x0 + labw, r3, fw, rh);
-    put(d, ID_HOST, ix + iw - hostw, r3 - 2, hostw, rh + 4);
-    int bottom = r3 + rh + 8;
+    int ix = gx + in, iw = gw - 2 * in, cgap = 14;
+    int colw = (iw - cgap) / 2;
+    static const char *left[] = { "Map", "Speed", "Frags to win", "Points to win", "Password" };
+    static const char *right[] = { "Game", "Bots", "Time limit (min)" };
+    int labl = 0, labr = 0;
+    for (int i = 0; i < 5; i++) { int t = text_w(d, left[i]); if (t > labl) labl = t; }
+    for (int i = 0; i < 3; i++) { int t = text_w(d, right[i]); if (t > labr) labr = t; }
+    labl += 8; labr += 8;
+    int x0 = ix, x1 = ix + colw + cgap, fl = colw - labl, fr = colw - labr;
+    int r1 = top + g_line + 6, r2 = r1 + step, r3 = r2 + step, r4 = r3 + step;
+    put(d, ID_MAP_L, x0, r1, labl, rh);    put(d, ID_MAP, x0 + labl, r1, fl, cb_h);
+    put(d, ID_MODE_L, x1, r1, labr, rh);   put(d, ID_MODE, x1 + labr, r1, fr, cb_h);
+    put(d, ID_SPEED_L, x0, r2, labl, rh);  put(d, ID_SPEED, x0 + labl, r2, fl, cb_h);
+    int bots_w = text_w(d, "5") + GetSystemMetrics(SM_CXVSCROLL) + 24;
+    put(d, ID_BOTS_L, x1, r2, labr, rh);   put(d, ID_BOTS, x1 + labr, r2, bots_w, cb_h);
+    put(d, ID_TARGET_L, x0, r3, labl, rh); put(d, ID_TARGET, x0 + labl, r3, fl, rh);
+    put(d, ID_TIME_L, x1, r3, labr, rh);   put(d, ID_TIME, x1 + labr, r3, fr, rh);
+    put(d, ID_PASS_L, x0, r4, labl, rh);   put(d, ID_PASS, x0 + labl, r4, fl, rh);
+    int copsw = text_w(d, "Cops") + GetSystemMetrics(SM_CXMENUCHECK) + 10;
+    put(d, ID_COPS, x1, r4, copsw, rh);
+    int hostw = text_w(d, "Host game") + 30;
+    if (hostw < 90) hostw = 90;
+    put(d, ID_HOST, ix + iw - hostw, r4 - 2, hostw, rh + 4);
+    int bottom = r4 + rh + 10;
     put(d, ID_HOST_GRP, gx, top, gw, bottom - top);
     y = bottom + 6;
 
-    /* Join a game: the list with a column of buttons on its right, a hint below */
+    /* Join a game: the list over its full width, two rows of buttons below it, a two-line hint at the bottom */
     int jtop = y, jbottom = c.bottom - m;
     put(d, ID_JOIN_GRP, gx, jtop, gw, jbottom - jtop);
-    int btw = 100, lx = ix, ly = jtop + g_line + 4, hint_h = g_line;
-    int lw2 = iw - btw - 8, lh = jbottom - 8 - hint_h - 4 - ly;
-    put(d, ID_LIST, lx, ly, lw2, lh);
-    int bx = lx + lw2 + 8, by = ly, bh = rh + 4;
+    int bh = rh + 4, hint_h = 2 * g_line, lx = ix, ly = jtop + g_line + 6;
+    int hint_y = jbottom - 8 - hint_h;
+    int b2 = hint_y - 6 - bh, b1 = b2 - 4 - bh;
+    put(d, ID_LIST, lx, ly, iw, b1 - 6 - ly);
+    int btw = (iw - 2 * 6) / 3;
     static const int ids[] = { ID_JOIN, ID_ALL, ID_ADD, ID_FAV, ID_RENAME, ID_REMOVE };
-    for (int i = 0; i < 6; i++) { put(d, ids[i], bx, by, btw, bh); by += bh + (i == 1 ? 10 : 4); }
-    put(d, ID_HINT, lx, jbottom - 6 - hint_h, iw, hint_h);
+    for (int i = 0; i < 6; i++) put(d, ids[i], lx + (i % 3) * (btw + 6), i < 3 ? b1 : b2, btw, bh);
+    put(d, ID_HINT, lx, hint_y, iw, hint_h);
     HWND lv = GetDlgItem(d, ID_LIST);
     if (lv) {
         RECT r;
         GetClientRect(lv, &r);
-        int rest = r.right - 70 - 90 - 110;
-        SendMessageA(lv, LVM_SETCOLUMNWIDTH, 0, rest > 80 ? rest : 80);
-        SendMessageA(lv, LVM_SETCOLUMNWIDTH, 1, 70);
-        SendMessageA(lv, LVM_SETCOLUMNWIDTH, 2, 90);
-        SendMessageA(lv, LVM_SETCOLUMNWIDTH, 3, 110);
+        int pw = text_w(d, "Players") + 12, mw = text_w(d, "Residential") + 10, ww = text_w(d, "Favourite, 10.0.0.10") + 10;
+        int rest = r.right - GetSystemMetrics(SM_CXVSCROLL) - pw - mw - ww;
+        if (rest < 90) { ww -= 90 - rest; rest = 90; }
+        SendMessageA(lv, LVM_SETCOLUMNWIDTH, 0, rest);
+        SendMessageA(lv, LVM_SETCOLUMNWIDTH, 1, pw);
+        SendMessageA(lv, LVM_SETCOLUMNWIDTH, 2, mw);
+        SendMessageA(lv, LVM_SETCOLUMNWIDTH, 3, ww);
     }
 }
 
@@ -678,7 +683,6 @@ static INT_PTR CALLBACK page_proc(HWND d, UINT msg, WPARAM w, LPARAM l)
 {
     switch (msg) {
     case WM_INITDIALOG: {
-        g_page = d;
         g_font = (HFONT)SendMessageA(GetParent(d), WM_GETFONT, 0, 0);
         if (!g_font) g_font = (HFONT)SendMessageA(d, WM_GETFONT, 0, 0);
         TEXTMETRICA tm;
@@ -731,7 +735,6 @@ static INT_PTR CALLBACK page_proc(HWND d, UINT msg, WPARAM w, LPARAM l)
     case WM_DESTROY:
         KillTimer(d, TIMER_ID);
         net_browse_stop();
-        g_page = NULL;
         return FALSE;
     }
     return FALSE;
