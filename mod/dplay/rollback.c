@@ -92,7 +92,7 @@ static BOOL WINAPI my_VirtualFree(LPVOID a, SIZE_T s, DWORD t)
 static DWORD g_ail_calls_predicted;
 #define AIL_VOID(name, args, call) \
     static void (WINAPI *real_##name) args; \
-    static void WINAPI my_##name args { if (!g_rb_predicting) real_##name call; else g_ail_calls_predicted++; }
+    static void WINAPI my_##name args { if (!g_rb_predicting || (h && h == g_snd_pass)) real_##name call; else g_ail_calls_predicted++; }
 AIL_VOID(AIL_start_sample, (void *h), (h))
 AIL_VOID(AIL_end_sample, (void *h), (h))
 AIL_VOID(AIL_start_3D_sample, (void *h), (h))
@@ -112,11 +112,12 @@ AIL_VOID(AIL_set_sample_loop_block, (void *h, int a, int b), (h, a, b))
 AIL_VOID(AIL_init_sample, (void *h), (h))
 AIL_VOID(AIL_set_3D_sample_loop_block, (void *h, int a, int b), (h, a, b))
 AIL_VOID(AIL_set_3D_sample_float_distances, (void *h, float a, float b, float c, float d), (h, a, b, c, d))
-AIL_VOID(AIL_delay, (int ms), (ms))                     /* the music fade-out waits 1 ms per volume step */
+static void (WINAPI *real_AIL_delay)(int ms);                     /* the music fade-out waits 1 ms per volume step */
+static void WINAPI my_AIL_delay(int ms) { if (!g_rb_predicting) real_AIL_delay(ms); else g_ail_calls_predicted++; }
 static int (WINAPI *real_AIL_set_3D_sample_info)(void *h, void *info);
 static int WINAPI my_AIL_set_3D_sample_info(void *h, void *info)
 {
-    if (!g_rb_predicting) return real_AIL_set_3D_sample_info(h, info);
+    if (!g_rb_predicting || (h && h == g_snd_pass)) return real_AIL_set_3D_sample_info(h, info);
     g_ail_calls_predicted++;
     return 1;                                            /* the game then "starts" it: skipped as well */
 }
@@ -788,6 +789,7 @@ void rb_tick_end(DWORD frame, BOOL exiting)
                    (unsigned long)g_pe.n, (unsigned long)g_pe.exact, g_pe.n ? g_pe.sum / g_pe.n : 0.0, (long)g_pe.max);
         smooth_log();
         rbin_log();
+        snd_log();
         memset(&g_pe, 0, sizeof g_pe);
         memset(&g_ps, 0, sizeof g_ps); memset(&g_st, 0, sizeof g_st);
         last = now;
@@ -855,6 +857,7 @@ void rollback_init(void)
         AIL_HOOK(AIL_set_stream_playback_rate, 8); AIL_HOOK(AIL_stream_status, 4); AIL_HOOK(AIL_stream_volume, 4);
         AIL_HOOK(AIL_stream_playback_rate, 4); AIL_HOOK(AIL_stream_ms_position, 12);
         g_stream_old = GetEnvironmentVariableA("GTA2_TEST_OLDSTREAMS", v, sizeof v) && v[0] == '1';
+        snd_init();                                      /* soundlog.c: one-shots of predicted ticks played right away, once */
         if (g_stream_old) gl_log("rollback: test: stream calls of predicted ticks are made as before 0.4.67");
         if (!real_AIL_open_stream || !real_AIL_close_stream || !real_AIL_start_stream || !real_AIL_stream_status || !real_AIL_stream_volume ||
             !real_AIL_stream_ms_position || !real_AIL_stream_playback_rate || !real_AIL_set_stream_volume || !real_AIL_set_stream_loop_count ||

@@ -79,6 +79,7 @@ static BOOL g_setting, g_env_off, g_applied;
 static int g_test_car_ang = 720;
 static int g_test_car;               /* test mode: GTA2_TEST_CAR=<car model + 1> spawned next to player 0 at tick 200 */
 static int g_test_car_all;           /* GTA2_TEST_CAR_ALL=1: next to every player */
+static int g_test_aim_all;           /* GTA2_TEST_AIM_ALL=1: the test weapon for every player */
 static int g_test_wanted;               /* test mode: GTA2_TEST_FADE=<points> for player 0 at tick 150 */
 
 static void write_mem(DWORD at, const void *src, size_t n)
@@ -159,10 +160,11 @@ static void before_tick(void)
         BYTE *ped = *(BYTE **)(*(BYTE **)(G_GAME + GAME_PLAYERS) + PL_PED);
         if (ped) *(SHORT *)(ped + PED_WANTED) = (SHORT)g_test_wanted;
     }
-    if (g_test_aim && g_ok == 150 && G_GAME && *(BYTE **)(G_GAME + GAME_PLAYERS)) {
-        BYTE *ped = *(BYTE **)(*(BYTE **)(G_GAME + GAME_PLAYERS) + PL_PED);
+    for (int i = 0; g_test_aim && g_ok == 150 && G_GAME && i < (g_test_aim_all ? G_GAME[GAME_NPLAYERS] : 1) && i < 6; i++) {   /* test: a weapon for player 0 (or all) */
+        BYTE *pl = *(BYTE **)(G_GAME + GAME_PLAYERS + 4 * i);
+        BYTE *ped = pl ? *(BYTE **)(pl + PL_PED) : NULL;
         typedef BYTE (__thiscall *Give_t)(void *, int, int);
-        if (ped) gl_log("gameplay test: weapon %d given: %d", g_test_aim - 1, ((Give_t)0x43E4B0)(ped, g_test_aim - 1, 99));
+        if (ped) gl_log("gameplay test: weapon %d given to player %d: %d", g_test_aim - 1, i, ((Give_t)0x43E4B0)(ped, g_test_aim - 1, 99));
     }
     for (int i = 0; g_test_car && g_ok == 200 && G_GAME && i < (g_test_car_all ? G_GAME[GAME_NPLAYERS] : 1) && i < 6; i++) {   /* test: a car next to player 0 (or all) */
         BYTE *pl = *(BYTE **)(G_GAME + GAME_PLAYERS + 4 * i);
@@ -209,6 +211,7 @@ void gameplay_init(void)
         g_test_wanted = atoi(v);
     if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_AIM", v, sizeof v))
         g_test_aim = atoi(v);
+    g_test_aim_all = g_test_aim && GetEnvironmentVariableA("GTA2_TEST_AIM_ALL", v, sizeof v) && v[0] == '1';
     if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_CAR", v, sizeof v))
         g_test_car = atoi(v);
     g_test_car_all = g_test_car && GetEnvironmentVariableA("GTA2_TEST_CAR_ALL", v, sizeof v) && v[0] == '1';

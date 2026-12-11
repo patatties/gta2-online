@@ -209,6 +209,17 @@ sends, no slot events, no sync probe.
       predicted exactly (lan2, turn + fire keys): lag 60 ~62% -> 84-93% (avg error 1200-1540 -> 170-510),
       lag 120 ~60% -> 79-93% (avg 1680-2450 -> 180-800); host ~62% -> ~97%. GTA2_RB_GUESS=0 old guess, 2 = last
       input as is. Log line "rollback: input guess ..."
+- [x] 0.4.84: Sounds at the right time (soundlog.c): a one-shot 2D sound started in a predicted tick now plays at once on
+      its own mss32 voice (16 extra 2D handles, gta2's own channel is untouched) and is not started again when the
+      confirmed tick reaches it (same entity + sample, a frame or two off or another random variant counts as the
+      same). Predicted again on the next ticks -> still one play. Never confirmed -> it just ends, not cut off.
+      Loops stay on the confirmed tick. Tests (fire, car enter/leave, explosion every 200 ticks, both players):
+      client lag 120: 33 early starts, 32 confirmed and not repeated, 0 started twice, 0 never confirmed (before
+      the dedupe: 43 never confirmed), avg 313 ms earlier (max 361); lag 60: 32/32, avg 185 ms (max 202);
+      host ~38 ms earlier. In sync. GTA2_RB_SOUND=0 off, GTA2_TEST_SNDLOG=1 one line per decision.
+- [ ] Sounds: the 3D sample path (gta2 sets Set3DSound(0), so not used in practice) and streams keep the
+      confirmed-tick timing; an early one-shot that is never confirmed plays to its end (a missed shot can be
+      heard). Not checked by ear (tests run muted)
 - [x] 0.4.55 (Peter: "niet optioneel, schakel hem gewoon in, houd de oude netcode beschikbaar"): rollback is always on,
       no switch in GTA2 Manager. Fallback to the old netcode: "ClassicNetcode"=dword:00000001 in the gta2-online
       section of gta2-settings.ini, or GTA2_ROLLBACK=0 (log: "rollback: off, classic netcode"). The 0.4.50-0.4.53

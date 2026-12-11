@@ -43,7 +43,7 @@ This project contains none of Rockstar's files.
 - **Same game files for everyone:** when you join, your map, style and script files, the car file and `gta2.exe` are compared with the host's (the 1999 CD and Rockstar's later download differ in the Residential scripts). A game that would have gone out of sync is refused with a message naming the files, also when joining a running game.
 - **Alt+Tab during an online game** no longer leaves the game with a half-restored state: losing or getting the window focus, resizing and Alt+Enter are applied to the confirmed game, not to the predicted one.
 - **Game password:** a *Password* field in *Network GTA2* keeps a game (also a public Steam game) to the friends who know it.
-- **Less lag:** every PC reads the keys right before each game tick instead of a whole tick (40 ms) earlier. **Instant controls** (rollback netcode, always on) go further: your own game runs a few ticks ahead with a guess of the other players' keys, so your character and car react at once, also far from the host, and it corrects itself quietly when their real keys arrive (rollback netcode). The match itself stays the same on every PC.
+- **Less lag:** every PC reads the keys right before each game tick instead of a whole tick (40 ms) earlier. **Instant controls** (rollback netcode, always on) go further: your own game runs a few ticks ahead with a guess of the other players' keys, so your character and car react at once, also far from the host, and it corrects itself quietly when their real keys arrive (rollback netcode): other players glide to the right spot instead of jumping, and their shots and explosions are heard right away, once. The match itself stays the same on every PC.
 - **In-game chat:** press T, type, Enter (controller: click the left stick for quick messages).
 - **Scoreboard:** hold Tab (controller: Back) for every player's score, frags, deaths and ping.
 - **Tag without a time limit:** the time each player is "it" now counts in tag games without a time limit too (the original stayed at 0:00, so nobody won).
@@ -120,6 +120,9 @@ and `gta2-settings.ini` stay.
 - GTA2 multiplayer is lockstep: every PC computes the whole game. The host sets the pace: it never waits
   for a slow player (host-paced lockstep, since 0.4.1). On top of that every PC predicts: your own keys show
   at once and the game rolls back quietly when another player's keys differ from its guess (rollback, 0.4.55).
+  Other players are guessed from their last two inputs (steering only if they held it, never a new shot), a
+  correction is spread over two ticks instead of a jump, and their sounds (shots, doors, explosions) play at
+  the predicted moment, once, instead of a round trip late.
   **Back to the old netcode** (no prediction, keys react a round trip later): add `"ClassicNetcode"=dword:00000001`
   under `[HKEY_LOCAL_MACHINE\SOFTWARE\DMA Design Ltd\gta2-online]` in `gta2-settings.ini`, or set the environment
   variable `GTA2_ROLLBACK=0`. Players with and without it can play together.
