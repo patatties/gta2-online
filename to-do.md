@@ -934,8 +934,17 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
 - [x] 0.4.85 cops online: at most 4 stars (police and SWAT, no FBI or army); Peter: no six stars online. Police+0x660
       = 4 in network games with Cops ticked (the game clamps wanted points to it in Ped::AddWanted); single player
       unchanged. Test: LAN -Sync, Cops, GTA2_TEST_WANTED=12000 (hook now clamps like the game): level 4, in sync (map 1).
-- [ ] Desync with Cops on and a wanted player on map 0 / map 4 of the network list (already in 0.4.74): lan2.ps1 -Cops
+- [x] Desync with Cops on and a wanted player on map 0 / map 4 of the network list (0.4.74; solved by the 4-star cap, 0.4.86): lan2.ps1 -Cops
       -Sync, GTA2_TEST_WANTED=12000: DESYNC at frame 800; in sync with GTA2_POLICEFAR=0, without a wanted player, and on
       map 1. Not the rollback (also with GTA2_ROLLBACK=0) and not the three pursuit fixes (also with
       GTA2_TEST_NETCOPS_OLD=1): something in police.c's far placement / aggro code. -RandLog: first different draw at
       tick 706 (an impact, Object::HandleImpactNoSprite, on one machine only); the state differs earlier without rand.
+- [x] 0.4.86 the Cops-on desync found: GTA2 itself is not lockstep-safe at 6 stars (army) in a network game. With all of
+      police.c's patches left out (GTA2_TEST_POLSKIP=511) a 6-star test still desyncs at frame 200; 5 stars and 4 stars stay
+      in sync. The desync of 0.4.74 came from its 6-star cap (the test hook held 12000 points = 6 stars); the 4-star cap
+      of 0.4.85 never lets a network game get there (the game clamps wanted points in Ped::AddWanted). Proof, LAN -Sync,
+      GTA2_TEST_WANTED=12000: maps 0, 1, 4 with Cops on and maps 0, 4 with Cops off all in sync (9 checkpoints each).
+      New test switches: GTA2_TEST_NETSTARS=<1..6> (online cap, default 4), GTA2_TEST_POLSKIP=<bits> (leave police.c
+      parts out: 1 traffic spawner, 2 on-screen test, 4 crew spawns, 8 chase snap, 16 crew count, 32 bus stop,
+      64 aggro view, 128 search range, 256 despawn margin). Never raise the online cap above 5 without finding the
+      army code's machine-dependent input first.

@@ -698,6 +698,7 @@ static void __fastcall despawn_mgr(BYTE *car, void *edx)
    player 2 is held wanted too, and player 1 is let go at that tick (points 0 once): his pursuit (the first) ends
    while player 2's goes on (police wanted level must stay up: the several-wanted-players fix) */
 static int g_test_wanted, g_test_wanted2;
+static int g_net_stars = 4;             /* online star cap (NETCOPS_MAX_STARS); test mode only: GTA2_TEST_NETSTARS=<1..6> */
 
 static void police_tick(void)
 {
@@ -716,7 +717,7 @@ static void police_tick(void)
         BYTE *pl2 = g_test_wanted2 && game && game[GAME_NPLAYERS] > 1 ? *(BYTE **)(game + GAME_PLAYERS + 4) : NULL;
         BYTE *ped2 = pl2 ? *(BYTE **)(pl2 + 0x2C4) : NULL;
         if (ped2 && *(short *)(ped2 + 0x20A) < g_test_wanted) *(short *)(ped2 + 0x20A) = (short)g_test_wanted;
-        if (G_POLICE && G_POLICE[0x660] < 4) G_POLICE[0x660] = 4;   /* network games: the game allows 1 star, cops on 4 (Police+0x660) */
+        if (G_POLICE && G_POLICE[0x660] < g_net_stars) G_POLICE[0x660] = (BYTE)g_net_stars;   /* network games: the game allows 1 star, cops on 4 (Police+0x660) */
         for (int i = 0; G_POLICE && i < 2; i++) {   /* as Ped::AddWanted does (0x435402): never above the cap */
             BYTE *pd = i ? ped2 : ped;
             BYTE cap = G_POLICE[0x660];
@@ -857,7 +858,7 @@ static void __fastcall police_service(BYTE *police, void *edx)
 {
     BOOL on = G_NETGAME && !G_SKIP_POLICE;
     g_netcops = on && !g_netcops_old;
-    if (on && police[POL_MAX_STARS] == 1) police[POL_MAX_STARS] = NETCOPS_MAX_STARS;
+    if (on && police[POL_MAX_STARS] == 1) police[POL_MAX_STARS] = (BYTE)g_net_stars;
     if (on) {
         if (g_netcops) {
             BYTE any = 0;
@@ -929,9 +930,13 @@ void police_init(void)
     }
     if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_WANTED", v, sizeof v))
         g_test_wanted = atoi(v);
+    if (g_test_wanted && GetEnvironmentVariableA("GTA2_TEST_NETSTARS", v, sizeof v) && atoi(v) >= 1 && atoi(v) <= 6) g_net_stars = atoi(v);
     if (g_test_wanted && GetEnvironmentVariableA("GTA2_TEST_WANTED2", v, sizeof v)) g_test_wanted2 = atoi(v);
+    DWORD skip = 0;                     /* test mode only, GTA2_TEST_POLSKIP=<bits>: leave parts out (desync hunting) */
+    if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_POLSKIP", v, sizeof v)) skip = (DWORD)atoi(v);
     if (!ok || !tick_add(police_tick, NULL)) { gl_log("police: not installed (unknown gta2.exe)"); return; }
 
+    if (!(skip & 1)) {
     g_spawn_orig = (Spawn_t)hook_entry(VA_SPAWN_TRAFFIC, spawn_start, sizeof spawn_start, (void *)spawn_traffic, "traffic spawner");
     if (!g_spawn_orig) return;
     for (int i = 0; i < 4; i++) {
@@ -943,11 +948,13 @@ void police_init(void)
     patch_call(VA_SEL_MODEL_1, VA_SEL_MODEL, (void *)sel_model_1, "traffic model (far pass)");
     patch_call(VA_SEL_MODEL_2, VA_SEL_MODEL, (void *)sel_model_2, "traffic model when no cop car (far pass)");
     patch_call(VA_ROADBLOCK_CALL, VA_ROADBLOCK, (void *)roadblock_hook, "roadblock start");
+    }
 
     BYTE jmp[5] = { 0xE9 };
     DWORD rel = (DWORD)(ULONG_PTR)on_screen - (VA_ON_SCREEN + 5);
     memcpy(jmp + 1, &rel, 4);
-    write_code(VA_ON_SCREEN, on_screen_start, jmp, 5, "on screen test");
+    if (!(skip & 2))     write_code(VA_ON_SCREEN, on_screen_start, jmp, 5, "on screen test");
+    if (!(skip & 4)) {
     patch_call(VA_CREW_SPAWN, VA_SPAWN_ROAD_DIR, (void *)crew_spawn, "pursuit crew spawn");
     patch_call(VA_CREW_SPAWN_EMS, VA_SPAWN_ROAD_DIR, (void *)crew_spawn, "ambulance spawn");
     patch_call(VA_FIRE_SPAWN, VA_SPAWN_ROAD_DIR, (void *)crew_spawn, "fire engine spawn");
@@ -955,24 +962,27 @@ void police_init(void)
     patch_call(VA_CALL_COPCAR_2, VA_SPAWN_ROAD_DIR, (void *)crew_spawn, "cop car called by a cop");
     patch_call(VA_GANG_CAR_1, VA_SPAWN_ROAD_DIR, (void *)gang_spawn, "gang car");
     patch_call(VA_GANG_CAR_2, VA_SPAWN_ROAD_DIR, (void *)gang_spawn, "gang car");
+    }
+    if (!(skip & 8)) {
     patch_call(VA_SNAP_CALL, VA_SNAP, (void *)snap_car, "chase snap");
     patch_call(VA_SNAP_SEEN_CALL, VA_IN_ANY_BOUNDS, (void *)snap_seen, "chase snap only unseen");
+    }
     static const BYTE timer_mov[] = { 0x66, 0xC7, 0x41, 0x34, 0x64, 0x00 }, crews_mov[] = { 0xC6, 0x46, 0x71, 0x02 };
     DWORD old;
-    if (!memcmp((void *)(VA_SNAP_TIMER_IMM - 4), timer_mov, sizeof timer_mov) &&
+    if (!(skip & 8) && !memcmp((void *)(VA_SNAP_TIMER_IMM - 4), timer_mov, sizeof timer_mov) &&
         VirtualProtect((void *)VA_SNAP_TIMER_IMM, 2, PAGE_EXECUTE_READWRITE, &old))
         g_snap_imm = (WORD *)VA_SNAP_TIMER_IMM;
-    if (!memcmp((void *)(VA_CREWS_3_IMM - 3), crews_mov, sizeof crews_mov) && !memcmp((void *)(VA_CREWS_4_IMM - 3), crews_mov, sizeof crews_mov) &&
+    if (!(skip & 16) && !memcmp((void *)(VA_CREWS_3_IMM - 3), crews_mov, sizeof crews_mov) && !memcmp((void *)(VA_CREWS_4_IMM - 3), crews_mov, sizeof crews_mov) &&
         VirtualProtect((void *)VA_CREWS_3_IMM, VA_CREWS_4_IMM - VA_CREWS_3_IMM + 1, PAGE_EXECUTE_READWRITE, &old)) {
         g_crews_imm[0] = (BYTE *)VA_CREWS_3_IMM;
         g_crews_imm[1] = (BYTE *)VA_CREWS_4_IMM;
     }
-    patch_call(VA_BUS_STOP_CALL, VA_BUS_STOP, (void *)bus_stop, "bus stop");
+    if (!(skip & 32))     patch_call(VA_BUS_STOP_CALL, VA_BUS_STOP, (void *)bus_stop, "bus stop");
     static const DWORD aggro[] = VA_AGGRO_CALLS;
-    for (int i = 0; i < 4; i++) patch_call(aggro[i], VA_IN_VIEW, (void *)aggro_in_view, "police aggro view");
-    g_find_orig = (FindTarget_t)hook_entry(VA_FIND_TARGET, find_start, sizeof find_start, (void *)find_target, "police search range");
+    if (!(skip & 64))     for (int i = 0; i < 4; i++) patch_call(aggro[i], VA_IN_VIEW, (void *)aggro_in_view, "police aggro view");
+    if (!(skip & 128))     g_find_orig = (FindTarget_t)hook_entry(VA_FIND_TARGET, find_start, sizeof find_start, (void *)find_target, "police search range");
 
-    g_despawn_orig = (ThisVoid_t)hook_entry(VA_DESPAWN_MGR, despawn_start, sizeof despawn_start, (void *)despawn_mgr, "despawn margin");
+    if (!(skip & 256))     g_despawn_orig = (ThisVoid_t)hook_entry(VA_DESPAWN_MGR, despawn_start, sizeof despawn_start, (void *)despawn_mgr, "despawn margin");
     if (g_despawn_orig) {
         BYTE repl[5] = { 0xA1 };
         LONG *p = &g_seen_margin;
