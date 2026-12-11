@@ -694,8 +694,10 @@ static void __fastcall despawn_mgr(BYTE *car, void *edx)
 }
 
 /* test mode only (GTA2_TEST=1, GTA2_TEST_WANTED=<points>, 600 = 1 star .. 12000 = 6): player 1 keeps at least
-   these wanted points, to see the police arrive in a background test */
-static int g_test_wanted;
+   these wanted points, to see the police arrive in a background test. GTA2_TEST_WANTED2=<tick> (network games):
+   player 2 is held wanted too, and player 1 is let go at that tick (points 0 once): his pursuit (the first) ends
+   while player 2's goes on (police wanted level must stay up: the several-wanted-players fix) */
+static int g_test_wanted, g_test_wanted2;
 
 static void police_tick(void)
 {
@@ -707,11 +709,18 @@ static void police_tick(void)
     if (g_test_wanted) {
         BYTE *game = *(BYTE **)0x5EB4FC, *pl = game ? *(BYTE **)(game + GAME_PLAYERS) : NULL;
         BYTE *ped = pl ? *(BYTE **)(pl + 0x2C4) : NULL;
-        if (ped && *(short *)(ped + 0x20A) < g_test_wanted) *(short *)(ped + 0x20A) = (short)g_test_wanted;
+        static DWORD t RB_STATE;        /* rollback state: the same ticks on every machine */
+        BOOL let_go = g_test_wanted2 && t >= (DWORD)g_test_wanted2;
+        if (g_test_wanted2 && t == (DWORD)g_test_wanted2 && ped) *(short *)(ped + 0x20A) = 0;
+        if (ped && !let_go && *(short *)(ped + 0x20A) < g_test_wanted) *(short *)(ped + 0x20A) = (short)g_test_wanted;
+        BYTE *pl2 = g_test_wanted2 && game && game[GAME_NPLAYERS] > 1 ? *(BYTE **)(game + GAME_PLAYERS + 4) : NULL;
+        BYTE *ped2 = pl2 ? *(BYTE **)(pl2 + 0x2C4) : NULL;
+        if (ped2 && *(short *)(ped2 + 0x20A) < g_test_wanted) *(short *)(ped2 + 0x20A) = (short)g_test_wanted;
         if (G_POLICE && G_POLICE[0x660] < 6) G_POLICE[0x660] = 6;   /* network games: the game allows 1 star (Police+0x660) */
-        static DWORD t;
-        if (ped && G_POLICE && ++t % 50 == 1)   /* Police::RegisterCriminal (0x4A9D60): a pursuit for these points */
-            ((void (__fastcall *)(void *, void *, void *))0x4A9D60)(G_POLICE, NULL, ped);
+        if (G_POLICE && ++t % 50 == 1) {   /* Police::RegisterCriminal (0x4A9D60): a pursuit for these points */
+            if (ped && !let_go) ((void (__fastcall *)(void *, void *, void *))0x4A9D60)(G_POLICE, NULL, ped);
+            if (ped2) ((void (__fastcall *)(void *, void *, void *))0x4A9D60)(G_POLICE, NULL, ped2);
+        }
     }
     static DWORD n, logged_far, logged_rb, logged_crew;
     static BOOL checked;
@@ -725,6 +734,11 @@ static void police_tick(void)
         BYTE *game = game_ptr(), *pl = game ? *(BYTE **)(game + GAME_PLAYERS) : NULL;
         BYTE *ped = pl ? *(BYTE **)(pl + 0x2C4) : NULL;
         gl_log("police: test: player 1 ped %p, wanted points %d, police wanted level %d, max stars %d, police skipped %d", ped, ped ? *(short *)(ped + 0x20A) : -1, wanted_level(), G_POLICE ? G_POLICE[0x660] : -1, G_SKIP_POLICE);
+        if (g_test_wanted2 && G_POLICE) {
+            BYTE *t = G_POLICE + 0x464;
+            gl_log("police: test: pursuits (criminal, wanted level, state): %p %d %d | %p %d %d | %p %d %d", *(void **)t, *(int *)(t + 4), *(int *)(t + 8),
+                   *(void **)(t + 0x7C), *(int *)(t + 0x7C + 4), *(int *)(t + 0x7C + 8), *(void **)(t + 2 * 0x7C), *(int *)(t + 2 * 0x7C + 4), *(int *)(t + 2 * 0x7C + 8));
+        }
     }
     if (n == 300) {                      /* the cameras are in place by now */
         BYTE *game = game_ptr(), *p = game ? *(BYTE **)(game + GAME_PLAYERS) : NULL;
@@ -742,6 +756,134 @@ static void police_tick(void)
     }
 }
 
+/* ---------------------------------------------------------------- police in network games
+ *
+ * GTA2's host lobby has a "Cops" check box (network setting "police", off by default; it travels to every
+ * machine in the session's group data, and the game sets bSkip_police 0x5EAD5E from it at the start). With it
+ * on, the original game allows one star and its Police object follows several wanted players badly (gta2.exe
+ * 9.6f, Police at 0x66B7A0, four pursuit targets of 0x7C bytes at +0x464):
+ *   - Police::UpdatePursuitTargets (0x4AA030) stops at the first empty target: once the first wanted player's
+ *     pursuit ended, the others were no longer updated (no new crews, no escalation, no end);
+ *   - the pursuit timer (0x4A9E80, called at 0x4AEFC0) only counts down the first target: another player's
+ *     pursuit never went to "searching", so his stars never timed out;
+ *   - the "have criminals" flag (0x66B7A4) is set to 1 when a pursuit starts and decremented when one ends: with
+ *     two pursuits the end of one stopped all police work until the next crime.
+ * Network games with cops on get the three fixed, and up to six stars like single player (Police+0x660, the
+ * constructor sets 1 in network games). Everything is decided from game state in Police::Service itself, so
+ * every machine does the same; with cops off (or in single player) the original code runs unchanged. */
+#define VA_POL_SERVICE    0x4AEF70   /* void Police::Service(), thiscall: starts with mov al,[0x66B7A4] */
+#define VA_TARGETS_ENTRY  0x4AA04E   /* UpdatePursuitTargets: je 0x4AA6B7 (first target empty: return) */
+#define VA_TARGETS_TAIL   0x4AA68E   /* cmp dword [esi],0; jne 0x4AA056 (next target, the loop's end) */
+#define VA_TIMER_CALL     0x4AEFC0   /* Police::Service: call the first target's timer */
+#define VA_TIMER          0x4A9E80
+#define VA_PED_ACTIVE     0x433B40   /* bool __thiscall Ped::IsActive */
+#define VA_PED_DEAD       0x403B60   /* bool __thiscall Ped::IsDead */
+#define G_HAVE_CRIMINALS  (*(volatile BYTE *)0x66B7A4)
+#define POL_TARGETS       0x464
+#define TGT_SIZE          0x7C
+#define N_TARGETS         4
+#define POL_MAX_STARS     0x660
+
+static ThisVoid_t g_service_orig;
+BYTE g_netcops;                            /* this Police::Service call: network game with cops on (game state) */
+DWORD g_va_targets_top = 0x4AA056, g_va_targets_exit = 0x4AA697, g_va_targets_ret = 0x4AA6B7;
+
+/* at VA_TARGETS_TAIL (jmp here): with cops in a network game, skip empty targets instead of stopping there.
+   idx byte at [esp+18h], esi = the target. */
+__attribute__((naked)) void netcops_targets_tail(void)
+{
+    __asm__ volatile(
+        "cmpb $0, _g_netcops\n\t"
+        "je 2f\n"
+        "1:\n\t"
+        "cmpl $0, (%esi)\n\t"
+        "jne 3f\n"
+        "4:\n\t"
+        "movb 0x18(%esp), %al\n\t"
+        "incb %al\n\t"
+        "cmpb $4, %al\n\t"
+        "jae 5f\n\t"
+        "movb %al, 0x18(%esp)\n\t"
+        "addl $0x7C, %esi\n\t"
+        "jmp 1b\n"
+        "2:\n\t"
+        "cmpl $0, (%esi)\n\t"
+        "jne 3f\n"
+        "5:\n\t"
+        "jmp *_g_va_targets_exit\n"
+        "3:\n\t"
+        "jmp *_g_va_targets_top\n\t"
+        /* at VA_TARGETS_ENTRY (je here): the first target is empty. Original: return; cops: look at the next ones
+           (the loop body expects ebp and edi pushed). */
+        ".globl _netcops_targets_entry\n"
+        "_netcops_targets_entry:\n\t"
+        "cmpb $0, _g_netcops\n\t"
+        "jne 6f\n\t"
+        "jmp *_g_va_targets_ret\n"
+        "6:\n\t"
+        "pushl %ebp\n\t"
+        "pushl %edi\n\t"
+        "jmp 4b\n\t");
+}
+void netcops_targets_entry(void);
+
+typedef BYTE (__fastcall *PedBool_t)(void *ped, void *edx);
+
+/* every target's timer, as the game does for the first one */
+static void __fastcall pursuit_timers(BYTE *police, void *edx)
+{
+    if (!g_netcops) { ((ThisVoid_t)VA_TIMER)(police, edx); return; }
+    for (int i = 0; i < N_TARGETS; i++) {
+        BYTE *t = police + POL_TARGETS + i * TGT_SIZE, *ped = *(BYTE **)t;
+        if (!ped) continue;
+        if (!((PedBool_t)VA_PED_ACTIVE)(ped, NULL) || ((PedBool_t)VA_PED_DEAD)(ped, NULL)) { *(int *)(t + 8) = 4; continue; }
+        WORD *timer = (WORD *)(t + 0xC);
+        if (*timer) (*timer)--;
+        if (*(int *)(t + 8) == 3 && !*timer) *(int *)(t + 8) = 5;
+    }
+}
+
+static DWORD g_netcops_ticks;              /* log only */
+static BOOL g_netcops_old;                 /* test mode only, GTA2_TEST_NETCOPS_OLD=1: the game's own pursuit code (A/B) */
+static void __fastcall police_service(BYTE *police, void *edx)
+{
+    BOOL on = G_NETGAME && !G_SKIP_POLICE;
+    g_netcops = on && !g_netcops_old;
+    if (on && police[POL_MAX_STARS] == 1) police[POL_MAX_STARS] = 6;
+    if (on) {
+        if (g_netcops) {
+            BYTE any = 0;
+            for (int i = 0; i < N_TARGETS; i++) if (*(void **)(police + POL_TARGETS + i * TGT_SIZE)) any = 1;
+            G_HAVE_CRIMINALS = any;
+        }
+        if (g_netcops_ticks++ == 0) gl_log("police: network game with cops: up to 6 stars, every wanted player followed");
+    }
+    g_service_orig(police, edx);
+}
+
+static void netcops_init(void)
+{
+    char v[8];
+    g_netcops_old = GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' &&
+                    GetEnvironmentVariableA("GTA2_TEST_NETCOPS_OLD", v, sizeof v) && v[0] == '1';
+    static const BYTE service_start[] = { 0xA0, 0xA4, 0xB7, 0x66, 0x00 };         /* mov al,[66B7A4h] */
+    static const BYTE entry_je[] = { 0x0F, 0x84, 0x63, 0x06, 0x00, 0x00 };          /* je 0x4AA6B7 */
+    static const BYTE tail[] = { 0x83, 0x3E, 0x00, 0x0F, 0x85, 0xBF, 0xF9, 0xFF, 0xFF };   /* cmp [esi],0; jne 0x4AA056 */
+    BYTE *c = (BYTE *)VA_TIMER_CALL;
+    if (memcmp((void *)VA_TARGETS_ENTRY, entry_je, sizeof entry_je) || memcmp((void *)VA_TARGETS_TAIL, tail, sizeof tail) ||
+        c[0] != 0xE8 || VA_TIMER_CALL + 5 + *(LONG *)(c + 1) != VA_TIMER) { gl_log("police: network cops fixes not installed (bytes differ)"); return; }
+    g_service_orig = (ThisVoid_t)hook_entry(VA_POL_SERVICE, service_start, sizeof service_start, (void *)police_service, "police service");
+    if (!g_service_orig) return;
+    BYTE je[6] = { 0x0F, 0x84 }, jmp[9] = { 0xE9, 0, 0, 0, 0, 0x90, 0x90, 0x90, 0x90 };
+    DWORD rel = (DWORD)(ULONG_PTR)netcops_targets_entry - (VA_TARGETS_ENTRY + 6);
+    memcpy(je + 2, &rel, 4);
+    write_code(VA_TARGETS_ENTRY, entry_je, je, 6, "pursuit targets entry");
+    rel = (DWORD)(ULONG_PTR)netcops_targets_tail - (VA_TARGETS_TAIL + 5);
+    memcpy(jmp + 1, &rel, 4);
+    write_code(VA_TARGETS_TAIL, tail, jmp, 9, "pursuit targets loop");
+    patch_call(VA_TIMER_CALL, VA_TIMER, (void *)pursuit_timers, "pursuit timers");
+}
+
 /* ---------------------------------------------------------------- setup */
 
 void police_init(void)
@@ -750,6 +892,7 @@ void police_init(void)
     GetModuleFileNameA(NULL, exe, sizeof exe);
     const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
     if (_stricmp(base, "gta2.exe")) return;
+    netcops_init();                     /* network games with cops (independent of the far spawns) */
     if (GetEnvironmentVariableA("GTA2_POLICEFAR", v, sizeof v) && v[0] == '0') { gl_log("police: far spawns off (GTA2_POLICEFAR=0)"); return; }
 
     /* every patched place must hold what is expected, else nothing is patched */
@@ -778,6 +921,7 @@ void police_init(void)
     }
     if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_WANTED", v, sizeof v))
         g_test_wanted = atoi(v);
+    if (g_test_wanted && GetEnvironmentVariableA("GTA2_TEST_WANTED2", v, sizeof v)) g_test_wanted2 = atoi(v);
     if (!ok || !tick_add(police_tick, NULL)) { gl_log("police: not installed (unknown gta2.exe)"); return; }
 
     g_spawn_orig = (Spawn_t)hook_entry(VA_SPAWN_TRAFFIC, spawn_start, sizeof spawn_start, (void *)spawn_traffic, "traffic spawner");

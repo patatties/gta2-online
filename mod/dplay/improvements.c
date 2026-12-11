@@ -85,6 +85,7 @@ static const Row g_rows[] = {
     { "Start with any number of players", "No waiting for a full map: start with whoever is there, from 1 to 6 players.", NULL },
     { "In-game chat", "Talk to the other players while you play: press T, type, Enter. With a controller: click the left stick for quick messages.", NULL },
     { "Player names", "Every player's name floats above their character, at a size you can read, and a legendary criminal is your name until you pick your own.", NULL },
+    { "Cops online", "Tick \"Cops\" in the host lobby and the police join the game: every wanted player gets chased, up to six stars, just like in single player.", NULL },
     { "Password-protected games", "Set a password and only your friends get in.", NULL },
     { "LAN parties", "Games on the local network show up by themselves.", NULL },
 

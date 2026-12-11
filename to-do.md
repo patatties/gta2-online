@@ -776,3 +776,16 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       Test: `gta2.ps1 cmd -Id 0x1001C` sends WM_ACTIVATEAPP(FALSE) (0x2001C = back). LAN -Sync test with the joiner
       holding Up: its player stops at the focus loss, in sync for 13 checkpoints.
 - [ ] Test point for the user (0.4.73): hold a key (e.g. walk), Alt+Tab away, let go, come back: the player stands still
+- [x] 0.4.74 cops in network games (coordinator, from the reG2 research; Peter: "pak ze allemaal"): GTA2's own host
+      lobby already has a "Cops" check box (network setting "police", off by default, sent to every machine with the
+      game settings; the game sets bSkip_police 0x5EAD5E from it). With it on, police.c now gives network games up to
+      six stars (Police+0x660; the original allowed one) and fixes three bugs with several wanted players (ideas from
+      reG2's Police.cpp, own code): UpdatePursuitTargets 0x4AA030 stopped at the first empty pursuit (others no longer
+      updated), the pursuit timer 0x4A9E80 only counted down the first pursuit (stars of the others never timed out),
+      the "have criminals" flag 0x66B7A4 was decremented per ended pursuit (all police work stopped while another
+      pursuit went on). All decided in Police::Service from game state; with cops off or in single player the
+      original code runs. Tests (LAN, -Sync): cops on + GTA2_TEST_WANTED: 3 stars, cops around the player, far patrol
+      cars / roadblocks, in sync 14 checkpoints; two wanted players (GTA2_TEST_WANTED2=<tick>): in sync; cops off: police
+      skipped, in sync; single player police unchanged. lan2.ps1 -Cops ticks the box (starts unticked).
+- [ ] Test point for the user (0.4.74): host a network game with "Cops" ticked, get wanted with two players at once:
+      both get chased, stars fade, no desync. Is six stars online fun, or should the host choose the most stars?
