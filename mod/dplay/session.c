@@ -18,7 +18,8 @@ enum { M_QUERY = 1, M_INFO, M_JOIN, M_JOIN_OK, M_JOIN_FAIL, M_ADD, M_DEL, M_DATA
        M_APP, M_CHAT, M_BYE, M_HANDOVER, M_SLOT,     /* M_SLOT: dynamic player slots, see "dynamic slots" */
        M_RECS, M_PROGRESS,                           /* drop-in: batched recording feed; the joiner's catch-up frame */
        M_INPUT, M_PACE,                              /* host-paced lockstep: a client's input; the game's mode */
-       M_GCHAT };                                    /* in-game chat line (chat.c), never part of a frame */
+       M_GCHAT,                                      /* in-game chat line (chat.c), never part of a frame */
+       M_PING, M_PONG, M_PINGS };                    /* ping: host -> client, its echo, the host's table (scoreboard) */
 
 /* ---------------------------------------------------------------- state */
 
@@ -78,6 +79,7 @@ static struct {
     BOOL async; DWORD last_query; GUID query_app;
     HANDLE join_event; HRESULT join_result;
     WCHAR join_ver[24];               /* joiner: the host's version when it refused us for another version */
+    WCHAR join_data[200];             /* joiner: the game files that differ from the host's when it refused us for them */
     WCHAR map[64], mode[32];          /* host: map and game type in GTA2's host dialog (lobby browser) */
 } S;
 
@@ -387,6 +389,75 @@ static DWORD hp_heard(int idx);
 static void hp_forget(int idx);
 static void pace_restore(void);
 
+/* ---------------------------------------------------------------- ping (scoreboard.c)
+ *
+ * Beside the lockstep, never in a frame: once a second, while a game runs, the host sends every connection an
+ * M_PING with its clock, the client echoes it at once (M_PONG) and the host keeps the round trip per connection
+ * (smoothed). The host then sends everyone its table, player id -> ms (0: the host itself, -2: an open slot,
+ * -1: not measured yet), so every machine shows every player's ping to the host. */
+#define MAX_PINGS 24
+static struct { DPID id; int ms; } g_ping[MAX_PINGS];
+static int g_nping;
+static int g_rtt[NPEERS];                     /* host: smoothed round trip per connection, ms + 1 (0 = none yet) */
+static DWORD g_ping_at;
+
+static void pings_read(RBuf *r)
+{
+    DWORD n = r_u32(r);
+    if (n > MAX_PINGS) n = MAX_PINGS;
+    int k = 0;
+    for (DWORD i = 0; i < n && !r->bad; i++) {
+        DPID id = r_u32(r); int ms = (int)r_u32(r);
+        if (!r->bad) { g_ping[k].id = id; g_ping[k].ms = ms; k++; }
+    }
+    g_nping = k;
+}
+
+static void ping_pong(int peer, DWORD sent)
+{
+    DWORD rtt = GetTickCount() - sent;
+    if (peer < 0 || peer >= NPEERS || rtt > 60000) return;
+    g_rtt[peer] = g_rtt[peer] ? (int)(((DWORD)(g_rtt[peer] - 1) * 3 + rtt) / 4) + 1 : (int)rtt + 1;
+}
+
+static void ping_host_tick(void)              /* host, network thread, lock held */
+{
+    DWORD now = GetTickCount();
+    if (now - g_ping_at < 1000) return;
+    g_ping_at = now;
+    WBuf b = w_begin(M_PING); w_u32(&b, now);
+    for (int p = 0; p < NPEERS; p++) if (S.peer_machine[p]) net_send(p, b.p, b.n);
+    free(b.p);
+    int k = 0;
+    for (int i = 0; i < S.nent && k < MAX_PINGS; i++) {
+        Ent *e = S.ent[i];
+        if (e->group) continue;
+        WORD m = (WORD)(e->id >> 16);
+        int ms = -1;
+        if (m == S.machine) ms = 0;
+        else {
+            for (int p = 0; p < NPEERS; p++) if (S.peer_machine[p] == m && g_rtt[p]) { ms = g_rtt[p] - 1; break; }
+            if (ms < 0 && m >= BOT_MACHINE && m < BOT_MACHINE + MAX_BOTS) ms = -2;
+        }
+        g_ping[k].id = e->id; g_ping[k].ms = ms; k++;
+    }
+    g_nping = k;
+    b = w_begin(M_PINGS); w_u32(&b, (DWORD)k);
+    for (int i = 0; i < k; i++) { w_u32(&b, g_ping[i].id); w_u32(&b, (DWORD)g_ping[i].ms); }
+    send_out(&b, -1); free(b.p);
+}
+
+/* scoreboard.c: the ping of GTA2's player number idx in ms; 0 for the host, -2 an open slot, -1 unknown */
+int ses_ping_of_index(int idx)
+{
+    int ms = -1;
+    if (!g_init) return -1;
+    EnterCriticalSection(&S.lock);
+    for (int i = 0; i < g_nping; i++) if (slots_index_of(g_ping[i].id) == idx) { ms = g_ping[i].ms; break; }
+    LeaveCriticalSection(&S.lock);
+    return ms;
+}
+
 static void bcast_desc_update(void)
 {
     if (!S.host) return;
@@ -524,6 +595,16 @@ static void apply(BYTE type, RBuf *r, int from_peer)
         free(name); free(text);
         break;
     }
+    case M_PING: {                            /* client: the host's ping, echoed at once */
+        DWORD t = r_u32(r);
+        if (r->bad || S.host) break;
+        WBuf b = w_begin(M_PONG); w_u32(&b, t);
+        send_out(&b, -1); free(b.p);
+        break;
+    }
+    case M_PINGS:                             /* client: the host's ping table */
+        if (!S.host) pings_read(r);
+        break;
     case M_PACE:                              /* client: the host's mode for this game */
         g_pace = r_u32(r) != 0;
         if (!r->bad) gl_log("pace: %s", g_pace ? "host-paced lockstep (the host makes every place's input, nobody waits for the slowest)" : "classic lockstep");
@@ -693,7 +774,61 @@ static void ver_refuse_msg(const WCHAR *game, const WCHAR *host_ver)
     passui_notice(L"Other version", text);
 }
 
-/* joiner: JOIN for game `inst` with password `pw` (only its hash goes out) and our version */
+/* ---------------------------------------------------------------- game file check (datacheck.c)
+ *
+ * The same map, style, script, car file and gta2.exe on every machine, or the lockstep game goes out of sync
+ * (the 1999 CD and the free download differ in the Residential scripts). After the version (same version on both
+ * sides from here on): a JOIN ends with DATA_TAG + the joiner's table (file id, CRC); the host refuses a joiner
+ * who has a file of the same name with other contents with DPERR_ACCESSDENIED, followed by its version (the same)
+ * and DATA_TAG + the names of the files that differ. Checked before the password and any slot: drop-in too. */
+
+#define DATA_TAG 0x31544144u                   /* "DAT1" */
+
+static void data_write(WBuf *b)
+{
+    const DataFile *f;
+    int n = datacheck_table(&f);
+    w_u32(b, DATA_TAG); w_u32(b, (DWORD)n);
+    for (int i = 0; i < n; i++) { w_u32(b, f[i].id); w_u32(b, f[i].crc); }
+}
+
+/* host: the joiner's table against ours; the names of the files that differ into diff ("" = none), returns how many */
+static int data_compare(RBuf *r, WCHAR *diff, int count)
+{
+    diff[0] = 0;
+    if (r->bad || r->at + 8 > r->n || r_u32(r) != DATA_TAG) { gl_log("session: join without a game file table: not checked"); return 0; }
+    DWORD n = r_u32(r);
+    const DataFile *f;
+    int mine = datacheck_table(&f), nd = 0;
+    for (DWORD i = 0; i < n && !r->bad; i++) {
+        DWORD id = r_u32(r), crc = r_u32(r);
+        if (r->bad) break;
+        for (int k = 0; k < mine; k++) {
+            if (f[k].id != id || f[k].crc == crc) continue;
+            int len = (int)wcslen(diff);
+            if (nd < 6) _snwprintf(diff + len, count - len, L"%ls%hs", nd ? L", " : L"", f[k].name);
+            else if (nd == 6) _snwprintf(diff + len, count - len, L", ...");
+            diff[count - 1] = 0;
+            nd++;
+            gl_log("session: join: the joiner's %s is not ours (crc %08lX, ours %08lX)", f[k].name, (unsigned long)crc, (unsigned long)f[k].crc);
+        }
+    }
+    return nd;
+}
+
+/* joiner: the host refused us for these game files */
+static void data_refuse_msg(const WCHAR *game, const WCHAR *files)
+{
+    WCHAR text[700];
+    _snwprintf(text, 700, L"Your GTA2 files are not the same as those of \"%.40ls\":\n%ls\n\n"
+               L"Everyone in a game needs the same game files, or the game goes out of sync. The CD version and Rockstar's free "
+               L"download differ in the Residential multiplayer scripts; a changed map, script or car file does this too.", game, files);
+    text[699] = 0;
+    gl_log("session: join: our game files differ from those of '%ls' (%ls): not joined", game, files);
+    passui_notice(L"Different game files", text);
+}
+
+/* joiner: JOIN for game `inst` with password `pw` (only its hash goes out), our version and our game file table */
 static void pass_join_msg(WBuf *b, const GUID *inst, const WCHAR *pw)
 {
     BYTE hash[32];
@@ -702,6 +837,7 @@ static void pass_join_msg(WBuf *b, const GUID *inst, const WCHAR *pw)
     if (pw && pw[0] && pass_hash(inst, pw, hash)) w_blob(b, hash, 32);
     else w_blob(b, NULL, 0);                   /* no hash: an empty one, so the version can follow */
     ver_write(b);
+    if (my_version()[0]) data_write(b);        /* (test: a version before the version check sends neither) */
 }
 
 /* ---------------------------------------------------------------- transport callbacks (net thread) */
@@ -942,11 +1078,16 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
             BYTE *hash = !r.bad && r.at < r.n ? r_blob(&r, &hn) : NULL;   /* password hash (empty: none) */
             WCHAR jver[24];
             ver_read(&r, jver, 24);                    /* the joiner's mod version, "" = before the version check */
+            WCHAR jdiff[200] = L"";                    /* the joiner's game files that are not ours */
             HRESULT fail = DP_OK;
             if (!S.open || !IsEqualGUID(&inst, &S.desc.guidInstance)) fail = DPERR_NOSESSIONS;
             else if (ver_other(jver)) {                /* checked before the password and any slot: drop-in too */
                 fail = DPERR_ACCESSDENIED;
                 gl_log("session: join refused: the joiner runs gta2-online %ls, this game %ls", jver[0] ? jver : L"(older, no version)", my_version());
+            }
+            else if (data_compare(&r, jdiff, 200)) {   /* other game files: the game would go out of sync */
+                fail = DPERR_ACCESSDENIED;
+                gl_log("session: join refused: the joiner's game files differ from ours (%ls)", jdiff);
             }
             else if (!pass_join_ok(hash, hn, pass)) fail = DPERR_INVALIDPASSWORD;   /* checked before any slot: drop-in too */
             else if (S.desc.dwFlags & (DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED)) fail = DPERR_NONEWPLAYERS;
@@ -959,6 +1100,7 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
             } else if (fail) {
                 WBuf b = w_begin(M_JOIN_FAIL); w_u32(&b, (DWORD)fail);
                 if (fail == DPERR_ACCESSDENIED) ver_write(&b);   /* our version, for the joiner's message */
+                if (fail == DPERR_ACCESSDENIED && jdiff[0]) { w_u32(&b, DATA_TAG); w_wstr(&b, jdiff); }   /* same version, other files */
                 net_send(peer, b.p, b.n); free(b.p);
                 gl_log("session: join refused (%lX)", (DWORD)fail);
             } else {
@@ -981,6 +1123,12 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
             if (type == M_INPUT) {                          /* host-paced: a client's input for its next frames */
                 DWORD f = r_u32(&r), v = r_u32(&r), target = r.at + 4 <= r.n ? r_u32(&r) : 0;   /* target: rollback.c clients */
                 if (!r.bad) hp_on_input(peer, f, v, target);
+                LeaveCriticalSection(&S.lock);
+                return;
+            }
+            if (type == M_PONG) {                           /* a client's echo of our ping */
+                DWORD t = r_u32(&r);
+                if (!r.bad) ping_pong(peer, t);
                 LeaveCriticalSection(&S.lock);
                 return;
             }
@@ -1036,6 +1184,12 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
         } else if (type == M_JOIN_FAIL) {
             S.join_result = (HRESULT)r_u32(&r);
             ver_read(&r, S.join_ver, 24);             /* refused for another version: the host's */
+            S.join_data[0] = 0;                       /* refused for other game files: which */
+            if (!r.bad && r.at + 4 <= r.n && r_u32(&r) == DATA_TAG) {
+                WCHAR *d = r_wstr(&r);
+                if (d && !r.bad) lstrcpynW(S.join_data, d, 200);
+                free(d);
+            }
             SetEvent(S.join_event);
         } else apply(type, &r, peer);
     }
@@ -1048,6 +1202,7 @@ void net_on_peer_lost(int peer)
     if (S.host && S.peer_machine[peer]) {
         WORD m = S.peer_machine[peer];
         S.peer_machine[peer] = 0;
+        g_rtt[peer] = 0;
         gl_log("session: machine %u left", m);
         BOOL slot_back = FALSE;
         for (int k = 0; k < g_nbots; k++)              /* a drop-in joiner that left before playing: slot is open again */
@@ -1079,7 +1234,7 @@ void net_on_peer_lost(int peer)
 void net_on_tick(void)
 {
     EnterCriticalSection(&S.lock);
-    if (S.host && S.open && g_started) { dropin_pump(); dyn_watchdog(); }
+    if (S.host && S.open && g_started) { dropin_pump(); dyn_watchdog(); ping_host_tick(); }
     if (!S.host && S.open && g_dropin) dropin_joiner_tick();
     if (S.async && GetTickCount() - S.last_query > 1000) {
         S.last_query = GetTickCount();
@@ -1093,6 +1248,7 @@ void net_on_tick(void)
 
 static BOOL start_net(void)
 {
+    datacheck_start();                        /* a network game is coming: hash the game files meanwhile */
     if (!S.net) S.net = g_steam ? steam_start() : net_lan_start();
     return S.net;
 }
@@ -1205,7 +1361,7 @@ HRESULT ses_Open(BOOL w, DPSESSIONDESC2 *sd, DWORD flags)
 }
 
 /* joiner: one JOIN to the host of f, with password pw (NULL/"" = none) */
-static HRESULT join_once(const Found *f, const WCHAR *pw, WCHAR host_ver[24])
+static HRESULT join_once(const Found *f, const WCHAR *pw, WCHAR host_ver[24], WCHAR host_data[200])
 {
     int peer = f->sid ? steam_connect(f->sid) : net_connect(f->ip, f->port);
     if (peer < 0) return DPERR_NOCONNECTION;
@@ -1213,7 +1369,7 @@ static HRESULT join_once(const Found *f, const WCHAR *pw, WCHAR host_ver[24])
     S.host = FALSE; S.host_peer = peer; S.open = TRUE;
     ResetEvent(S.join_event);
     S.join_result = DPERR_TIMEOUT;
-    S.join_ver[0] = 0;
+    S.join_ver[0] = 0; S.join_data[0] = 0;
     WBuf b = w_begin(M_JOIN); pass_join_msg(&b, &f->desc.guidInstance, pw);
     net_send(peer, b.p, b.n); free(b.p);
     LeaveCriticalSection(&S.lock);
@@ -1221,6 +1377,7 @@ static HRESULT join_once(const Found *f, const WCHAR *pw, WCHAR host_ver[24])
     EnterCriticalSection(&S.lock);
     HRESULT r = S.join_result;
     lstrcpynW(host_ver, r == DPERR_ACCESSDENIED ? S.join_ver : L"", 24);
+    lstrcpynW(host_data, r == DPERR_ACCESSDENIED ? S.join_data : L"", 200);
     if (r != DP_OK) { S.open = FALSE; net_close_peer(peer); S.host_peer = -1; }
     else gl_log("session: joined '%ls' as machine %u, %d players/groups", S.name, S.machine, S.nent);
     LeaveCriticalSection(&S.lock);
@@ -1239,8 +1396,13 @@ static HRESULT pass_join(const Found *f, const WCHAR *app_pw)
             SecureZeroMemory(pw, sizeof pw);
             return DPERR_USERCANCEL;
         }
-        WCHAR host_ver[24];
-        HRESULT r = join_once(f, pw, host_ver);
+        WCHAR host_ver[24], host_data[200];
+        HRESULT r = join_once(f, pw, host_ver, host_data);
+        if (r == DPERR_ACCESSDENIED && host_data[0]) {  /* same version, but our game files are not the host's */
+            SecureZeroMemory(pw, sizeof pw);
+            data_refuse_msg(f->name, host_data);
+            return DPERR_USERCANCEL;
+        }
         if (r == DPERR_ACCESSDENIED && host_ver[0]) {   /* the host runs another version (the list did not know) */
             SecureZeroMemory(pw, sizeof pw);
             ver_refuse_msg(f->name, host_ver);

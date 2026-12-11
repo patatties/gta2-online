@@ -54,7 +54,7 @@ static int st_update(char *o, size_t c) { update_status(o, c); return 0; }
 
 static const Row g_rows[] = {
     { NULL, "Smoother and sharper" },
-    { "60 fps", "Twice the original frame rate: the whole city glides past, smooth on every screen (also with vertical sync), in single player and online. Switch: Video tab.", st_fps },
+    { "60 fps", "Twice the original frame rate: the whole city glides past, smooth on every screen (with vertical sync every picture stays up for the same number of refreshes, also on 120/144 Hz), in single player and online. Score pop-ups fly out smoothly at the size of your screen. Switch: Video tab.", st_fps },
     { "Sharper textures", "Cars, people, streets and the HUD upscaled 4x: crisp edges, same classic look. Switch: Video tab.", st_textures },
     { "Smooth explosions", "Brand-new high-res fireballs that roll out fluidly at 60 fps. Just as big and bright as you know them. Switch: Video tab (Smoother textures).", st_textures },
     { "Widescreen up to 21:9", "16:9 and 21:9 resolutions up to 4K: you see more of the city to the sides instead of a stretched picture. The HUD, mission briefings and area names stay in one piece on wide screens.", st_widescreen },
@@ -67,6 +67,8 @@ static const Row g_rows[] = {
     { "Brake, tail and reversing lights", "Red rear lamps on every car, brighter when it brakes, and a soft white light when it backs up: you see what the car in front is going to do.", NULL },
     { "Fire lights up the street", "Explosions, burning cars, molotovs and flamethrowers light up everything around them, brightest at the fire. A burning person runs around like a torch, also by day.", st_textures },
     { "Cigarette glow", "Stand still for a while and your character lights a cigarette: its red tip glows on the ground in the dark.", NULL },
+    { "Gunfire lights up", "Every shot flashes on the street around the shooter, the electro gun's arcs glow violet and a rocket carries its light along as it flies.", st_textures },
+    { "Lamps that break", "Smash a car's corner and its lamp sputters and goes out. A car with a smoking or burning engine has lights that flicker.", NULL },
 
     { NULL, "A living city" },
     { "A city that stays", "People, bodies and parked cars stay where you left them. Traffic, wrecks and empty cars are cleared only far out of sight, never before your eyes, so the streets never jam up.", NULL },
@@ -75,6 +77,7 @@ static const Row g_rows[] = {
     { "2027 gameplay", "GTA2 the way you remember it: cars that slide and drift, faster guns (aim help in single player), busier streets and cops that cut you off. Always on online. Switch: Video tab.", st_gameplay },
     { "Wanted stars fade", "Shake off the police and your wanted level drops: a star goes after 30 seconds of calm per star (5 stars: 150 s). Part of 2027 gameplay.", st_gameplay },
     { "Xbox controller", "Plug in a controller and play: walk where you push the stick, drive with the triggers, steer smoothly, feel every crash. Works in the menus too.", NULL },
+    { "W A S D and mouse", "Next to your own keys: W A S D walk and drive, F gets in and out. On foot the mouse turns you where you point it, the left button shoots, right or middle button changes weapon. Switches: Control tab.", NULL },
 
     { NULL, "Online multiplayer" },
     { "Steam multiplayer", "Play over the internet with Steam: no port forwarding, no IP addresses. Needs the Steam client running.", st_steam },
@@ -86,7 +89,10 @@ static const Row g_rows[] = {
     { "Start with any number of players", "No waiting for a full map: start with whoever is there, from 1 to 6 players.", NULL },
     { "Bots", "Nobody around? The host picks 0 to 5 bots in the lobby and computer players fill the empty places: they grab a gun, hunt you down and shoot back. A friend who joins takes a bot's place.", st_bots },
     { "In-game chat", "Talk to the other players while you play: press T, type, Enter. With a controller: click the left stick for quick messages.", NULL },
+    { "Scoreboard", "Hold Tab (controller: Back) in a network game: every player with score, frags, deaths and ping, best first.", NULL },
+    { "Tag games without a time limit", "The time you are \"it\" counts in every tag game now; without a time limit the original stayed at 0:00 for everyone.", NULL },
     { "Player names", "Every player's name floats above their character, at a size you can read, and a legendary criminal is your name until you pick your own.", NULL },
+    { "Cops online", "Tick \"Cops\" in the host lobby and the police join the game: every wanted player gets chased, up to six stars, just like in single player.", NULL },
     { "Password-protected games", "Set a password and only your friends get in.", NULL },
     { "LAN parties", "Games on the local network show up by themselves.", NULL },
 
@@ -97,6 +103,7 @@ static const Row g_rows[] = {
     { "Runs on Windows 10 and 11", "Works on today's PCs and graphics cards, without old drivers or compatibility settings.", st_dgvoodoo },
     { "One file, no install", "The whole game in one GTA2.exe. Nothing to install, nothing in the registry: take it to a LAN party on a USB stick.", st_single },
     { "Your saves and settings", g_saves_line, NULL },
+    { "Same game files for everyone", "When you join a network game your map, style and script files are compared with the host's. If they differ (the CD version and the free download do, in the Residential maps) you get a message naming the files instead of a game that silently goes out of sync.", NULL },
     { "Updates itself", "Always the latest version: a new release is downloaded when you start the game. The button at the bottom left of GTA2 Manager says \"Up to date\", or downloads the new version with a progress bar and restarts with it. Everyone in a game needs the same version.", st_update },
     { "Fewer crashes", "Old crashes of GTA2 itself fixed: shots that stopped hitting anyone after many respawns in a long deathmatch, a pile-up of colliding cars, playing many levels in a row, a car bomb in a truck with a trailer, jumping into a car with the flamethrower firing, and two players taking the same car door at once.", NULL },
     { "Alt+Tab without stuck keys", "Switch to another window while you hold a key and your character no longer walks or drives on by itself: every key is let go when the game loses the focus.", NULL },

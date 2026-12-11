@@ -746,3 +746,15 @@ void portreg_set_own_str(const char *name, const char *value)
     save_file();
     LeaveCriticalSection(&g_lock);
 }
+
+/* any DWORD of the settings file, e.g. GTA2 Manager's key bindings (keys2.c) */
+DWORD portreg_get_dword(const char *key, const char *name, DWORD def)
+{
+    DWORD r = def;
+    EnterCriticalSection(&g_lock);
+    RegKey *k = find_key(key);
+    RegValue *v = k ? find_value(k, name) : NULL;
+    if (v && v->type == REG_DWORD && v->size == 4) memcpy(&r, v->data, 4);
+    LeaveCriticalSection(&g_lock);
+    return r;
+}

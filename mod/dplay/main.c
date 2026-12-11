@@ -224,6 +224,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         patches_apply();
         fps_init();
         pad_init();
+        keys2_init();                   /* W A S D + F and the mouse, through pad.c's input detour */
         slots_init();                   /* before syncprobe_init: slot changes run before the probe looks */
         bots_init();                    /* after slots_init: a bot decides once the tick's slot changes are in */
         syncprobe_init();
@@ -234,12 +235,16 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         crashfix_init();
         fpscounter_init();
         chat_init();
+        scoreboard_init();
+        tagtime_init();
         arrows_init();
+        perdraw_init();
         widehud_init();
         pools_init();
         explo_init();
         pickups_init();
         persist_init();                 /* after zoom_init: kept peds need its pedestrian limit patch */
+        randlog_init();                 /* tests (GTA2_RANDLOG): last, so its tick hooks sit right around the tick */
         rollback_init();                /* hooks gta2.exe imports before its CRT starts */
         managerui_init();
         lobbyui_init();

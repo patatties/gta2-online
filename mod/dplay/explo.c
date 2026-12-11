@@ -27,7 +27,11 @@
  *   4. The glowing tip of the idling player's cigarette (a 1x1 red sprite, base+3), where not covered by the ped, casts a small dim red light on the
  *      ground around it, in every frame the tip is drawn: the glow comes and goes with the tip.
  *   5. Headlights: a cone of light ahead of each front lamp of a car with its lights on, Dusk full, Noon soft (see
- *      "headlights" below). On even with "Smoother textures" off; GTA2_HEADLIGHTS=0 turns it off.
+ *      "headlights" below). On even with "Smoother textures" off; GTA2_HEADLIGHTS=0 turns it off. A smashed lamp
+ *      sputters for 0.7 s before it goes dark; an engine-damaged car's lamps flicker ("lamps that break").
+ *   6. Gunfire lights: a muzzle flash (base+197..200) lights the street around the shooter in warm white, electro gun
+ *      arcs (base+175..190) in violet blue, a rocket in flight (object model 128, a type-4 sprite) carries a warm light
+ *      along. Coloured lights of one kind close together merge into one (add_coloured, drawn with the fire lights).
  * How: the call of gbh_DrawQuad (d3ddll, stdcall) in Sprite::Draw at 0x4BE458 (ebx = the Sprite) goes to our stub.
  * Explosion frames with a new picture ready are drawn by us through d3ddll's own Direct3D device (IDirect3DDevice3
  * at [[d3ddll+0x485E0]+0x28], DrawPrimitive of the same transformed vertices), every render state and the texture we
@@ -60,6 +64,11 @@
 #define SPR_OBJ    0x08          /* Object* for object sprites (type 1, 4, 5) */
 #define OBJ_MODEL  0x18          /* Object: s32 model (object definition) */
 #define OBJ_FIRE   197           /* the fire attached to a burning person (Char::DrawFlamesAndStartScreamTimer) */
+#define OBJ_ROCKET 128           /* a rocket in flight (rocket_bullet) */
+#define REL_ELECTRO0 175         /* electro gun arc particles: base+175..190 (4 pictures a step, 4 steps), additive */
+#define REL_ELECTRO1 190
+#define REL_FLASH0   197         /* muzzle flash: base+197 (car gun), 198..200 (a ped's gun, one per step), additive */
+#define REL_FLASH1   200
 #define SPR_ID     0x20          /* s16 instance id */
 #define SPR_NUM    0x22          /* s16 sprite number within its type */
 #define SPR_REMAP  0x24
@@ -487,9 +496,10 @@ static void *pic_tex(int set, int f)
 
 #define MAX_SRC     256
 #define MAX_LIGHTS  24
-typedef struct { float x, y, r, i, m; int ember; float bx0, by0, bx1, by1; DWORD seq; } Light;   /* centre, fire size, strength, reach in fire sizes;
+typedef struct { float x, y, r, i, m; int ember; float bx0, by0, bx1, by1; DWORD seq, col; } Light;   /* centre, fire size, strength, reach in fire sizes;
                                                              * ember: 1 a cigarette tip (small steady red glow),
-                                                             * 2 a burning person (a bright torch) */
+                                                             * 2 a burning person (a bright torch), 4 a coloured light
+                                                             * (muzzle flash, electro arc, rocket: radius r, colour col) */
 static Light g_src[MAX_SRC];                     /* this frame's fire */
 static int g_nsrc;
 static void *g_light_tex, *g_ember_tex;
@@ -533,6 +543,29 @@ static void add_ember(const Vert *v, int tex_w, float strength)
     l->x = (x0 + x1) / 2; l->y = (y0 + y1) / 2; l->r = rad; l->i = strength > 1 ? 1 : strength; l->m = 1; l->ember = 1;
     l->bx0 = x0; l->by0 = y0; l->bx1 = x1; l->by1 = y1; l->seq = g_qseq;
     g_st.embers++;
+}
+
+/* a coloured light at a sprite: muzzle flash, electro arc, rocket. Its reach is given in blocks (64 texels of the
+ * sprite's own scale, so it follows the zoom and the resolution); the colour is the light at full strength */
+#define COL_FLASH    0xFFD7A0u   /* muzzle flash: warm white */
+#define COL_ELECTRO  0xA08CFFu   /* electro gun arcs: violet blue, the colour of the arcs */
+#define COL_ROCKET   0xFFC890u   /* a rocket's exhaust */
+static struct { DWORD flash, electro, rocket; } g_cst;
+static DWORD rgb(float k, int r, int g, int b);
+static void add_coloured(const Vert *v, const BYTE *tex, float blocks, float strength, DWORD col)
+{
+    if (g_nsrc >= MAX_SRC || strength <= 0.02f || !tex) return;
+    int tw = *(WORD *)(tex + TEX_W), th = *(WORD *)(tex + TEX_H);
+    if (tw <= 0 || th <= 0) return;
+    float e1 = sqrtf((v[1].x - v[0].x) * (v[1].x - v[0].x) + (v[1].y - v[0].y) * (v[1].y - v[0].y));
+    float e2 = sqrtf((v[3].x - v[0].x) * (v[3].x - v[0].x) + (v[3].y - v[0].y) * (v[3].y - v[0].y));
+    float texel = (e1 + e2) / (float)(tw + th);     /* screen pixels per texel, whatever the rotation */
+    if (texel < 0.2f) return;
+    float rad = blocks * 64 * texel;
+    if (rad > 900) rad = 900;
+    Light *l = &g_src[g_nsrc++];
+    l->x = (v[0].x + v[1].x + v[2].x + v[3].x) / 4; l->y = (v[0].y + v[1].y + v[2].y + v[3].y) / 4;
+    l->r = rad; l->i = strength > 1 ? 1 : strength; l->m = 1; l->ember = 4; l->col = col;
 }
 
 static void make_light_tex(void)
@@ -713,7 +746,7 @@ static void draw_lights(void)
     if (!g_lights_on || !n) return;
     if (!g_light_tex && !g_light_failed) make_light_tex();
     if (!g_light_tex) return;
-    BOOL embers = FALSE, burning = FALSE;
+    BOOL embers = FALSE, burning = FALSE, coloured = FALSE;
     /* merge: a source inside an existing light's half radius joins it */
     Light L[MAX_LIGHTS];
     int nl = 0;
@@ -721,6 +754,7 @@ static void draw_lights(void)
         const Light *s = &src[i];
         int j;
         if (s->ember == 3) continue;                /* a hidden cigarette tip */
+        if (s->ember == 4) { coloured = TRUE; continue; }   /* flashes, arcs, rockets: drawn on their own below */
         if (s->ember == 1) { embers = TRUE; continue; }  /* drawn on their own, after the fire */
         if (s->ember == 2) { burning = TRUE; continue; }
         for (j = 0; j < nl; j++) {
@@ -810,6 +844,44 @@ static void draw_lights(void)
             draw_fan(dev, v);
         }
     }
+    if (coloured) {
+        /* muzzle flashes, electro arcs, rockets: sources of one colour close together (the many particles of one arc,
+         * the frames of one flash) merge into one light, so a burst does not get brighter for having more sprites.
+         * Pass 0 brightens what is under it in its colour (dark stays dark); pass 1 a small added halo, so a flash also
+         * shows on a light street */
+        Light C[MAX_LIGHTS];
+        int nc = 0;
+        for (int i = 0; i < n; i++) {
+            const Light *s = &src[i];
+            if (s->ember != 4) continue;
+            int j;
+            for (j = 0; j < nc; j++) {
+                float dx = s->x - C[j].x, dy = s->y - C[j].y, rr = (C[j].r > s->r ? C[j].r : s->r) * 0.5f;
+                if (C[j].col == s->col && dx * dx + dy * dy < rr * rr) break;
+            }
+            if (j < nc) {
+                float wsum = C[j].i + s->i;
+                C[j].x = (C[j].x * C[j].i + s->x * s->i) / wsum;
+                C[j].y = (C[j].y * C[j].i + s->y * s->i) / wsum;
+                if (s->r > C[j].r) C[j].r = s->r;
+                C[j].i = 1 - (1 - C[j].i) * (1 - s->i * 0.5f);
+            } else if (nc < MAX_LIGHTS) C[nc++] = *s;
+        }
+        for (int pass = 0; pass < 2; pass++) {
+            set_ours(dev, g_light_tex, pass == 0 ? BL_LIGHT : BL_ADD);
+            for (int j = 0; j < nc; j++) {
+                const Light *l = &C[j];
+                float k = l->i * (pass == 0 ? 1.0f : 0.22f), rad = pass == 0 ? l->r : l->r * 0.4f;
+                if (l->col == COL_ELECTRO) k *= 0.75f + 0.25f * vnoise(t * 40.0f, (float)j, 2.5f);   /* crackle */
+                DWORD c = rgb(k, l->col >> 16 & 255, l->col >> 8 & 255, l->col & 255);
+                Vert v[4] = {
+                    { l->x - rad, l->y - rad, 0, 1, c, 0, 0, 0 }, { l->x + rad, l->y - rad, 0, 1, c, 0, 1, 0 },
+                    { l->x + rad, l->y + rad, 0, 1, c, 0, 1, 1 }, { l->x - rad, l->y + rad, 0, 1, c, 0, 0, 1 } };
+                draw_fan(dev, v);
+                if (pass == 0) g_st.lights++;
+            }
+        }
+    }
     restore_state(dev);
 }
 
@@ -845,7 +917,7 @@ typedef BYTE *(__thiscall *SprIndex_t)(void *, int);
 typedef int (__thiscall *TrueIdx_t)(void *);
 /* a lamp: screen position, unit direction ahead of the car, car size (length capped at 1.8 widths), car width;
  * tail: 0 a headlight, 1 a rear lamp, 2 a rear lamp while braking, 3 the reversing lamp */
-typedef struct { float x, y, dx, dy, len, wid; int tail; } Lamp;
+typedef struct { float x, y, dx, dy, len, wid, k; int tail; } Lamp;   /* k: brightness 0..1 (a damaged lamp flickers) */
 static Lamp g_hl[MAX_HL];
 static int g_nhl;
 static BOOL g_head_on, g_head_test, g_rev_test;
@@ -907,14 +979,87 @@ static const LampPos *lamp_pos(BYTE *spr)
     return lp;
 }
 
+/* Lamps that break. A corner smashed (damage bit set) takes its lamp out, but not at once: it sputters for about
+ * 0.7 s (on, off, dim) and then stays dark, as the game's lamp graphic does. A car whose engine is damaged (smoking,
+ * Car+0x8C damage level 3; burning 4) has lamps that flicker now and then, worse while it burns. Drawing only: what we
+ * remember per car (its smashed corners, when each broke) is ours, never the game's, and only changes what is drawn. */
+#define CAR_ID       0x6C        /* Car: s32 id (a reused Car slot gets a new one) */
+#define CAR_DMGLEVEL 0x8C        /* Car: u8 damage level, 3 smoking (>= 16000 damage), 4 on fire (>= 25000) */
+#define SPUTTER_MS   700
+#define CARMEM_N     256
+typedef struct { BYTE *car; int id; DWORD bits, broke[4], seen; } CarMem;
+static CarMem g_carmem[CARMEM_N];
+static struct { DWORD sputter, flicker; } g_lst;
+
+static DWORD hash32(DWORD h)
+{
+    h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15; h *= 0x846CA68Bu; h ^= h >> 16;
+    return h;
+}
+
+static CarMem *car_mem(BYTE *car, DWORD now)
+{
+    int id = *(int *)(car + CAR_ID);
+    DWORD h = hash32((DWORD)(ULONG_PTR)car);
+    CarMem *free_slot = NULL;
+    for (int i = 0; i < 8; i++) {
+        CarMem *m = &g_carmem[(h + i) & (CARMEM_N - 1)];
+        if (m->car == car && m->id == id) { m->seen = now; return m; }
+        if (!free_slot && (!m->car || now - m->seen > 3000)) free_slot = m;
+    }
+    if (!free_slot) return NULL;
+    memset(free_slot, 0, sizeof *free_slot);
+    free_slot->car = car; free_slot->id = id; free_slot->seen = now;
+    free_slot->bits = *(DWORD *)(car + CAR_DAMAGE) & 0xF;   /* first seen: corners already smashed stay dark */
+    return free_slot;
+}
+
+/* a breaking lamp, `ms` after it broke: mostly off at the end, flashing on and off before (25 ms steps) */
+static float sputter(DWORD seed, DWORD ms)
+{
+    float left = 1 - (float)ms / SPUTTER_MS;
+    DWORD r = hash32(seed * 31 + ms / 25);
+    if ((r & 255) > (DWORD)(255 * left * 0.9f)) return 0;
+    return 0.35f + 0.65f * ((r >> 8 & 255) / 255.0f);
+}
+
+/* an engine-damaged car's lamp: full most of the time, short dips (smoking) or dips and blackouts (burning) */
+static float lamp_flicker(DWORD seed, int level, DWORD now)
+{
+    if (level < 3) return 1;
+    DWORD r = hash32(seed * 131 + now / 60);
+    int chance = level >= 4 ? 70 : 20;              /* in 256, per 60 ms */
+    if ((int)(r & 255) >= chance) return 1;
+    return level >= 4 && (r >> 8 & 3) == 0 ? 0 : 0.25f + 0.4f * ((r >> 10 & 255) / 255.0f);
+}
+
+/* test (GTA2_TEST_SMASH=<tick>): the car drawn nearest the middle of the screen gets its front right lamp smashed at
+ * that tick, the front left one 60 ticks later, a smoking engine (damage level 3) after 120 and fire level after 240 */
+static int g_test_smash;
+static float g_scx, g_scy, g_sbest;
+static BYTE *g_scar, *g_scar_next;
+static int g_scar_id;
+
 static void car_lamps(BYTE *spr, const Vert *v)
 {
     BYTE *car = *(BYTE **)(spr + SPR_OBJ);
     if (!car || spr[SPR_ZOOM]) return;
+    if (g_test_smash) {
+        float dx = (v[0].x + v[2].x) / 2 - g_scx, dy = (v[0].y + v[2].y) / 2 - g_scy, d = dx * dx + dy * dy;
+        if (!g_scar_next || d < g_sbest) { g_sbest = d; g_scar_next = car; }
+    }
     BYTE fl = car[CAR_LIGHTS];
     BOOL head = (fl & 2) || g_head_test, brake = (fl & 1) != 0;
     BYTE *phys = *(BYTE **)(car + CAR_PHYSICS);
     BOOL rev = (phys && phys[PHYS_BACKGAS]) || g_rev_test;   /* in reverse (CarPhysics::HandleUserInputs) */
+    DWORD dmg = *(DWORD *)(car + CAR_DAMAGE), now = GetTickCount();
+    CarMem *cm = car_mem(car, now);                 /* which corners broke when, also while the lamps are off */
+    if (cm) {
+        DWORD newly = dmg & 0xF & ~cm->bits;
+        for (int c = 0; c < 4; c++) if (newly >> c & 1) cm->broke[c] = now ? now : 1;
+        cm->bits = dmg & 0xF;                       /* a repaired car (respray) has its lamps back */
+        for (int c = 0; c < 4; c++) if (!(cm->bits >> c & 1)) cm->broke[c] = 0;
+    }
     if (!head && !brake && !rev) return;
     const LampPos *lp = lamp_pos(spr);
     if (!lp) return;
@@ -933,13 +1078,22 @@ static void car_lamps(BYTE *spr, const Vert *v)
     /* ahead: along the sprite's length, towards the end the headlights are on */
     float s = lp->hy < lp->h / 2 ? -1.0f : 1.0f, dx = vx / len * s, dy = vy / len * s;
     float size = wid * 1.8f < len ? wid * 1.8f : len;   /* a bus or truck: the light of a car its width */
-    DWORD dmg = *(DWORD *)(car + CAR_DAMAGE);
+    int level = car[CAR_DMGLEVEL];
     for (int m = 0; m < 2; m++) {                   /* m 0: the delta as drawn (right), 1: mirrored (left) */
         for (int k = 0; k < 2 && g_nhl < MAX_HL; k++) {   /* k 0: headlight, 1: rear lamp */
             if (k == 0 && !head) continue;
             if (k == 1 && (!lp->tail || (!head && !brake))) continue;
             /* smashed corner: front right 2 / left 3, rear right 1 / left 0 (the bits that stop the lamp graphics) */
-            if (dmg & (k == 0 ? (m ? 0x8u : 0x4u) : (m ? 0x1u : 0x2u))) continue;
+            int corner = k == 0 ? (m ? 3 : 2) : (m ? 0 : 1);
+            float bright = lamp_flicker((DWORD)(ULONG_PTR)car + (DWORD)corner, level, now);
+            if (bright < 1) g_lst.flicker++;
+            if (dmg >> corner & 1) {
+                DWORD ms = cm && cm->broke[corner] ? now - cm->broke[corner] : SPUTTER_MS;
+                if (ms >= SPUTTER_MS) continue;     /* broken: dark */
+                bright *= sputter((DWORD)(ULONG_PTR)car + (DWORD)corner, ms);
+                g_lst.sputter++;
+            }
+            if (bright <= 0.01f) continue;
             float px = k == 0 ? lp->hx : lp->tx, py = k == 0 ? lp->hy : lp->ty;
             if (m) px = lp->w - px;
             float fs = px / lp->w, ft = py / lp->h;
@@ -947,6 +1101,7 @@ static void car_lamps(BYTE *spr, const Vert *v)
             l->x = v[a].x + ux * fs + vx * ft; l->y = v[a].y + uy * fs + vy * ft;
             l->dx = dx; l->dy = dy; l->len = size; l->wid = wid;
             l->tail = k == 0 ? 0 : brake ? 2 : 1;
+            l->k = bright;
         }
     }
     if (rev && g_nhl < MAX_HL) {
@@ -958,6 +1113,7 @@ static void car_lamps(BYTE *spr, const Vert *v)
         l->x = v[a].x + ux * fs + vx * ft; l->y = v[a].y + uy * fs + vy * ft;
         l->dx = dx; l->dy = dy; l->len = size; l->wid = wid;
         l->tail = 3;
+        l->k = lamp_flicker((DWORD)(ULONG_PTR)car + 7, level, now);
     }
 }
 
@@ -1015,10 +1171,10 @@ static void draw_headlights(void)
     for (int pass = 0; pass < 3; pass++) {
         float k = pass == 0 ? (dusk ? 1.0f : 0.35f) : pass == 1 ? (dusk ? 0.18f : 0.10f) : (dusk ? 0.8f : 0.4f);
         set_ours(dev, pass < 2 ? g_cone_tex : g_light_tex, pass == 0 ? BL_LIGHT : BL_ADD);
-        DWORD c = rgb(k, 255, 240, 205);
         for (int i = 0; i < n; i++) {
             const Lamp *l = &g_hl[i];
             if (l->tail) continue;
+            DWORD c = rgb(k * l->k, 255, 240, 205);
             float px_ = -l->dy, py_ = l->dx;        /* across the beam */
             if (pass < 2) {
                 float L = l->len * 1.7f, W = l->len * 0.8f;    /* reach and half width at the far end */
@@ -1041,7 +1197,7 @@ static void draw_headlights(void)
             const Lamp *l = &g_hl[i];
             if (!l->tail) continue;
             if (l->tail == 3) {                     /* the reversing lamp: weak white */
-                float k = pass == 0 ? (dusk ? 0.45f : 0.2f) : (dusk ? 0.55f : 0.35f);
+                float k = (pass == 0 ? (dusk ? 0.45f : 0.2f) : (dusk ? 0.55f : 0.35f)) * l->k;
                 DWORD c = rgb(k, 245, 245, 235);
                 if (pass == 0) spot(dev, l->x - l->dx * l->wid * 0.3f, l->y - l->dy * l->wid * 0.3f, l->wid * 0.5f, c);
                 else spot(dev, l->x, l->y, l->wid * 0.12f, c);
@@ -1050,6 +1206,7 @@ static void draw_headlights(void)
             BOOL br = l->tail == 2;
             float k = pass == 0 ? (dusk ? (br ? 0.95f : 0.45f) : (br ? 0.55f : 0.2f))
                                 : (dusk ? (br ? 0.8f : 0.35f) : (br ? 0.6f : 0.25f));
+            k *= l->k;
             DWORD c = rgb(k, 255, 28, 18);
             if (pass == 0) spot(dev, l->x - l->dx * l->wid * 0.25f, l->y - l->dy * l->wid * 0.25f, l->wid * (br ? 0.6f : 0.45f), c);
             else spot(dev, l->x, l->y, l->wid * (br ? 0.17f : 0.12f), c);
@@ -1182,6 +1339,10 @@ void __stdcall explo_quad(int flags, void *tex, Vert *v, int colour)
             add_source(v, 1, 4.5f);
             if (g_nsrc > before) g_src[g_nsrc - 1].ember = 2;
             g_st.burning++;
+        } else if (obj && *(int *)(obj + OBJ_MODEL) == OBJ_ROCKET && g_lights_on) {
+            /* a rocket in flight carries its exhaust's light along (its smoke puffs stay behind) */
+            add_coloured(v, tex, 1.3f, 0.55f * flicker(GetTickCount() / 1000.0f, *(short *)(spr + SPR_ID)), COL_ROCKET);
+            g_cst.rocket++;
         }
         q(flags, tex, v, colour);
         return;
@@ -1206,6 +1367,18 @@ void __stdcall explo_quad(int flags, void *tex, Vert *v, int colour)
         }
         if (rel == 3) add_ember(v, *(WORD *)((BYTE *)tex + TEX_W), 1);
         else if (g_lights_on && v[0].diff >> 24 >= 0x80) note_ped(NULL, v);   /* fresh (dense) smoke hides the tip */
+        q(flags, tex, v, colour);
+        return;
+    }
+    else if (rel >= REL_FLASH0 && rel <= REL_FLASH1 && (flags & DF_ADD)) {
+        /* a gun fires: a short bright flash lights the street around the shooter, fading over its three steps */
+        if (g_lights_on) { add_coloured(v, tex, 2.0f, 0.95f - 0.22f * (rel > 198 ? rel - 198 : 0), COL_FLASH); g_cst.flash++; }
+        q(flags, tex, v, colour);
+        return;
+    }
+    else if (rel >= REL_ELECTRO0 && rel <= REL_ELECTRO1 && (flags & DF_ADD)) {
+        /* electro gun: the arc lights its surroundings violet blue, fading as the arc does */
+        if (g_lights_on) { add_coloured(v, tex, 1.5f, 0.9f * (1 - 0.2f * ((rel - REL_ELECTRO0) / 4)), COL_ELECTRO); g_cst.electro++; }
         q(flags, tex, v, colour);
         return;
     }
@@ -1335,6 +1508,22 @@ static void before_tick(void)
         BYTE *ped = pl ? *(BYTE **)(pl + 0x2C4) : NULL;
         if (ped) { ((ThisNoArgs)VA_SETONFIRE)(ped, NULL); if (!g_rb_predicting) gl_log("explo test: player set on fire at tick %lu", g_ctick); }
     }
+    if (g_test_smash) {
+        if (g_scar_next) { if (g_scar != g_scar_next) { g_scar = g_scar_next; g_scar_id = *(int *)(g_scar + CAR_ID); } g_scar_next = NULL; }
+        int at = (int)g_ctick - g_test_smash;
+        if (g_scar && *(int *)(g_scar + CAR_ID) == g_scar_id && (at == 0 || at == 60 || at == 120 || at == 240)) {
+            if (at == 0) *(DWORD *)(g_scar + CAR_DAMAGE) |= 0x4;
+            if (at == 60) *(DWORD *)(g_scar + CAR_DAMAGE) |= 0x8;
+            if (at >= 120) g_scar[CAR_DMGLEVEL] = at == 120 ? 3 : 4;
+            if (!g_rb_predicting) gl_log("explo test: car %d at tick %lu: damage bits %lx, level %d", g_scar_id, g_ctick,
+                                         *(DWORD *)(g_scar + CAR_DAMAGE), g_scar[CAR_DMGLEVEL]);
+        }
+    }
+    if (g_tick % 300 == 0 && (g_cst.flash || g_cst.electro || g_cst.rocket || g_lst.sputter || g_lst.flicker)) {
+        gl_log("explo: coloured lights: muzzle flash %lu, electro arc %lu, rocket %lu sprites; lamps sputtering %lu, flickering %lu",
+               g_cst.flash, g_cst.electro, g_cst.rocket, g_lst.sputter, g_lst.flicker);
+        memset(&g_cst, 0, sizeof g_cst); memset(&g_lst, 0, sizeof g_lst);
+    }
     if (g_tick % 1800 == 0 && g_st.embers)
     {
         gl_log("explo: cigarette tip in %lu frames, %lu of them without a red pixel (sub-pixel or under smoke: no glow); up to %d ped quads a frame%s",
@@ -1397,6 +1586,9 @@ void explo_init(void)
     if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1') {
         if (GetEnvironmentVariableA("GTA2_TEST_HEADLIGHTS", v, sizeof v) && v[0] == '1') g_head_test = TRUE;   /* every car lit */
         if (GetEnvironmentVariableA("GTA2_TEST_REVERSE", v, sizeof v) && v[0] == '1') g_rev_test = TRUE;       /* every car reversing */
+        if (GetEnvironmentVariableA("GTA2_TEST_SMASH", v, sizeof v)) g_test_smash = atoi(v);   /* tick: lamps break */
+        g_scx = 320; g_scy = 240;                   /* the middle of the test window (GTA2_TEST_WINDOW=WxH, else 640x480) */
+        if (GetEnvironmentVariableA("GTA2_TEST_WINDOW", v, sizeof v) && strchr(v, 'x')) { g_scx = atoi(v) / 2.0f; g_scy = atoi(strchr(v, 'x') + 1) / 2.0f; }
     }
     if (!tick_add(before_tick, NULL)) return;
     if (!g_on) { gl_log("explo: explosions as they were (%s)", env ? "GTA2_EXPLO=0" : "Smoother textures off"); if (!g_test_n && !g_sprlog && !g_head_on) return; }

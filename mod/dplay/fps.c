@@ -139,7 +139,19 @@ static long long g_render_cost = 2000;  /* the same without the time inside the 
 static long long g_flip_us;            /* time inside the flip during the current draw */
 static long long g_vsync_backoff_until;
 static int g_flip_hooked;
-static struct { DWORD ticks, draws, extra, sleeps, sprites, snaps, misses, late, recv_draws, skipped, backoffs, nd_extra, nd_time; long long nd_to, prewait_us, tick_us, tick_max; long long draw_max, recv_us, flip_us; } g_st;
+/* Frame pacing with vsync: every picture stays on the screen for the same whole number of refreshes. Drawing every
+   g_draw_us (16.7 ms) on a 144 Hz screen put each picture on the screen for 2 or 3 refreshes (13.9 / 20.8 ms):
+   uneven steps, a judder. With vsync (the flips wait: their time is recorded) and a known refresh period
+   (EnumDisplaySettings, or GTA2_TEST_VSYNC), a picture is shown for N = refresh rate / target fps refreshes (at
+   least 1, rounded down so the rate is never below the target: 60 Hz 1, 120/144 Hz 2 = 60/72 fps, 240 Hz 4):
+   the next draw starts so that its drawing ends a quarter refresh before the N-th refresh after the last flip
+   (it cannot make an earlier one), and its blend is taken for the moment its flip will show it, not for when it starts. */
+static long long g_flip_end;           /* end of the last flip (us) */
+static long long g_flip_wait_avg;      /* time inside the flip per draw, smoothed */
+static long long g_refresh_us;         /* the screen's refresh period, 0 = not known */
+static int g_vsync;                    /* the flips wait for the screen (hysteresis on g_flip_wait_avg) */
+static int g_refreshes;                /* N: refreshes per picture while vsync paced */
+static struct { DWORD ticks, draws, extra, sleeps, sprites, snaps, misses, late, recv_draws, skipped, backoffs, nd_extra, nd_time, held_n, held_other; long long nd_to, prewait_us, tick_us, tick_max; long long draw_max, recv_us, flip_us; } g_st;
 static long long g_st_start;
 
 static long long now_us(void)
@@ -153,6 +165,42 @@ static long long now_us(void)
 static LONG lerp(LONG a, LONG b, int alpha)
 {
     return a + (LONG)(((long long)(b - a) * alpha) >> 8);
+}
+
+static long long g_test_vsync_us;      /* test mode: GTA2_TEST_VSYNC=<Hz> makes every flip wait for a pretend refresh */
+
+static void refresh_update(void)       /* the screen's refresh period */
+{
+    if (g_test_vsync_us) { g_refresh_us = g_test_vsync_us; }
+    else {
+        DEVMODEA dm;
+        memset(&dm, 0, sizeof dm);
+        dm.dmSize = sizeof dm;
+        g_refresh_us = EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1 ? 1000000 / dm.dmDisplayFrequency : 0;
+    }
+    g_refreshes = g_refresh_us > 0 ? (int)((g_draw_us + g_refresh_us / 10) / g_refresh_us) : 0;
+    if (g_refreshes < 1) g_refreshes = 1;
+}
+
+static int vsync_paced(long long t)
+{
+    return g_flip_hooked && g_vsync && g_refresh_us > 0 && g_flip_end && t >= g_vsync_backoff_until;
+}
+
+/* microseconds until the next draw may start (0 or less: now) */
+static long long due_in(long long t)
+{
+    if (vsync_paced(t)) {
+        long long r = g_refresh_us, n = g_refreshes;
+        /* start so that the drawing (without the flip) ends a quarter refresh before the N-th refresh: late enough
+           that it cannot make an earlier one, early enough to make that one (a draw cost up to 3/4 refresh slack) */
+        long long at = g_flip_end;
+        if (n > 1 && n * r - g_render_cost - r / 4 > 0) at += n * r - g_render_cost - r / 4;
+        /* never faster than one picture per N refreshes, should the flips stop waiting (a hidden or minimised window) */
+        long long min_start = g_draw_start + n * r - 1000;
+        return (at > min_start ? at : min_start) - t;
+    }
+    return g_draw_start + g_draw_us - 500 - t;
 }
 
 /* ---- sprite positions per tick: open addressing on the sprite pointer ---- */
@@ -266,7 +314,13 @@ static void draw_blended(int extra)
 {
     long long period = (long long)((FrameMs_t)A_FRAMEMS)(G_GAME) * 1000;
     if (G_NETGAME && g_net_period > period) period = g_net_period < 2 * period ? g_net_period : 2 * period;
-    long long a = period > 0 ? (now_us() - g_tick_time) * 256 / period : 256;
+    long long t_img = now_us();
+    if (vsync_paced(t_img)) {           /* the moment the flip will show it, less the N refreshes it stays: evenly spaced */
+        long long r = g_refresh_us, disp = g_flip_end + g_refreshes * r;
+        while (disp < t_img + g_render_cost) disp += r;
+        t_img = disp - g_refreshes * r;
+    }
+    long long a = period > 0 ? (t_img - g_tick_time) * 256 / period : 256;
     if (a < 0) a = 0;
     if (a > 256) a = 256;
     g_alpha = (int)a;
@@ -315,6 +369,10 @@ static void stats(void)
            PER_S10(g_st.extra) / 10, PER_S10(g_st.extra) % 10, PER_S10(g_st.sleeps) / 10, g_st.late, (unsigned long)g_st.draw_max,
            (unsigned long)(g_st.draws ? g_st.flip_us / g_st.draws : 0), (unsigned long)g_draw_cost, (unsigned long)g_render_cost,
            g_st.backoffs, g_st.sprites, g_st.snaps, g_st.misses);
+    refresh_update();
+    if (g_flip_hooked && (g_vsync || g_st.held_n || g_st.held_other))
+        gl_log("fps: vsync %s, refresh %lu us, %d refreshes per picture: pictures shown that long %lu, other %lu",
+               g_vsync ? "on" : "off", (unsigned long)g_refresh_us, g_refreshes, g_st.held_n, g_st.held_other);
     if (G_NETGAME && G_GAME)
         gl_log("fps: network: frame %d ms, tick interval %lu us, waiting for players %lu ms/s, draws while waiting %lu, per-tick draws skipped %lu, "
                "no extra draw: catch-up %lu, too close to the tick %lu (avg %ld ms to go), rollback wait for the host %lu ms/s, tick step avg %lu us max %lu us",
@@ -367,9 +425,15 @@ static BOOL __cdecl fps_run_frame(void)
         g_st.ticks++;
         cam_record();
     } else if (G_FRAMES_NODRAW) {
-        draw_blended(0);
-        G_FRAMES_NODRAW = 0;
-        drew = TRUE;
+        long long wait = vsync_paced(now_us()) ? due_in(now_us()) : 0;
+        if (wait <= 0) {
+            draw_blended(0);
+            G_FRAMES_NODRAW = 0;
+            drew = TRUE;
+        } else if (wait >= 1500) {     /* vsync pacing: the picture before stays its N refreshes */
+            Sleep(1);
+            g_st.sleeps++;
+        }
     } else if (G_INPUTS_PEND && !G_MAX_FRAMERATE) {
         /* RunGameFrame reads the input right after the draw, then waits up to a whole tick: a key pressed in
            that wait counts only a tick later. With a tick rate, the pending input step is left to the tick
@@ -383,10 +447,10 @@ static BOOL __cdecl fps_run_frame(void)
         /* draws start every g_draw_us (with vsync the flip ends each one at a refresh, so pacing by the start); an
            extra draw only when its drawing (without a vsync wait) ends before the next tick: ticks must not slip */
         long long cost = g_flip_hooked && t >= g_vsync_backoff_until ? g_render_cost : g_draw_cost;
-        if (t - g_draw_start >= g_draw_us - 500 && (long long)to_tick * 1000 > cost + 1500) {
+        if (due_in(t) <= 0 && (long long)to_tick * 1000 > cost + 1500) {
             draw_blended(1);
             drew = TRUE;
-        } else if (to_tick >= 2 && g_draw_start + g_draw_us - t >= 2000) {
+        } else if (to_tick >= 2 && due_in(t) >= 1500) {
             Sleep(1);
             g_st.sleeps++;
         }
@@ -409,12 +473,12 @@ static int net_try_draw(int in_recv)
 {
     if (g_rb_hold) return 0;
     long long t = now_us();
-    if (t - g_draw_start < g_draw_us - 500) return 0;
+    if (due_in(t) > 0) return 0;
     if (!net_extra_ok()) { g_st.nd_extra++; return 0; }
     long to_tick = (long)(g_net_deadline - timeGetTime());
     /* the draw must end before the tick is due; once we are late anyway (waiting for the other players'
        messages), one draw per draw interval keeps the picture moving */
-    if ((long long)to_tick * 1000 > g_draw_cost + 1500 || (in_recv && to_tick <= 0 && t - g_draw_start >= g_draw_us)) {
+    if ((long long)to_tick * 1000 > g_draw_cost + 1500 || (in_recv && to_tick <= 0 && due_in(t) <= (vsync_paced(t) ? 0 : -500))) {
         draw_blended(1);
         if (in_recv) g_st.recv_draws++;
         return 1;
@@ -441,7 +505,7 @@ static void __cdecl net_tick_draw(void)
         return;
     }
     if (g_rb_hold) { g_st.skipped++; return; }   /* rollback: the state is behind the picture until the prediction runs */
-    if (now_us() - g_draw_start < g_draw_us - 500) { g_st.skipped++; return; }   /* drawn very recently */
+    if (due_in(now_us()) > 0) { g_st.skipped++; return; }   /* drawn very recently (or, with vsync, the last picture's refreshes are not over) */
     draw_blended(0);
 }
 
@@ -521,7 +585,7 @@ static BOOL __cdecl net_run_frame(void)
         if (rb) { rb_tick_end(slots_last_frame(), exit_requested); g_rb_hold = 0; }   /* saved, P ticks predicted */
         else if (g_rb_hold) g_rb_hold = 0;
         cam_record();                        /* rollback: the predicted camera */
-        if (rb && now_us() - g_draw_start >= g_draw_us - 500) draw_blended(0);   /* the per-tick draw (the one in the input step was skipped) */
+        if (rb && due_in(now_us()) <= 0) draw_blended(0);   /* the per-tick draw (the one in the input step was skipped) */
         g_net_deadline = time + frame_ms;    /* what the game sets below (unless 0x4626D0 changes the period) */
         if (!late_in && !first_late) {
             ((Void_t)A_INPUTS)();            /* inputs, send, draw (net_tick_draw), receive (net_receive) */
@@ -535,7 +599,7 @@ static BOOL __cdecl net_run_frame(void)
         g_net_deadline = G_NEXT_TICK;
         if (!net_try_draw(0)) {
             long to_tick = (long)(G_NEXT_TICK - timeGetTime());
-            if (to_tick >= 2 && g_draw_start + g_draw_us - now_us() >= 2000) {
+            if (to_tick >= 2 && due_in(now_us()) >= 1500) {
                 Sleep(1);
                 g_st.sleeps++;
             }
@@ -550,7 +614,6 @@ static BOOL __cdecl net_run_frame(void)
 
 /* ---- patching ---- */
 typedef void (__stdcall *Flip_t)(void *);
-static long long g_test_vsync_us;      /* test mode: GTA2_TEST_VSYNC=<Hz> makes every flip wait for a pretend refresh */
 static void __stdcall flip_hook(void *arg)
 {
     long long t = now_us();
@@ -559,7 +622,17 @@ static void __stdcall flip_hook(void *arg)
         long long next = (now_us() / g_test_vsync_us + 1) * g_test_vsync_us;
         while (now_us() < next) { if (next - now_us() > 1500) Sleep(1); }
     }
-    g_flip_us += now_us() - t;
+    long long end = now_us(), wait = end - t;
+    g_flip_us += wait;
+    g_flip_wait_avg += (wait - g_flip_wait_avg) / 8;
+    if (!g_vsync && g_flip_wait_avg > 1000) g_vsync = 1;
+    else if (g_vsync && g_flip_wait_avg < 300) g_vsync = 0;
+    if (g_flip_end && g_refresh_us > 0 && g_vsync) {   /* how many refreshes the last picture was shown */
+        long long k = (end - g_flip_end + g_refresh_us / 2) / g_refresh_us;
+        if (k == g_refreshes) g_st.held_n++; else g_st.held_other++;
+    }
+    if (!g_refresh_us && !g_flip_end) refresh_update();
+    g_flip_end = end;
 }
 
 /* "call dword ptr [A_FLIP_PTR]" (6 bytes) -> "call flip_hook; nop" */
@@ -597,6 +670,10 @@ static BOOL patch_call(DWORD at, DWORD old_target, void *new_target, const char 
 /* explo.c: how far the picture being drawn is from the previous tick to the current one (0..256), -1 outside our
    blended draws (the original 30 fps loop, drop-in catch-up) */
 int fps_draw_alpha(void) { return g_alpha; }
+
+/* rollback.c: the confirmed state was put back outside a tick (a window message): no draws until the next tick
+ * has predicted again */
+void fps_rb_hold(void) { g_rb_hold = 1; }
 
 /* draw rate gta2.exe aims for in single player from GTA2_FPS (same rule as fps_init); 0 = original 30 fps loop */
 int fps_target(void)
@@ -638,6 +715,7 @@ void fps_init(void)
     hook_flip();
     if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_VSYNC", v, sizeof v) && atoi(v) > 0)
         g_test_vsync_us = 1000000 / atoi(v);
+    refresh_update();
     /* network games: all three network calls or none (then network games keep the original loop) */
     BYTE *n1 = (BYTE *)A_CALL_NETDRAW, *n2 = (BYTE *)A_CALL_NETRECV, *n3 = (BYTE *)A_CALL_DPRECV;
     if (n1[0] == 0xE8 && A_CALL_NETDRAW + 5 + *(LONG *)(n1 + 1) == A_DRAW &&
