@@ -829,3 +829,9 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       firing: in sync for 9 checkpoints. Log line "explo: coloured lights: ..." every 300 ticks while any is drawn
 - [ ] Test point for the user (0.4.77): shoot at night (pistol, machine gun, electro gun, rocket launcher): does the
       flash look right, not too bright? Ram a car's front: does the lamp sputter out? Is the flicker of a smoking car OK?
+- [x] 0.4.78 tag games without a time limit (idea from reG2, own code, tagtime.c): the "it" seconds were counted only
+      while the network time limit ran (0x6626E4), so a tag game without a limit stayed at 0:00 for everyone and had
+      no winner. The test at 0x482202 now also counts when the lobby time limit (GameSession +0x444) is 0; timed games
+      count exactly as before. Game state, same on every machine. Test: LAN -Sync tag game, time limit 0: before
+      0:00 / 0:00, now 0:25 / 0:08 on both, in sync for 10 checkpoints. GTA2_TAGTIME=0 = original.
+- [ ] Test point for the user (0.4.78): a tag game without a time limit: the "it" times on the HUD and the scoreboard go up
