@@ -474,6 +474,8 @@ void slots_event(DWORD tick, int idx, BOOL occupied)
 static void notice(int idx, BOOL joined, DWORD tick)
 {
     if (ses_catchup_progress() >= 0 || (DWORD)idx == *(DWORD *)(NETPLAY + NP_OWN_IDX)) return;
+    if (tick < 50) return;                       /* the start of a game: open places emptied at tick 0 and bots taking
+                                                  * their places (session.c ai_balance) are no news */
     if (g_noticed[idx] >= tick + 1) return;
     g_noticed[idx] = tick + 1;
     WCHAR name[16], s[64];
