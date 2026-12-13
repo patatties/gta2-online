@@ -1,0 +1,1 @@
+Fixed: Cigarette glow is larger and brighter (it was too small to see).

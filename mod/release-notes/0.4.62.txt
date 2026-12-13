@@ -1,0 +1,1 @@
+Changed: GTA2 Manager shows where to mail bugs, above the GTA2 button.

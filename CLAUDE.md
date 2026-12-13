@@ -45,6 +45,7 @@ Never copy private details from the tracker into this public repo.
 - **to-do.md is the single list of open work.** Add every new problem or wish; mark finished items; update it in the same commit as the work.
 - **Branches:** one branch, `main` (the user, 2026-12-06): no `dev`. Build and test in a worktree under `wt\<task>`, then push to `main`.
 - **Commit and push** after each piece of work.
+- **Release notes (the user, 2026-12-13):** every release says in English what changed for the player, first: one short line per change, `New:`, `Changed:` or `Fixed:`, plain text, no pictures or links (TwoFly shows them under What's new). Write `mod\release-notes\<version>.txt` in the same commit as the version bump; `release-full.ps1` and `release.ps1` refuse to release without it and put the build details (hash, build time, update text) after it. A task thread that raises `mod\VERSION` writes that file; the release thread checks it. Old releases keep their tags and assets; only the text is edited with `gh release edit --notes-file`.
 - **Full build (`dist\GTA2.exe`, the whole game in one exe):** `mod\release-full.ps1` builds it, but only the project's release thread runs it,
   when the coordinator says so; task threads never release (the user, 2026-12-07). It puts the exe in:
   - the GitHub repo `patatties/full-games`, release `gta2`. That repo stays **private forever**;

@@ -1,0 +1,1 @@
+New: Debug log with crash reports, minidumps and freeze detection.

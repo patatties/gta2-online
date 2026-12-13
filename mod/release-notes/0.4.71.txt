@@ -1,0 +1,1 @@
+Fixed: No crash on Replay Previous Area (or on any second game in one session).

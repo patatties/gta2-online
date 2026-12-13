@@ -5,6 +5,10 @@
 # there (mod/launcher/launcher.c) and the public mod in players' own folders (mod/dplay/update.c) updates
 # itself from it at its next start.
 #   .\mod\release-full.ps1          (commit first: the release notes name the commit)
+# The release notes start with what changed for the player, in English: write mod\release-notes\<version>.txt
+# first (plain text, one short line per change: "New: ...", "Changed: ...", "Fixed: ..."). No pictures or links:
+# TwoFly shows these notes as plain text under What's new. The script puts the build details after them and
+# refuses to release without that file.
 param([switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -19,7 +23,12 @@ if (-not $NoBuild) { & (Join-Path $PSScriptRoot 'build.ps1') }
 $exe = Join-Path $repo 'dist\GTA2.exe'
 $version = (Get-Content (Join-Path $PSScriptRoot 'VERSION') -Raw).Trim()
 $commit = git -C $repo rev-parse --short HEAD
+$notesFile = Join-Path $PSScriptRoot "release-notes\$version.txt"
+if (-not (Test-Path $notesFile)) { throw "Write $notesFile first: one short English line per change for the player (New:/Changed:/Fixed:)" }
+$changes = (Get-Content $notesFile -Raw -Encoding UTF8).Trim()
+if ($changes -notmatch '(?m)^(New|Changed|Fixed): ') { throw "$notesFile must have lines starting with New: / Changed: / Fixed:" }
 $notes = "GTA2 $version (gta2-online $commit), built $(Get-Date -Format 'yyyy-MM-dd HH:mm'). Whole game in one exe: start it, saves in Documents\My Games\GTA2."
+$notes = "What's new in $version`n$changes`n`nBuild: " + $notes
 
 # ---- the public release with the mod zip (only once per version: raise mod\VERSION for a new one)
 $pub = 'patatties/gta2-online'
@@ -35,7 +44,7 @@ else {
     git -C $repo fetch -q origin main
     git -C $repo merge-base --is-ancestor $head origin/main
     if ($LASTEXITCODE -ne 0) { throw 'Push this commit to GitHub (main) first: the public release is tagged on it' }
-    $pubNotes = "gta2-online $version ($commit), built $(Get-Date -Format 'yyyy-MM-dd HH:mm'). GTA2.exe (the one-file game) and the folder mod update themselves to it at their next start. The zip is the mod alone (no game files)."
+    $pubNotes = "What's new in $version`n$changes`n`nBuild: gta2-online $version ($commit), built $(Get-Date -Format 'yyyy-MM-dd HH:mm'). GTA2.exe (the one-file game) and the folder mod update themselves to it at their next start. The zip is the mod alone (no game files)."
     gh release create "v$version" $zip --repo $pub --latest --target $head --title "GTA2 Online $version" --notes $pubNotes
     if ($LASTEXITCODE -ne 0) { throw 'public release failed' }
     "published release v$version on $pub"

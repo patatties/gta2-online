@@ -1,0 +1,1 @@
+Fixed: The main menu is in one piece in windowed mode.

@@ -1,0 +1,2 @@
+Fixed: Headlights sit where the car's own lamps are.
+Changed: Red rear lamps, and brighter braking lights.

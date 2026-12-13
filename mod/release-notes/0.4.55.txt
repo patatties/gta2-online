@@ -1,0 +1,2 @@
+Changed: Instant controls (rollback) are always on; the classic netcode stays as a fallback.
+Changed: Steam is always listed as a connection.

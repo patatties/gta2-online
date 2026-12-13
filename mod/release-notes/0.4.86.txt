@@ -1,0 +1,1 @@
+Changed: Cops in network games stop at 4 stars (police and SWAT, no FBI or army): GTA2's own 6-star army response desyncs online.

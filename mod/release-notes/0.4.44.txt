@@ -1,0 +1,1 @@
+Changed: The wanted level lasts longer per star: 30 seconds of calm per star (1 star 30 s up to 5 stars 150 s, 6 stars 180 s).

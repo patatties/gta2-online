@@ -1,0 +1,1 @@
+Changed: One log file, gta2-online.log, holds crash reports and the settings at start (max 2 MB).

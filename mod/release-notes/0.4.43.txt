@@ -1,0 +1,2 @@
+Changed: Fire light is brightest at the fire and fades out.
+Changed: The READMEs and the Improvements tab describe the self-update and the update button.

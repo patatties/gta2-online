@@ -1,0 +1,2 @@
+Changed: Drop-in joiners spawn like a respawn.
+New: 'joined/left the game' lines in the chat.

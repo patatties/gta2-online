@@ -1,0 +1,3 @@
+New: Other launchers (such as TwoFly) can start or host an online game from the command line, with the host settings given as GTA2_NET_* environment variables.
+New: GTA2.exe --update-only updates the game and exits, without any message boxes.
+Fixed: Hosting from a fresh profile (GTA2 Manager never opened) no longer fails to create the game.

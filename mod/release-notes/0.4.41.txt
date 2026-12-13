@@ -1,0 +1,1 @@
+New: GTA2 Manager's update button is always there (Check for updates / Up to date / Install update).

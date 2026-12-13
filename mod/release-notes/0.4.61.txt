@@ -1,0 +1,1 @@
+Fixed: Cigarette glow shows only while the tip has a red pixel, never from the smoke.

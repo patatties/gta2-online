@@ -1,0 +1,1 @@
+New: Headlight beams for cars with their lights on (full at dusk, soft at noon).

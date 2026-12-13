@@ -1,0 +1,1 @@
+Fixed: No traffic jams around a waiting player.

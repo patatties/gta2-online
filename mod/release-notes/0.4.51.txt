@@ -1,0 +1,1 @@
+Fixed: Rollback: a drop-in joiner keeps drawing while it waits for the host.

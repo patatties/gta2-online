@@ -1,0 +1,13 @@
+New: Bots: the host can let computer players fill the empty places in a network game.
+New: Scoreboard on Tab in network games, with ping.
+New: W A S D and the mouse work next to your own keys.
+New: Gunfire lights the night (muzzle flash, electro arcs, rockets); smashed lamps sputter out.
+New: Game file check when joining a network game.
+New: 60 fps drawing is finished: score pop-ups and light fades run at their own speed, scores are smooth, frame pacing follows vsync.
+Changed: Cops in network games follow every wanted player, up to six stars (capped to 4 stars in 0.4.86).
+Changed: Rollback: other players glide over corrections instead of jumping, and their keys are guessed better.
+Changed: Rollback: sounds of predicted ticks play at once, exactly once.
+Changed: Tag games without a time limit count the 'it' time.
+Fixed: No stuck keys after Alt+Tab.
+Fixed: Crashes inside gta2.exe itself.
+Changed: No join/leave chat lines in the first 2 seconds of a game.

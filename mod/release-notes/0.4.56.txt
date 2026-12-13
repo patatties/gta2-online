@@ -1,0 +1,1 @@
+Changed: GTA2 Manager: the Log file box moves to the Welcome tab.

@@ -1,0 +1,1 @@
+Fixed: Cop bribes work as in the original game again (0.4.68's kept bribe is removed).

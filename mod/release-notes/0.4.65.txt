@@ -1,0 +1,1 @@
+Fixed: Target arrows follow the HUD's scale and are no longer tiny when zoomed out.

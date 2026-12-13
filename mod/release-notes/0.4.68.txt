@@ -1,0 +1,1 @@
+Changed: A cop bribe picked up without a wanted level is kept and pays at the next star.

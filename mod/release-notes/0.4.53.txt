@@ -1,0 +1,1 @@
+Changed: The Instant controls (rollback) option moves to the Network tab.

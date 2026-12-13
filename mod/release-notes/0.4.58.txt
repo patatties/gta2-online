@@ -1,0 +1,1 @@
+Fixed: Crash fixed around the intro movie (it is off by default).

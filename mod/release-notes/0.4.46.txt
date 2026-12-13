@@ -1,0 +1,1 @@
+New: The update button downloads with a progress bar, and GTA2.exe rewrites itself in place.

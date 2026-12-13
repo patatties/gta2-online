@@ -1,0 +1,1 @@
+New: GTA2 Manager has an Online tab: host and join games from the launcher, with favourites, a steady game list, and a saved bot count.

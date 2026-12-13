@@ -8,6 +8,11 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $version = (Get-Content (Join-Path $PSScriptRoot 'VERSION') -Raw).Trim()
 $tag = "v$version"
+if (-not $Notes -and -not $NotesFile) {
+    # default: the player-facing notes (English, New:/Changed:/Fixed: lines), see mod\release-full.ps1
+    $NotesFile = Join-Path $PSScriptRoot "release-notes\$version.txt"
+    if (-not (Test-Path $NotesFile)) { throw "Write $NotesFile first: one short English line per change for the player" }
+}
 
 $ErrorActionPreference = 'Continue'
 & gh release view $tag --repo patatties/gta2-online 2>&1 | Out-Null

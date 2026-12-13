@@ -1,0 +1,2 @@
+New: GTA2 Manager has a Send feedback button and the full Improvements list.
+Changed: The bug-mail line is gone from GTA2 Manager.
