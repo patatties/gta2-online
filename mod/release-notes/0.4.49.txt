@@ -1,0 +1,1 @@
+Fixed: Rebuild of 0.4.48: its GTA2.exe contained an outdated network library.
