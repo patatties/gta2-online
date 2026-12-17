@@ -1,2 +1,2 @@
-New: GTA2.exe and GTA2 Manager now carry their version in their Windows file properties.
+New: GTA2.exe now shows its version in the Windows file properties.
 Changed: The project lives in the new C:\DEV\GamesDev\gta2 layout; the OneDrive copy is built from the same release.
