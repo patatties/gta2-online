@@ -964,4 +964,4 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       parts out: 1 traffic spawner, 2 on-screen test, 4 crew spawns, 8 chase snap, 16 crew count, 32 bus stop,
       64 aggro view, 128 search range, 256 despawn margin). Never raise the online cap above 5 without finding the
       army code's machine-dependent input first.
-- [x] 0.4.89: GTA2.exe/GTA2 Manager version info resource; project moved to C:\DEV\GamesDev\gta2 (mod/repack/work); twofly.json in mod and repack; OneDrive copy rebuilt from the same release.
+- [x] 0.4.89: GTA2.exe version info resource; project moved to C:\DEV\GamesDev\gta2 (mod/repack/work); twofly.json in mod and repack; OneDrive copy rebuilt from the same release.
