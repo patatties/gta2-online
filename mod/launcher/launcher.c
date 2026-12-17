@@ -8,9 +8,11 @@
  *
  * Self-update: before the game starts, the launcher asks GitHub for the releases of the public repo
  * patatties/gta2-online (mod/release-full.ps1 publishes one for every build). A newer
- * gta2-online-<version>.zip is downloaded and checked (GitHub's SHA-256 digest, CRCs, the version marker in its
- * dplayx.dll; mod/dplay/updcore.c) and its dplayx.dll and steam_api.dll are kept in
- * Documents\My Games\GTA2\update\<version>. The newest kept version above our own (the marker in the exe's own
+ * gta2-online-<version>.zip is downloaded and checked (SHA-256 digest or checksums.txt entry, required; CRCs,
+ * the version marker in its dplayx.dll; mod/dplay/updcore.c) and its dplayx.dll and steam_api.dll are kept in
+ * Documents\My Games\GTA2\update\<version>. A gta2-repack-stub-<version>.exe in that release, checked the same
+ * way and validated as a small GUI PE of the version, is kept as the new launcher prefix; without it the old
+ * launcher prefix is kept with its PE version resource set to the new version. The newest kept version above our own (the marker in the exe's own
  * dplayx.dll) is then written into this exe itself (rewrite_exe: GTA2.exe.gta2online-new, swapped in by renaming),
  * so GTA2.exe is that version from then on; where the exe cannot be changed, those two files go over the run
  * folder's instead. Either way the update applies at once, offline too once downloaded. Rockstar's files never come from the
@@ -32,6 +34,8 @@
 #include <tlhelp32.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <string.h>
+#include <wchar.h>
 #include "../dplay/pak.h"
 #include "../dplay/updcore.h"
 
@@ -246,13 +250,14 @@ static DWORD WINAPI fetch_thread(void *arg)
     (void)arg;
     char api[1024] = UPD_REPO_API "?per_page=20", version[32];
     if (upd_allow_http) GetEnvironmentVariableA("GTA2_UPDATE_URL", api, sizeof api);
-    ZFile files[MAX_FILES]; int nf = 0;
+    ZFile files[MAX_FILES], stub = { 0 }; int nf = 0;
     char have[32];                                /* a version kept already is not downloaded again */
     if (!upd_cache_best(g_upd_root, g_own_ver, have)) lstrcpynA(have, g_own_ver, sizeof have);
-    g_fetch_result = upd_fetch(api, have, version, files, &nf, g_update_only ? 30000 : 4000, on_found, NULL);
+    g_fetch_result = upd_fetch_ex(api, have, version, files, &nf, g_update_only ? 30000 : 4000, on_found, NULL, &stub);
     if (g_fetch_result == UPD_GOT) {
-        if (!upd_cache_store(g_upd_root, version, files, nf)) g_fetch_result = UPD_FAILED;
+        if (!upd_cache_store(g_upd_root, version, files, nf, &stub)) g_fetch_result = UPD_FAILED;
         for (int i = 0; i < nf; i++) free(files[i].data);
+        free(stub.data);
     }
     return 0;
 }
@@ -351,10 +356,138 @@ static void self_update(char use[32])
     else lstrcpynA(g_upd_status, "On (up to date)", sizeof g_upd_status);
 }
 
+/* ---------------------------------------------------------------- launcher prefix: stub asset or version resource */
+
+/* small growable buffer for the VS_VERSION_INFO resource */
+typedef struct { BYTE *b; DWORD n, cap; } RcBuf;
+static void rc_put(RcBuf *b, const void *p, DWORD n)
+{
+    if (b->n + n > b->cap) {
+        DWORD cap = b->cap ? b->cap : 256;
+        while (cap < b->n + n) cap *= 2;
+        BYTE *nb = realloc(b->b, cap);
+        if (!nb) return;
+        b->b = nb; b->cap = cap;
+    }
+    memcpy(b->b + b->n, p, n); b->n += n;
+}
+static void rc_zero(RcBuf *b, DWORD n) { static const BYTE z[64] = { 0 }; while (n) { DWORD k = n > sizeof z ? sizeof z : n; rc_put(b, z, k); n -= k; } }
+static void rc_wstr(RcBuf *b, const wchar_t *s) { rc_put(b, s, (DWORD)((wcslen(s) + 1) * sizeof(wchar_t))); }
+static void rc_pad4(RcBuf *b) { while (b->n & 3) rc_zero(b, 1); }
+static void rc_put16(RcBuf *b, DWORD at, WORD v) { if (b->b && at + 1 < b->n) { b->b[at] = (BYTE)(v & 0xFF); b->b[at + 1] = (BYTE)(v >> 8); } }
+static DWORD rc_block_begin(RcBuf *b, WORD value_len, WORD type, const wchar_t *key)
+{
+    DWORD start = b->n;
+    WORD h[3] = { 0, value_len, type };
+    rc_put(b, h, 6);
+    rc_wstr(b, key);
+    rc_pad4(b);
+    return start;
+}
+static void rc_block_end(RcBuf *b, DWORD start)
+{
+    rc_pad4(b);
+    rc_put16(b, start, (WORD)(b->n - start));
+}
+static void rc_string(RcBuf *b, const wchar_t *key, const wchar_t *val)
+{
+    DWORD s = rc_block_begin(b, (WORD)(wcslen(val) + 1), 1, key);
+    rc_wstr(b, val);
+    rc_block_end(b, s);
+}
+
+/* VS_VERSION_INFO with the same strings as build.ps1's launcher.rc (language 0409, code page 1200) */
+static BYTE *make_version_resource(const char *version, DWORD *out_size)
+{
+    unsigned p[4] = { 0, 0, 0, 0 };
+    sscanf(version, "%u.%u.%u.%u", &p[0], &p[1], &p[2], &p[3]);
+    wchar_t wver[40];
+    if (!MultiByteToWideChar(CP_ACP, 0, version, -1, wver, 40)) return NULL;
+    RcBuf b = { 0 };
+    DWORD root = rc_block_begin(&b, 52, 0, L"VS_VERSION_INFO");
+    DWORD ms = (p[0] << 16) | (p[1] & 0xFFFF), ls = (p[2] << 16) | (p[3] & 0xFFFF);
+    DWORD fi[13] = { 0xFEEF04BD, 0x00010000, ms, ls, ms, ls, 0x3F, 0, 0x00040004, 1, 0, 0, 0 };
+    rc_put(&b, fi, sizeof fi);
+    DWORD sfi = rc_block_begin(&b, 0, 1, L"StringFileInfo");
+    DWORD st = rc_block_begin(&b, 0, 1, L"040904B0");
+    rc_string(&b, L"CompanyName", L"patatties");
+    rc_string(&b, L"FileDescription", L"GTA2 - GTA2 Online");
+    rc_string(&b, L"FileVersion", wver);
+    rc_string(&b, L"InternalName", L"GTA2");
+    rc_string(&b, L"OriginalFilename", L"GTA2.exe");
+    rc_string(&b, L"ProductName", L"GTA2 Online");
+    rc_string(&b, L"ProductVersion", wver);
+    rc_block_end(&b, st);
+    rc_block_end(&b, sfi);
+    DWORD vfi = rc_block_begin(&b, 0, 1, L"VarFileInfo");
+    DWORD tr = rc_block_begin(&b, 4, 0, L"Translation");
+    WORD lang[2] = { 0x0409, 1200 };
+    rc_put(&b, lang, sizeof lang);
+    rc_block_end(&b, tr);
+    rc_block_end(&b, vfi);
+    rc_block_end(&b, root);
+    if (!b.b) return NULL;
+    *out_size = b.n;
+    return b.b;
+}
+
+static BOOL patch_pe_version(const char *path, const char *version)
+{
+    DWORD n = 0;
+    BYTE *res = make_version_resource(version, &n);
+    if (!res) return FALSE;
+    HANDLE h = BeginUpdateResourceA(path, FALSE);
+    if (!h) { free(res); return FALSE; }
+    BOOL ok = UpdateResourceA(h, MAKEINTRESOURCEA(16), MAKEINTRESOURCEA(1), MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US), res, n);
+    if (!EndUpdateResourceA(h, !ok)) ok = FALSE;
+    free(res);
+    return ok;
+}
+
+/* the current launcher prefix (first `first` bytes of this exe) with its PE version resource set to `version` */
+static BYTE *patched_prefix(const char *version, DWORD first, DWORD *size_out)
+{
+    char tmp[MAX_PATH];
+    snprintf(tmp, sizeof tmp, "%s\\prefix.%lu.exe", g_upd_root, GetCurrentProcessId());
+    HANDLE out = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (out == INVALID_HANDLE_VALUE) { upd_file_log("update: cannot write %s (error %lu)", tmp, GetLastError()); return NULL; }
+    const DWORD BUF = 1u << 20;
+    BYTE *buf = malloc(BUF);
+    BOOL ok = buf != NULL;
+    uint64_t off = 0; DWORD left = first;
+    while (ok && left) {
+        DWORD k = left > BUF ? BUF : left, w = 0;
+        if (!read_at(off, buf, k) || !WriteFile(out, buf, k, &w, NULL) || w != k) ok = FALSE;
+        off += k; left -= k;
+    }
+    free(buf);
+    CloseHandle(out);
+    if (!ok) { DeleteFileA(tmp); upd_file_log("update: copying the launcher failed"); return NULL; }
+    if (!patch_pe_version(tmp, version)) {
+        upd_file_log("update: cannot update the launcher's version resource (error %lu)", GetLastError());
+        DeleteFileA(tmp); return NULL;
+    }
+    HANDLE in = CreateFileA(tmp, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (in == INVALID_HANDLE_VALUE) { DeleteFileA(tmp); upd_file_log("update: reading the updated launcher failed"); return NULL; }
+    DWORD n = GetFileSize(in, NULL), got = 0;
+    BYTE *p = NULL;
+    if (n != INVALID_FILE_SIZE && n >= 4096 && n <= MAX_ZIP) {
+        p = malloc(n);
+        if (!p || !ReadFile(in, p, n, &got, NULL) || got != n) { free(p); p = NULL; }
+    }
+    CloseHandle(in);
+    DeleteFileA(tmp);
+    if (!p) { upd_file_log("update: reading the updated launcher failed"); return NULL; }
+    *size_out = n;
+    return p;
+}
+
 /* Rewrites this exe with the kept version's dplayx.dll and steam_api.dll in its archive: GTA2.exe itself is then
  * that version (also on a USB stick, without the cache). Written next to it as GTA2.exe.gta2online-new, then
  * swapped in (a running exe can be renamed: this one becomes GTA2.exe.<pid>.gta2online-old, deleted at a later
- * start). The launcher part and Rockstar's files are copied as they are. FALSE: this exe is unchanged. */
+ * start). The launcher prefix is the release's verified stub.exe when the cache has one, else the current
+ * launcher with its PE version resource set to `version`; Rockstar's files are copied as they are. FALSE: this
+ * exe is unchanged. */
 static BOOL rewrite_exe(const char *version)
 {
     static const char *names[] = { "dplayx.dll", "steam_api.dll" };
@@ -370,25 +503,55 @@ static BOOL rewrite_exe(const char *version)
     }
     if (!repl[0] || !upd_dll_bytes_ok(repl[0], repl_size[0], version)) { free(repl[0]); free(repl[1]); return FALSE; }
 
+    /* the new launcher prefix: the release's verified stub asset when we have it, else the current launcher
+     * with the new version in its PE version resource */
+    uint8_t *prefix = NULL; DWORD prefix_size = 0;
+    char spath[MAX_PATH];
+    snprintf(spath, sizeof spath, "%s\\%s\\stub.exe", g_upd_root, version);
+    HANDLE sf = CreateFileA(spath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (sf != INVALID_HANDLE_VALUE) {
+        DWORD n = GetFileSize(sf, NULL), got = 0;
+        uint8_t *sb = NULL;
+        if (n != INVALID_FILE_SIZE && n >= 4096 && n <= MAX_STUB) {
+            sb = malloc(n);
+            if (!sb || !ReadFile(sf, sb, n, &got, NULL) || got != n) { free(sb); sb = NULL; }
+        }
+        CloseHandle(sf);
+        if (sb && upd_stub_bytes_ok(sb, n, version)) {
+            prefix = sb; prefix_size = n;
+            upd_file_log("update: using the release's launcher stub as the new prefix");
+        } else {
+            if (sb) upd_file_log("update: cached launcher stub is not valid, updating the current launcher instead");
+            free(sb);
+        }
+    }
+    if (!prefix) {
+        uint64_t first = (uint64_t)-1;
+        for (uint32_t i = 0; i < g_ft.count; i++) if (g_ent[i].data_off < first) first = g_ent[i].data_off;
+        for (uint32_t i = 0; i < g_ft.count; i++) if (g_ent[i].name_off < first) first = g_ent[i].name_off;
+        if (first == (uint64_t)-1 || first > MAX_ZIP) { free(repl[0]); free(repl[1]); return FALSE; }
+        prefix = patched_prefix(version, (DWORD)first, &prefix_size);
+        if (!prefix) { free(repl[0]); free(repl[1]); return FALSE; }
+        upd_file_log("update: launcher prefix kept, PE version resource set to %s", version);
+    }
+
     char neu[MAX_PATH], old[MAX_PATH];
     snprintf(neu, sizeof neu, "%s.gta2online-new", g_self);
     snprintf(old, sizeof old, "%s.%lu.gta2online-old", g_self, GetCurrentProcessId());
     HANDLE out = CreateFileA(neu, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (out == INVALID_HANDLE_VALUE) {
         upd_file_log("update: cannot write %s (error %lu): the update runs from the cache", neu, GetLastError());
-        free(repl[0]); free(repl[1]); return FALSE;
+        free(prefix); free(repl[0]); free(repl[1]); return FALSE;
     }
     BOOL ok = TRUE;
-    uint64_t pos = 0, first = (uint64_t)-1;
-    for (uint32_t i = 0; i < g_ft.count; i++) if (g_ent[i].data_off < first) first = g_ent[i].data_off;
-    for (uint32_t i = 0; i < g_ft.count; i++) if (g_ent[i].name_off < first) first = g_ent[i].name_off;
+    uint64_t pos = 0;
     const DWORD BUF = 1u << 20;
     uint8_t *buf = malloc(BUF);
     #define PUT(p, n) do { DWORD w_ = 0; if (ok && !(WriteFile(out, (p), (n), &w_, NULL) && w_ == (n))) ok = FALSE; pos += (n); } while (0)
     #define COPY(off, n) do { uint64_t o_ = (off), left_ = (n); while (ok && left_) { DWORD k_ = left_ > BUF ? BUF : (DWORD)left_; \
         if (!read_at(o_, buf, k_)) { ok = FALSE; break; } PUT(buf, k_); o_ += k_; left_ -= k_; } } while (0)
     ok = buf != NULL;
-    COPY(0, first);                                            /* the launcher */
+    PUT(prefix, prefix_size);                                  /* the launcher prefix */
     pak_entry *ne = malloc(g_ft.count * sizeof *ne);
     if (!ne) ok = FALSE;
     for (uint32_t i = 0; ok && i < g_ft.count; i++) {          /* the files, two of them new */
@@ -410,7 +573,7 @@ static BOOL rewrite_exe(const char *version)
     #undef COPY
     if (ok && !FlushFileBuffers(out)) ok = FALSE;
     CloseHandle(out);
-    free(buf); free(ne); free(repl[0]); free(repl[1]);
+    free(buf); free(ne); free(prefix); free(repl[0]); free(repl[1]);
     if (ok) {                                                  /* read back: footer, table and the new DLL */
         HANDLE in = CreateFileA(neu, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
         ok = in != INVALID_HANDLE_VALUE;

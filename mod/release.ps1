@@ -22,7 +22,12 @@ $ErrorActionPreference = 'Stop'
 if (git -C $repo status --porcelain) { throw 'Commit your changes first (the release is built from what is in git)' }
 
 & (Join-Path $PSScriptRoot 'build.ps1')
-$zip = Join-Path $Gta2Dist "gta2-online-$version.zip"
+& (Join-Path $PSScriptRoot 'tools\stage-release.ps1') -Version $version
+$stage = Join-Path $Gta2Work "release-$version"
+$zip = Join-Path $stage "gta2-online-$version.zip"
+$stub = Join-Path $stage "gta2-repack-stub-$version.exe"
+$checksums = Join-Path $stage 'checksums.txt'
+$twofly = Join-Path $stage 'twofly.json'
 if (-not (Test-Path $zip)) { throw "$zip was not built" }
 
 if ($exists) {
@@ -37,7 +42,7 @@ if ($exists) {
 }
 git -C $repo tag $tag
 git -C $repo push -q origin $tag
-$ghArgs = @('release', 'create', $tag, $zip, '--repo', 'patatties/gta2-online', '--title', "GTA2 Online $version")
+$ghArgs = @('release', 'create', $tag, $zip, $stub, $checksums, $twofly, '--repo', 'patatties/gta2-online', '--title', "GTA2 Online $version")
 if ($NotesFile) { $ghArgs += @('--notes-file', $NotesFile) } elseif ($Notes) { $ghArgs += @('--notes', $Notes) } else { $ghArgs += '--generate-notes' }
 & gh @ghArgs
 if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }

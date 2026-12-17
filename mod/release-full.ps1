@@ -31,9 +31,22 @@ if ($changes -notmatch '(?m)^(New|Changed|Fixed): ') { throw "$notesFile must ha
 $notes = "GTA2 $version (gta2-online $commit), built $(Get-Date -Format 'yyyy-MM-dd HH:mm'). Whole game in one exe: start it, saves in Documents\My Games\GTA2."
 $notes = "What's new in $version`n$changes`n`nBuild: " + $notes
 
-# ---- the public release with the mod zip (only once per version: raise mod\VERSION for a new one)
+# ---- the public release with the mod zip, launcher stub, checksums.txt and twofly.json (only once per
+# version: raise mod\VERSION for a new one)
 $pub = 'patatties/gta2-online'
-$zip = Join-Path $Gta2Dist "gta2-online-$version.zip"
+& (Join-Path $PSScriptRoot 'tools\stage-release.ps1') -Version $version
+$stage = Join-Path $Gta2Work "release-$version"
+$zip = Join-Path $stage "gta2-online-$version.zip"
+$stub = Join-Path $stage "gta2-repack-stub-$version.exe"
+$checksums = Join-Path $stage 'checksums.txt'
+$twofly = Join-Path $stage 'twofly.json'
+# every asset must match checksums.txt before anything is uploaded
+foreach ($line in Get-Content $checksums) {
+    if ($line -notmatch '^([0-9a-f]{64})  (.+)$') { throw "Bad checksums.txt line: $line" }
+    $want = $Matches[1]; $name = $Matches[2]
+    $got = (Get-FileHash (Join-Path $stage $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($got -ne $want) { throw "SHA-256 mismatch for $name" }
+}
 $ErrorActionPreference = 'Continue'
 gh release view "v$version" --repo $pub 2>&1 | Out-Null
 $pubExists = $LASTEXITCODE -eq 0
@@ -46,9 +59,9 @@ else {
     git -C $repo merge-base --is-ancestor $head origin/main
     if ($LASTEXITCODE -ne 0) { throw 'Push this commit to GitHub (main) first: the public release is tagged on it' }
     $pubNotes = "What's new in $version`n$changes`n`nBuild: gta2-online $version ($commit), built $(Get-Date -Format 'yyyy-MM-dd HH:mm'). GTA2.exe (the one-file game) and the folder mod update themselves to it at their next start. The zip is the mod alone (no game files)."
-    gh release create "v$version" $zip --repo $pub --latest --target $head --title "GTA2 Online $version" --notes $pubNotes
+    gh release create "v$version" $zip $stub $checksums $twofly --repo $pub --latest --target $head --title "GTA2 Online $version" --notes $pubNotes
     if ($LASTEXITCODE -ne 0) { throw 'public release failed' }
-    "published release v$version on $pub"
+    "published release v$version on $pub (zip, stub, checksums.txt, twofly.json)"
 }
 
 $ErrorActionPreference = 'Continue'

@@ -1,0 +1,3 @@
+New: GTA2.exe also updates its launcher (stub) when a new release has one, so its file properties show the new version.
+Fixed: GTA2.exe refuses an update that has no SHA-256 checksum or GitHub digest, and checks the release's checksums.txt when present.
+Fixed: Draft and pre-release versions are skipped when GTA2.exe looks for updates.

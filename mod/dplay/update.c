@@ -251,7 +251,7 @@ static void single_download(void)
     int nf = 0, r = upd_fetch(api, GTA2_VERSION, version, files, &nf, 10000, NULL, on_progress);
     g_checked_none = r == UPD_CURRENT;
     if (r == UPD_GOT) {
-        if (upd_cache_store(root, version, files, nf)) lstrcpynA(g_ready, version, sizeof g_ready);
+        if (upd_cache_store(root, version, files, nf, NULL)) lstrcpynA(g_ready, version, sizeof g_ready);
         for (int i = 0; i < nf; i++) free(files[i].data);
     }
 }

@@ -2,7 +2,7 @@
   "id": "gta2",
   "title": "GTA2",
   "type": "mod",
-  "version": "0.4.89",
+  "version": "0.4.90",
   "requires_vanilla": {
     "files": ["gta2.exe"],
     "sha256": { "gta2.exe": "420AF867036B1A66EF94C54B8DB2E7E654DA359031987C6602BCFA74972E089F" },

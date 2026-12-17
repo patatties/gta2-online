@@ -206,6 +206,12 @@ $files = Get-ChildItem $GameDir -Recurse -File | ForEach-Object { $_.FullName.Su
 $extract = $files | Where-Object { $_ -notmatch '[\\/]' -and $_ -notmatch '\.(txt|ico)$' }   # programs + configs; data stays in the exe
 & (Join-Path $mod 'tools\pack.ps1') -Launcher $launcherExe -GameDir $GameDir -Out (Join-Path $Gta2Dist 'GTA2.exe') -Files $files -Extract $extract
 
+# the launcher alone, published as the release's stub asset (gta2-repack-stub-<version>.exe): a running
+# GTA2.exe downloads it, checks its SHA-256 and uses it as its new launcher prefix (mod/launcher/launcher.c)
+$stubOut = Join-Path $Gta2Dist "gta2-repack-stub-$version.exe"
+Copy-Item $launcherExe $stubOut -Force
+"$stubOut ({0:N0} KB)" -f ((Get-Item $stubOut).Length / 1KB)
+
 # ---- 7. dist\gta2-online-<version>.zip: the mod for your own GTA2 9.6 folder (public release; no Rockstar
 # files): our dplayx.dll, Valve's steam_api.dll, install/uninstall scripts (they fetch dgVoodoo2 themselves)
 $pkg = Join-Path $build 'package'

@@ -965,3 +965,15 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       64 aggro view, 128 search range, 256 despawn margin). Never raise the online cap above 5 without finding the
       army code's machine-dependent input first.
 - [x] 0.4.89: GTA2.exe version info resource; project moved to C:\DEV\GamesDev\gta2 (mod/repack/work); twofly.json in mod and repack; OneDrive copy rebuilt from the same release.
+- [x] 0.4.90 GTA2.exe self-update: downloads the release's gta2-repack-stub-<version>.exe (verified SHA-256 against
+      checksums.txt or GitHub's digest, small 32-bit GUI PE of that version, never a full repack) and uses it as the
+      new launcher prefix; without a stub the old prefix is kept and its PE version resource is set to the new
+      version (Win32 resource API), so FileVersion/ProductVersion show the update. The zip and stub need a SHA-256
+      from checksums.txt or GitHub's digest (refused when neither, or when they disagree); drafts and prereleases
+      are skipped. Release pipeline stages the zip, stub, checksums.txt and twofly.json in work\release-<version>.
+      Tests (work\scratch\fix-gta2\test_update.py, 34 checks against a 0.4.89 build with the new launcher): stub
+      rewrite (prefix = stub hash, PE 0.4.90, .old cleanup, second run up to date), prefix-kept fallback with PE
+      0.4.90, bad checksum / missing digest / conflict refused, prerelease and draft skipped, invalid stub rejected,
+      --update-only exit 0/1/2, GTA2_UPDATE_INPLACE=0 and read-only folder cache fallback. Note: the already
+      installed 0.4.89 exe still carries the old updater, so its own update to 0.4.90 keeps the old prefix and
+      skips these checks; the new updater takes effect in builds from 0.4.90 on.
