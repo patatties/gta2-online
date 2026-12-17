@@ -12,7 +12,8 @@ param([string]$Out = (Join-Path $env:TEMP 'gta2-online'), [int]$LanPort = 47400,
 $ErrorActionPreference = 'Stop'
 $t = Join-Path $PSScriptRoot 'gta2.ps1'
 $dump = Join-Path $PSScriptRoot 'dlgdump.ps1'
-$game = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'dist\GTA2'
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'paths.ps1')
+$game = Join-Path $Gta2Dist 'GTA2'
 $log = Join-Path $game 'gta2-online.log'
 $ini = Join-Path $game 'gta2-test-settings.ini'
 New-Item -ItemType Directory -Force $Out | Out-Null

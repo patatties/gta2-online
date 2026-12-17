@@ -38,7 +38,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path))
-if (-not $GameDir) { $GameDir = Join-Path $repo 'dist\GTA2' }
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'paths.ps1')
+if (-not $GameDir) { $GameDir = Join-Path $Gta2Dist 'GTA2' }
 $Desk = 'gta2-test'
 
 Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'

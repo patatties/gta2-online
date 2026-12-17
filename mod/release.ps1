@@ -6,6 +6,7 @@
 param([string]$Notes = '', [string]$NotesFile = '')
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'paths.ps1')
 $version = (Get-Content (Join-Path $PSScriptRoot 'VERSION') -Raw).Trim()
 $tag = "v$version"
 if (-not $Notes -and -not $NotesFile) {
@@ -21,7 +22,7 @@ $ErrorActionPreference = 'Stop'
 if (git -C $repo status --porcelain) { throw 'Commit your changes first (the release is built from what is in git)' }
 
 & (Join-Path $PSScriptRoot 'build.ps1')
-$zip = Join-Path $repo "dist\gta2-online-$version.zip"
+$zip = Join-Path $Gta2Dist "gta2-online-$version.zip"
 if (-not (Test-Path $zip)) { throw "$zip was not built" }
 
 if ($exists) {

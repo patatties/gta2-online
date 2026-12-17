@@ -12,6 +12,7 @@
 param([switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'paths.ps1')
 $target = 'patatties/full-games'
 $tag = 'gta2'
 
@@ -20,7 +21,7 @@ if ($vis -ne 'PRIVATE') { throw "$target is $vis, not PRIVATE: not uploading" }
 if (git -C $repo status --porcelain) { throw 'Commit your changes first' }
 
 if (-not $NoBuild) { & (Join-Path $PSScriptRoot 'build.ps1') }
-$exe = Join-Path $repo 'dist\GTA2.exe'
+$exe = Join-Path $Gta2Dist 'GTA2.exe'
 $version = (Get-Content (Join-Path $PSScriptRoot 'VERSION') -Raw).Trim()
 $commit = git -C $repo rev-parse --short HEAD
 $notesFile = Join-Path $PSScriptRoot "release-notes\$version.txt"
@@ -32,7 +33,7 @@ $notes = "What's new in $version`n$changes`n`nBuild: " + $notes
 
 # ---- the public release with the mod zip (only once per version: raise mod\VERSION for a new one)
 $pub = 'patatties/gta2-online'
-$zip = Join-Path $repo "dist\gta2-online-$version.zip"
+$zip = Join-Path $Gta2Dist "gta2-online-$version.zip"
 $ErrorActionPreference = 'Continue'
 gh release view "v$version" --repo $pub 2>&1 | Out-Null
 $pubExists = $LASTEXITCODE -eq 0
@@ -64,13 +65,13 @@ if ($exists) {
 }
 "uploaded GTA2.exe $version ($commit) to $target release '$tag'"
 
-# and a copy in the project's development folder on the user's OneDrive (Personal):
-# OneDrive\Gamesdev\gta2-online\Full-games (all development files live under OneDrive\Gamesdev\gta2-online)
-$od = if ($env:OneDriveConsumer) { $env:OneDriveConsumer } else { Join-Path $env:USERPROFILE 'OneDrive' }
-$dest = Join-Path $od 'Gamesdev\gta2-online\Full-games'
+# and the one copy of the end product next to the other games: OneDrive\Games\Games\GTA2.exe
+# (C:\DEV\GamesDev\AGENTS.md 3.1: OneDriveCommercial, else the personal OneDrive; never a copy under C:\DEV\GamesDev)
+$od = @($env:OneDriveCommercial, $env:OneDriveConsumer, $env:OneDrive, (Join-Path $env:USERPROFILE 'OneDrive')) | Where-Object { $_ } | Select-Object -First 1
+$dest = Join-Path $od 'Games\Games'
 New-Item -ItemType Directory -Force $dest | Out-Null
 $target = Join-Path $dest (Split-Path -Leaf $exe)
-Get-ChildItem $dest -Filter '*.old-*' -ErrorAction SilentlyContinue | Remove-Item -ErrorAction SilentlyContinue   # left by earlier runs
+Get-ChildItem $dest -Filter "$(Split-Path -Leaf $exe).old-*" -ErrorAction SilentlyContinue | Remove-Item -ErrorAction SilentlyContinue   # left by earlier runs
 try { Copy-Item $exe $target -Force -ErrorAction Stop }
 catch {
     # the game is running from it: a running exe can be renamed, then the new one goes in its place

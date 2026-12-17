@@ -1,0 +1,23 @@
+{
+  "id": "gta2",
+  "title": "GTA2",
+  "type": "mod",
+  "version": "0.4.89",
+  "requires_vanilla": {
+    "files": ["gta2.exe"],
+    "sha256": { "gta2.exe": "420AF867036B1A66EF94C54B8DB2E7E654DA359031987C6602BCFA74972E089F" },
+    "source": "C:\\DEV\\vanilla\\gta2\\GTA2INSTALLER.exe (Rockstar GTA2 9.6 installer; mod\\build.ps1 unpacks it)"
+  },
+  "entry": "gta2.exe",
+  "mod_asset": "gta2-online-<version>.zip (dplayx.dll + steam_api.dll, unpacked into the GTA2 9.6 folder)",
+  "update": { "provider": "github-releases", "repo": "patatties/gta2-online" },
+  "save_dir": "%DOCUMENTS%\\My Games\\GTA2",
+  "multiplayer": { "lan": true, "steam": true, "steam_app_id": 480 },
+  "repack": {
+    "type": "repack",
+    "entry": "GTA2.exe",
+    "location": "OneDrive\\Games\\Games\\GTA2.exe",
+    "update": { "provider": "github-releases", "repo": "patatties/gta2-online", "self_update": "in place" },
+    "private_copy": "patatties/full-games release 'gta2'"
+  }
+}

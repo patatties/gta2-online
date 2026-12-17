@@ -4,15 +4,17 @@
 #   2. dplayx.dll (mod\dplay): portable settings + DirectPlay replacement with LAN and Steam
 #   3. dgVoodoo2 (DDraw.dll, D3DImm.dll) for the renderer on modern Windows
 param(
-    [string]$Installer = (Join-Path (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)) 'GTA2INSTALLER.exe'),
+    [string]$Installer,
     [string]$GameDir,
     [switch]$Fresh
 )
 $ErrorActionPreference = 'Stop'
 $mod = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repo = Split-Path -Parent $mod
-if (-not $GameDir) { $GameDir = Join-Path $repo 'dist\GTA2' }
-$build = Join-Path $mod 'build'
+. (Join-Path $mod 'paths.ps1')   # dist, build, installer and tools folders
+if (-not $Installer) { $Installer = $Gta2Installer }
+if (-not $GameDir) { $GameDir = Join-Path $Gta2Dist 'GTA2' }
+$build = $Gta2Build
 New-Item -ItemType Directory -Force $build | Out-Null
 $version = (Get-Content (Join-Path $mod 'VERSION') -Raw).Trim()
 
@@ -44,10 +46,10 @@ if ($Fresh -or -not (Test-Path (Join-Path $GameDir 'gta2.exe'))) {
 
 # ---- 2. dplayx.dll
 $cc = $null
-foreach ($d in (Join-Path $mod 'tools\llvm-mingw'), $env:LLVM_MINGW, 'F:\GAMES\FIFA 98\mod\tools\llvm-mingw') {
+foreach ($d in (Join-Path $mod 'tools\llvm-mingw'), $env:LLVM_MINGW, $(if ($Gta2Tools) { Join-Path $Gta2Tools 'llvm-mingw' })) {
     if ($d -and (Test-Path -LiteralPath "$d\bin\i686-w64-mingw32-clang.exe")) { $cc = Join-Path $d 'bin\i686-w64-mingw32-clang.exe'; break }
 }
-if (-not $cc) { throw 'llvm-mingw not found: unpack an llvm-mingw ucrt-x86_64 release to mod\tools\llvm-mingw' }
+if (-not $cc) { throw 'llvm-mingw not found: unpack an llvm-mingw ucrt-x86_64 release to C:\DEV\GamesDev\_tools\llvm-mingw (or mod\tools\llvm-mingw)' }
 $skipSrc = @($env:GTA2_BUILD_EXCLUDE -split ',' | Where-Object { $_ })   # work in progress left out, e.g. 'fps.c'
 $src = Get-ChildItem (Join-Path $mod 'dplay\*.c') | Where-Object { $skipSrc -notcontains $_.Name } | ForEach-Object FullName
 $dll = Join-Path $build 'dplayx.dll'
@@ -151,7 +153,40 @@ public static class IconOut {
 '@
     [IconOut]::Save((Join-Path $GameDir 'gta2.exe'), $ico)
 }
-Set-Content (Join-Path $lbuild 'launcher.rc') '1 ICON "gta2.ico"' -Encoding ASCII
+$vv = @($version -split '\.' | ForEach-Object { [int]($_ -replace '[^0-9].*$', '') })
+while ($vv.Count -lt 4) { $vv += 0 }
+$verNum = $vv[0..3] -join ','
+$rcText = @"
+1 ICON "gta2.ico"
+1 VERSIONINFO
+FILEVERSION $verNum
+PRODUCTVERSION $verNum
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "patatties"
+      VALUE "FileDescription", "GTA2 - GTA2 Online"
+      VALUE "FileVersion", "$version"
+      VALUE "InternalName", "GTA2"
+      VALUE "OriginalFilename", "GTA2.exe"
+      VALUE "ProductName", "GTA2 Online"
+      VALUE "ProductVersion", "$version"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+"@
+Set-Content (Join-Path $lbuild 'launcher.rc') $rcText -Encoding ASCII
 $windres = Join-Path (Split-Path $cc) 'i686-w64-mingw32-windres.exe'
 $res = Join-Path $lbuild 'launcher-res.o'
 $launcherExe = Join-Path $lbuild 'GTA2-launcher.exe'
@@ -169,7 +204,7 @@ if (-not $ok) { throw 'launcher build failed' }
 $skip = '^(gta2-online\.log|gta2-settings\.ini|gta2-test-.*|gta2-net-.*|dgVoodooCpl\.exe|player[\\/].*|no-update|gta2-restart|gta2-online-update\.lock|.*\.gta2online-(old|new))$'
 $files = Get-ChildItem $GameDir -Recurse -File | ForEach-Object { $_.FullName.Substring($GameDir.Length + 1) } | Where-Object { $_ -notmatch $skip }
 $extract = $files | Where-Object { $_ -notmatch '[\\/]' -and $_ -notmatch '\.(txt|ico)$' }   # programs + configs; data stays in the exe
-& (Join-Path $mod 'tools\pack.ps1') -Launcher $launcherExe -GameDir $GameDir -Out (Join-Path $repo 'dist\GTA2.exe') -Files $files -Extract $extract
+& (Join-Path $mod 'tools\pack.ps1') -Launcher $launcherExe -GameDir $GameDir -Out (Join-Path $Gta2Dist 'GTA2.exe') -Files $files -Extract $extract
 
 # ---- 7. dist\gta2-online-<version>.zip: the mod for your own GTA2 9.6 folder (public release; no Rockstar
 # files): our dplayx.dll, Valve's steam_api.dll, install/uninstall scripts (they fetch dgVoodoo2 themselves)
@@ -179,7 +214,7 @@ New-Item -ItemType Directory -Force $pkg | Out-Null
 Copy-Item $dll, (Join-Path $mod 'steam\steam_api.dll') $pkg
 Copy-Item (Join-Path $mod 'package\*') $pkg
 Copy-Item (Join-Path $repo 'LICENSE'), (Join-Path $repo 'THIRD-PARTY-NOTICES.md') $pkg
-$zipOut = Join-Path $repo "dist\gta2-online-$version.zip"
+$zipOut = Join-Path $Gta2Dist "gta2-online-$version.zip"
 Remove-Item $zipOut -ErrorAction SilentlyContinue
 Compress-Archive -Path (Join-Path $pkg '*') -DestinationPath $zipOut
 "$zipOut ({0:N0} KB)" -f ((Get-Item $zipOut).Length / 1KB)

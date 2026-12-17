@@ -6,7 +6,8 @@ param([int]$Ai = 0, [int]$Bots = 1, [string]$Out = (Join-Path $env:TEMP 'gta2-bo
       [int]$TimeLimit = 0, [int]$LanPort = 0, [int]$Shots = 1)   # -TimeLimit <minutes> (else the test settings' limit); -Shots: screenshots spread over -Seconds
 $ErrorActionPreference = 'Stop'
 $t = Join-Path $PSScriptRoot 'gta2.ps1'
-$game = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'dist\GTA2'
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'paths.ps1')
+$game = Join-Path $Gta2Dist 'GTA2'
 $log = Join-Path $game 'gta2-online.log'
 New-Item -ItemType Directory -Force $Out | Out-Null
 function T { & $t @args }

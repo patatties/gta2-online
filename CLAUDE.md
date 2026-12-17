@@ -3,6 +3,8 @@
 GTA2 as a portable game for Windows 10/11, with multiplayer over LAN and Steam. Rockstar's previously free download was **not freeware**; its official terms prohibited third-party mirrors without written permission. Never describe a full build containing Rockstar assets as freely redistributable.
 The user talks to you in Dutch. Answer in Dutch. Code, comments, commits and docs are in English.
 
+**Base rules: `C:\DEV\GamesDev\AGENTS.md`** (GamesDev layout, TwoFly, issues, testing, releases). Read it first; this file only adds what is specific to GTA2. The game's fixed name there is `gta2` (register `C:\DEV\GamesDev\GAMES.md`, tracker label `game:gta2`).
+
 **This repo is PUBLIC.** Never commit Rockstar's game files, the installer, a full build, or personal data
 (Steam IDs, names from logs or screenshots). The `.gitignore` is a whitelist.
 
@@ -43,23 +45,25 @@ Never copy private details from the tracker into this public repo.
 ## Working rules (agreed with the user)
 
 - **to-do.md is the single list of open work.** Add every new problem or wish; mark finished items; update it in the same commit as the work.
-- **Branches:** one branch, `main` (the user, 2026-12-06): no `dev`. Build and test in a worktree under `wt\<task>`, then push to `main`.
+- **Branches:** one branch, `main` (the user, 2026-12-06): no `dev`. Build and test in a worktree under `C:\DEV\GamesDev\gta2\work\wt\<task>`, then push to `main`.
 - **Commit and push** after each piece of work.
 - **Release notes (the user, 2026-12-13):** every release says in English what changed for the player, first: one short line per change, `New:`, `Changed:` or `Fixed:`, plain text, no pictures or links (TwoFly shows them under What's new). Write `mod\release-notes\<version>.txt` in the same commit as the version bump; `release-full.ps1` and `release.ps1` refuse to release without it and put the build details (hash, build time, update text) after it. A task thread that raises `mod\VERSION` writes that file; the release thread checks it. Old releases keep their tags and assets; only the text is edited with `gh release edit --notes-file`.
 - **Full build (`dist\GTA2.exe`, the whole game in one exe):** `mod\release-full.ps1` builds it, but only the project's release thread runs it,
   when the coordinator says so; task threads never release (the user, 2026-12-07). It puts the exe in:
   - the GitHub repo `patatties/full-games`, release `gta2`. That repo stays **private forever**;
-  - the user's OneDrive, folder `OneDrive\Gamesdev\gta2-online\Full-games`, as ONE plain `GTA2.exe`.
-- **Development folder (the user, 2026-12-11):** everything for this project lives in `OneDrive\Gamesdev\gta2-online`
-  and nowhere else in OneDrive or the user profile. `GTA2` = this repo (main), `GTA2-release` = clean release worktree,
-  `wt\<task>` = temporary test/build worktrees, `screenshots\` and `testlogs\` = test output, `Full-games\` = full build,
-  `oud\` = old copies. Never put files in the OneDrive root or in `C:\Users\<name>` directly.
+  - `OneDrive\Games\Games\GTA2.exe` (next to the other games; `$env:OneDriveCommercial`, else the personal OneDrive), as ONE plain `GTA2.exe`. No other copy is kept.
+- **Development folder (the user, 2026-12-13, replaces the OneDrive folder):** everything lives in `C:\DEV\GamesDev\gta2\` and nowhere else:
+  `mod\` = this repo (main checkout), `work\` = everything else: `work\dist\` and `work\build\` (build output, see `mod\paths.ps1`),
+  `work\wt\<task>` = temporary test/build worktrees (each keeps its own `dist\`), `work\release-wt\` = clean release worktree,
+  `work\testlogs\`, `work\screenshots\`, `work\logs\` (logs of the user's gaming PC), `work\ref\` (reGTA2 reference).
+  Vanilla: `W:\vanilla\gta2\GTA2INSTALLER.exe` (read only). Compiler: `C:\DEV\GamesDev\_tools\llvm-mingw`.
+  Saves and settings: `Documents\My Games\GTA2\`. Old copies: `C:\DEV\GamesDev\_oud\gta2\`. Never put GTA2 files anywhere else.
 
   The full build never goes anywhere public.
   Why: the user plays this exe and takes it to LAN parties, but Rockstar's files must not be shared publicly.
 - **Standalone:** only files in the game folder (folder build), or the temporary run folder plus `Documents\My Games\GTA2` (single exe). No registry keys, no system changes.
 - **Normal play stays normal:** fullscreen, normal sound, all levels open. Test settings come only from the test helper (`GTA2_TEST=1`).
-- **Tests** with `mod\test\gta2.ps1` (background by default: invisible desktop, volume 0; `-Visible` only when the user asks; `-Exe single` for GTA2.exe, saves in `dist\test-saves`, run folder `%TEMP%\GTA2-test-run`, never the user's own).
+- **Tests** with `mod\test\gta2.ps1` (background by default: invisible desktop, volume 0; `-Visible` only when the user asks; `-Exe single` for GTA2.exe, saves in `work\dist\test-saves`, run folder `%TEMP%\GTA2-test-run`, never the user's own).
   - Never test while the user plays; never run test processes from the user's own exe paths (Windows keeps per-app volume per path).
   - Network tests: every parallel run uses its own `-LanPort`; the desync detector (`-Sync`) proves lockstep.
   - The helper only touches processes with a test marker.

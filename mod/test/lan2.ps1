@@ -13,7 +13,8 @@ param([string]$Out = (Join-Path $env:TEMP 'gta2-lan2'), [switch]$NoStart, [switc
 # -Keys: key script for both players after the start (e.g. 'up*2000 left*400 up*1500'); -Play: seconds of game
 $ErrorActionPreference = 'Stop'
 $t = Join-Path $PSScriptRoot 'gta2.ps1'
-$game = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'dist\GTA2'
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'paths.ps1')
+$game = Join-Path $Gta2Dist 'GTA2'
 $log = Join-Path $game 'gta2-online.log'
 New-Item -ItemType Directory -Force $Out | Out-Null
 function T { & $t @args }

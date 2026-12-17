@@ -7,7 +7,8 @@
 # caller of rand() first), and the draws each machine made outside ticks just before it (exit code 1).
 param([Alias('Pids')][string[]]$PidList, [string]$Dir, [string]$A, [string]$B, [int]$Context = 6)
 $ErrorActionPreference = 'Stop'
-if (-not $Dir) { $Dir = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'dist\GTA2' }
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'paths.ps1')
+if (-not $Dir) { $Dir = Join-Path $Gta2Dist 'GTA2' }
 $p = @($PidList -split '[,\s]+' | Where-Object { $_ })
 if (-not $A -and $p.Count -ge 2) { $A = Join-Path $Dir "gta2-randlog-$($p[0]).txt"; $B = Join-Path $Dir "gta2-randlog-$($p[1]).txt" }
 if (-not $A -or -not $B) { 'rand diff: give -Pids <a>,<b> or -A <file> -B <file>'; exit 2 }

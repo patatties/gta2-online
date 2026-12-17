@@ -5,7 +5,8 @@
 # Prints "in sync for N checkpoints" or the first frame where they differ (and which fields), exit code 0/1.
 param([Alias('Pids')][string[]]$PidList, [int]$Last = 2, [string]$Log)
 $ErrorActionPreference = 'Stop'
-if (-not $Log) { $Log = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'dist\GTA2\gta2-online.log' }
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'paths.ps1')
+if (-not $Log) { $Log = Join-Path $Gta2Dist 'GTA2\gta2-online.log' }
 $rx = '^\S+ \S+\[(\d+)\] sync: frame (\d+) (.*)$'
 $lines = Get-Content $Log | Where-Object { $_ -match ' sync: frame ' }
 $Pids = [int[]]@($PidList -split '[,\s]+' | Where-Object { $_ })   # also "1,2" from powershell -File
