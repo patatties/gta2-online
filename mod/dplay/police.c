@@ -61,6 +61,19 @@
  *   right past the edge of the picture. The near (traffic) pass now sees crew type 3, and the far pass makes army
  *   vehicles, COP_TRAFFIC_OFFSET blocks out.
  *
+ * - Six-star army on foot (0.4.93): walking army guards (occupation 31, Char_Pool SpawnPedestrianAt default
+ *   branch) and army crew soldiers (occupation 27) have mThreatSearch = line_of_sight_1 and
+ *   mThreatReaction = 1/2. Ped::Threat_Reaction_AI 0x43F340 only refreshes their target through the one global
+ *   line-of-sight slot (gLosCheckSlotFree 0x591E8A: one ped per tick, cleared again at 0x43F8AD / 0x43FC1C), and
+ *   every tick without it counts as "target unseen" (mTargetUnseenCounter +0x20C incremented at 0x43FBF3). After
+ *   15 such ticks it gives up (SetObjective2(no_obj), bAttacking cleared at 0x43FCA4). With the mod's dozens of
+ *   line-of-sight peds (walking guards spread over the wide view, crew soldiers) they starve each other, so a
+ *   guard attacks for a moment and then drops the player; and they only ever acquire a target when the guard is
+ *   in the player's camera view and the player in its 90-degree view cone (IsThreatToSearchingPed 0x437670, mode 5).
+ *   While the army is the highest crew type in pursuit (mHighestCrewTypeInPursuit 6), every army soldier on foot
+ *   now gets the nearest wanted player as its kill target (the game's own objective kill_char_on_foot_20, set with
+ *   the game's Ped::SetObjective2 0x436920) and its unseen counter is kept at 0, so it hunts and attacks
+ *   persistently like the original army close to the player. Game state only, the same on every machine.
  * Lockstep: everything depends only on game state and the constants here, so every machine does the same.
  * GTA2_POLICEFAR=0 turns it off (tests; every machine of a network test must use the same value). */
 #include "gta2online.h"
@@ -687,6 +700,76 @@ static void *__fastcall find_target(BYTE *ped, void *edx, int max_x_check)
     return g_find_orig(ped, edx, max_x_check);
 }
 
+/* ---------------------------------------------------------------- six-star army on foot */
+
+#define PED_ATTACKER      0x144
+#define PED_INTERNAL_TGT  0x14C
+#define PED_NEXT          0x160
+#define PED_GAMEOBJ       0x168
+#define PED_CAR           0x16C
+#define PED_CAM           0x1AC
+#define PED_UNSEEN        0x20C
+#define PED_WANTED        0x20A
+#define PED_FLAGS         0x21C   /* mBf21C: bit 0 active, bit 2 bPanicking */
+#define PED_OCC           0x240
+#define PED_INTERNAL_OBJ  0x25C
+#define PED_STATE1        0x278   /* 8 immobilized, 9 dead */
+#define PL_PED            0x2C4
+#define VA_SET_OBJ2       0x436920   /* void Ped::SetObjective2(int objective, s16 timer), thiscall */
+#define OBJ_KILL_CHAR     0x14       /* kill_char_on_foot_20 */
+#define ARMY_OCC_CREW     27
+#define ARMY_OCC_WALKING  31
+
+/* all army soldiers on foot go for the wanted player while the army is the highest crew type in pursuit */
+static void army_hunt(void)
+{
+    BYTE *pol = G_POLICE;
+    if (!pol || pol[POL_CREW_TYPE] != 6) return;
+    BYTE *game = game_ptr();
+    if (!game) return;
+    int n = game[GAME_NPLAYERS];
+    BYTE **pl = (BYTE **)(game + GAME_PLAYERS);
+    BYTE *tgt[MAX_PL];
+    int nt = 0;
+    for (int i = 0; i < n && i < MAX_PL; i++) {
+        BYTE *p = pl[i];
+        if (!p || !p[PL_IN_USE]) continue;
+        BYTE *pd = *(BYTE **)(p + PL_PED);
+        if (!pd || !(*(DWORD *)(pd + PED_FLAGS) & 1) || !*(BYTE **)(pd + PED_GAMEOBJ)) continue;
+        int st = *(int *)(pd + PED_STATE1);
+        if (st == 8 || st == 9) continue;
+        if (*(short *)(pd + PED_WANTED) <= 0) continue;
+        tgt[nt++] = pd;
+    }
+    if (!nt) return;
+    BYTE *pp = *(BYTE **)0x5E5BBC, *ped = pp ? *(BYTE **)(pp + 4) : NULL;
+    for (int k = 0; ped && k < 1000; k++, ped = *(BYTE **)(ped + PED_NEXT)) {
+        int occ = *(int *)(ped + PED_OCC);
+        if (occ != ARMY_OCC_CREW && occ != ARMY_OCC_WALKING) continue;
+        DWORD fl = *(DWORD *)(ped + PED_FLAGS);
+        if (!(fl & 1) || !*(BYTE **)(ped + PED_GAMEOBJ) || *(BYTE **)(ped + PED_CAR)) continue;
+        int st = *(int *)(ped + PED_STATE1);
+        if (st == 8 || st == 9) continue;
+        /* nearest wanted player, first in player order on a tie (game state only) */
+        LONG px = *(LONG *)(ped + PED_CAM), py = *(LONG *)(ped + PED_CAM + 4);
+        BYTE *t = NULL;
+        LONG bd = 0;
+        for (int i = 0; i < nt; i++) {
+            LONG dx = *(LONG *)(tgt[i] + PED_CAM) - px, dy = *(LONG *)(tgt[i] + PED_CAM + 4) - py;
+            if (dx < 0) dx = -dx;
+            if (dy < 0) dy = -dy;
+            LONG d = dx > dy ? dx : dy;
+            if (!t || d < bd) { t = tgt[i]; bd = d; }
+        }
+        if (*(int *)(ped + PED_INTERNAL_OBJ) != OBJ_KILL_CHAR || *(BYTE **)(ped + PED_INTERNAL_TGT) != t) {
+            ((void (__fastcall *)(void *, void *, int, int))VA_SET_OBJ2)(ped, NULL, OBJ_KILL_CHAR, 9999);
+            *(BYTE **)(ped + PED_INTERNAL_TGT) = t;
+        }
+        *(DWORD *)(ped + PED_FLAGS) |= 4;       /* bPanicking */
+        *(WORD *)(ped + PED_UNSEEN) = 0;        /* the shared line-of-sight slot must not make it give up */
+    }
+}
+
 /* ---------------------------------------------------------------- keeping them */
 
 static void __fastcall despawn_mgr(BYTE *car, void *edx)
@@ -704,11 +787,13 @@ static void __fastcall despawn_mgr(BYTE *car, void *edx)
    while player 2's goes on (police wanted level must stay up: the several-wanted-players fix) */
 static int g_test_wanted, g_test_wanted2;
 static int g_test_wanted_at;           /* GTA2_TEST_WANTED_AT=<tick>: hold the wanted points only from this tick on */
+static int g_test_min_hp = 1000, g_test_last_hp, g_test_deaths;   /* test report: lowest health / deaths since the last line (log only) */
 static int g_net_stars = 4;             /* online star cap (NETCOPS_MAX_STARS); test mode only: GTA2_TEST_NETSTARS=<1..6> */
 
 static void police_tick(void)
 {
     hist_tick();
+    army_hunt();
     if (g_crews_imm[0]) {               /* 2027 gameplay: three police crews at 3 and 4 stars (game: two) */
         BYTE want = gameplay_active() ? 3 : 2;
         for (int i = 0; i < 2; i++) if (*g_crews_imm[i] != want) *g_crews_imm[i] = want;
@@ -731,6 +816,12 @@ static void police_tick(void)
             BYTE cap = G_POLICE[0x660];
             if (pd && ((BYTE (__fastcall *)(void *, void *))0x434C00)(pd, NULL) > cap)
                 ((void (__fastcall *)(void *, void *, int))0x434CD0)(pd, NULL, cap);
+        }
+        if (ped) {                      /* test report: lowest health and deaths between the 30 s lines */
+            int hp = *(short *)(ped + 0x216);
+            if (hp >= 0 && hp < g_test_min_hp) g_test_min_hp = hp;
+            if (g_test_last_hp >= 0 && g_test_last_hp <= 30 && hp >= 80) g_test_deaths++;   /* health back up: respawned */
+            g_test_last_hp = hp;
         }
         if (G_POLICE && t % 50 == 1) {   /* Police::RegisterCriminal (0x4A9D60): a pursuit for these points */
             if (ped && !let_go) ((void (__fastcall *)(void *, void *, void *))0x4A9D60)(G_POLICE, NULL, ped);
@@ -760,19 +851,24 @@ static void police_tick(void)
             gl_log("police: test: peds %d, walking army guards %d, dummy count %d of %d", peds, army, *(BYTE *)0x5E5BEA,
                    zoom_dummy_limit(wanted_level()));
         }
-        {   /* walking army guards (occupation 31): attacking the player? (wanted level test) */
+        {   /* army soldiers on foot (occupation 31 walking guards, 27 crew soldiers): attacking the player? (wanted level test) */
             BYTE *pp = *(BYTE **)0x5E5BBC, *p = pp ? *(BYTE **)(pp + 4) : NULL;
-            int peds = 0, target_player = 0, panicking = 0, attacking = 0;
+            int peds = 0, crew = 0, crew_foot = 0, target_player = 0, tg_guard = 0, tg_crew = 0, panicking = 0, attacking = 0, at_guard = 0, at_crew = 0;
             for (int k = 0; p && k < 1000; k++, p = *(BYTE **)(p + 0x160)) {
-                if (*(int *)(p + 0x240) != 31) continue;
-                peds++;
+                int occ = *(int *)(p + 0x240);
+                if (occ != 31 && occ != 27) continue;
+                int is_walk = occ == 31;
+                if (is_walk) peds++;
+                else { crew++; if (!*(BYTE **)(p + 0x16C)) crew_foot++; }
                 DWORD fl = *(DWORD *)(p + 0x21C);
-                if (*(BYTE **)(p + 0x14C) == ped) target_player++;
+                if (*(BYTE **)(p + 0x14C) == ped) { target_player++; if (is_walk) tg_guard++; else tg_crew++; }
                 if (fl & 4) panicking++;
-                if (fl & 0x800) attacking++;
+                if (fl & 0x800) { attacking++; if (is_walk) at_guard++; else at_crew++; }
             }
-            gl_log("police: test: army guards %d, targeting player %d, panicking %d, attacking %d; player health %d",
-                   peds, target_player, panicking, attacking, ped ? *(short *)(ped + 0x216) : -1);
+            int hp = ped ? *(short *)(ped + 0x216) : -1;
+            gl_log("police: test: army guards %d, crew soldiers %d (%d on foot), targeting player %d (guards %d, crew %d), panicking %d, attacking %d (guards %d, crew %d); player health %d, lowest %d, deaths %d",
+                   peds, crew, crew_foot, target_player, tg_guard, tg_crew, panicking, attacking, at_guard, at_crew, hp, g_test_min_hp, g_test_deaths);
+            g_test_min_hp = 1000;
         }
         if (g_test_wanted2 && G_POLICE) {
             BYTE *t = G_POLICE + 0x464;
@@ -964,6 +1060,7 @@ void police_init(void)
     if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_WANTED", v, sizeof v))
         g_test_wanted = atoi(v);
     if (g_test_wanted && GetEnvironmentVariableA("GTA2_TEST_NETSTARS", v, sizeof v) && atoi(v) >= 1 && atoi(v) <= 6) g_net_stars = atoi(v);
+    if (g_test_wanted) g_test_last_hp = -1;
     if (g_test_wanted && GetEnvironmentVariableA("GTA2_TEST_WANTED2", v, sizeof v)) g_test_wanted2 = atoi(v);
     if (g_test_wanted && GetEnvironmentVariableA("GTA2_TEST_WANTED_AT", v, sizeof v)) g_test_wanted_at = atoi(v);
     DWORD skip = 0;                     /* test mode only, GTA2_TEST_POLSKIP=<bits>: leave parts out (desync hunting) */

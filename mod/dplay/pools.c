@@ -32,6 +32,22 @@ static const struct { DWORD at; DWORD orig; DWORD repl; } g_patch[] = {
     { 0x44690F, 0x11940, 12 * CELLS * POOL_SCALE },
 };
 
+/* The shared Ped_List node pool (block pointer 0x5E5FBC): 99 nodes of 8 bytes (a Ped pointer and the next node),
+ * built on first use by the constructor at 0x4355E0 out of the block allocated by the operator new call at
+ * 0x441783 (object size 0x324 = 8 + 99 * 8 + 4). Every Ped_List (e.g. the path list Ped_List::
+ * AddPedToBackIfMissing 0x445F30 adds a ped to when it starts finding a path) takes its nodes from it, and the
+ * pool's pop 0x445EF0 does not check for an empty list: at six stars all army soldiers on foot hunt the player at
+ * once (police.c army_hunt), more than 99 peds want a path node at the same time and the pop reads through NULL
+ * (FAULT at 0x445EF2, AddPedToBackIfMissing, from the ped state machine). PEDLIST_SCALE times larger: 396 nodes.
+ * Same on every machine: lockstep-safe. */
+#define PEDLIST_SCALE 4
+#define PEDLIST_NODES 99
+static const struct { DWORD at; DWORD orig; DWORD repl; } g_patch_pedlist[] = {
+    { 0x44177F, 0x00000324, 8 + PEDLIST_NODES * PEDLIST_SCALE * 8 + 4 },   /* pushl size at 0x44177E */
+    { 0x4355E5, 0x00000063, PEDLIST_NODES * PEDLIST_SCALE },               /* mov $0x63, %ecx at 0x4355E4 */
+    { 0x4355FF, 0x00000320, 8 + PEDLIST_NODES * PEDLIST_SCALE * 8 },       /* movl $0, 0x320(%eax) at 0x4355FD */
+};
+
 
 /* every fixed free-list pool whose pop the game never checks (found by the pop pattern "mov r,[ecx];
    mov x,[r+next]; mov [ecx],x"): the global holding the pool, the offset of an element's next pointer */
@@ -42,7 +58,7 @@ static const struct { const char *name; DWORD global; int next; DWORD size; } g_
     { "sprites", 0x66FF1C, 0x0C, 0x49B28 }, { "ff20", 0x66FF20, 0x2C, 0x5D598 }, { "6702bc", 0x6702BC, 0x04, 0x1C24 },
     { "669e70", 0x669E70, 0x3C, 0x947C }, { "665784", 0x665784, 0x00, 0x29178 }, { "665780", 0x665780, 0x08, 0x5A40 },
     { "66577c", 0x66577C, 0x00, 0x226C }, { "673944", 0x673944, 0x18, 0x2FDC }, { "5e580c", 0x5E580C, 0x04, 0x324 },
-    { "5e5fbc", 0x5E5FBC, 0x04, 0x324 },  { "5e9374", 0x5E9374, 0x0C, 0x2C4 },  { "5d7e58", 0x5D7E58, 0x04, 0xA4 },
+    { "5e580c", 0x5E580C, 0x04, 0x324 },  { "5e5fbc", 0x5E5FBC, 0x04, 8 + 99 * 4 * 8 + 4 },  { "5e9374", 0x5E9374, 0x0C, 0x2C4 },  { "5d7e58", 0x5D7E58, 0x04, 0xA4 },
 };
 #define MON (int)(sizeof g_mon / sizeof *g_mon)
 
@@ -99,6 +115,17 @@ void pools_init(void)
         VirtualProtect(p, 4, old, &old);
         FlushInstructionCache(GetCurrentProcess(), p, 4);
     }
+    int n2 = (int)(sizeof g_patch_pedlist / sizeof *g_patch_pedlist), ok2 = 1;
+    for (int i = 0; i < n2; i++) if (*(DWORD *)(ULONG_PTR)g_patch_pedlist[i].at != g_patch_pedlist[i].orig) ok2 = 0;
+    if (ok2) {
+        for (int i = 0; i < n2; i++) {
+            DWORD old, *p = (DWORD *)(ULONG_PTR)g_patch_pedlist[i].at;
+            VirtualProtect(p, 4, PAGE_EXECUTE_READWRITE, &old);
+            *p = g_patch_pedlist[i].repl;
+            VirtualProtect(p, 4, old, &old);
+            FlushInstructionCache(GetCurrentProcess(), p, 4);
+        }
+    } else gl_log("pools: unknown gta2.exe, ped list pool unchanged");
     tick_add(pools_tick, NULL);
-    gl_log("pools: sprite grid pools x%d (nodes %d, cells %d)", POOL_SCALE, NODES * POOL_SCALE, CELLS * POOL_SCALE);
+    gl_log("pools: sprite grid pools x%d (nodes %d, cells %d), ped list pool x%d (%d nodes)", POOL_SCALE, NODES * POOL_SCALE, CELLS * POOL_SCALE, PEDLIST_SCALE, PEDLIST_NODES * PEDLIST_SCALE);
 }

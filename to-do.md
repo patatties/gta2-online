@@ -1009,3 +1009,24 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       and joiner show soldiers targeting and attacking, player health 100 -> 50 -> 40 (0.4.91: 0 targeting, 0
       attacking, health 100). LAN -Sync, Cops, GTA2_TEST_WANTED=12000, map 1 (4-star online cap): in sync for 11
       checkpoints (frames 100..1200).
+- [x] 0.4.93 six-star army soldiers on foot only attacked for a moment (user, 2026-12-18): Ped::Threat_Reaction_AI
+      (0x43F340) refreshes a line_of_sight ped's target only through the shared single line-of-sight slot
+      (gLosCheckSlotFree 0x591E8A: one ped per tick, cleared at 0x43F8AD / 0x43FC1C); every tick without it counts
+      as "target unseen" (mTargetUnseenCounter +0x20C incremented at 0x43FBF3) and after 15 ticks the ped gives
+      up (bAttacking cleared, SetObjective2(no_obj) at 0x43FCA4). With the mod's dozens of line_of_sight peds at
+      six stars (walking army guards 31 and crew soldiers 27 across the wide simulation range) they starved each
+      other, and they only acquired a target when the guard was in the player's camera view and the player in its
+      90-degree view cone (IsThreatToSearchingPed 0x437670, mode 5). While mHighestCrewTypeInPursuit is 6,
+      police.c army_hunt gives every army soldier on foot the nearest wanted player as kill_char_on_foot_20 target
+      (the game's own Ped::SetObjective2 0x436920) and keeps its unseen counter at 0, so all of them hunt and attack
+      persistently (game state only, lockstep-safe). All of them pathfinding at once overflowed the shared
+      Ped_List node pool (0x5E5FBC, 99 nodes, pop 0x445EF0 unchecked -> FAULT at 0x445EF2); pools.c makes it x4
+      (396 nodes: 0x44177F / 0x4355E5 / 0x4355FF). Tests: single player six stars: 71/71 then 101/101 walking
+      guards target the player, the player is killed repeatedly (lowest health 0, 4 deaths, wasted.wav), no fault;
+      LAN Cops on, GTA2_TEST_NETSTARS=6, GTA2_TEST_WANTED=12000, map 1: 45/45 guards target, player killed;
+      LAN -Sync Cops, GTA2_TEST_WANTED=12000, map 1 (4-star online cap), in sync for 11 checkpoints; plain
+      LAN -Sync in sync for 6; single player 5 stars (no army): unchanged, no fault. Crew soldiers (occupation 27)
+      are handled the same once on foot, but in the test they stayed in their vehicles (0 on foot), so that half
+      was not exercised on foot. Test log line: "police: test: army guards N, crew soldiers M (K on foot),
+      targeting player X (guards G, crew C), panicking P, attacking A (guards AG, crew AC); player health H,
+      lowest L, deaths D".

@@ -1,0 +1,2 @@
+Fixed: At six stars all army soldiers on foot now hunt you down and keep attacking instead of only firing for a moment.
+Fixed: A crash when many pedestrians looked for a path at the same time, such as a large group of soldiers.
