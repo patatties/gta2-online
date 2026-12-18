@@ -996,3 +996,16 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       and 50 after 90 s (160 peds). Six stars from the start: 108 guards. Original game in the same test (no
       persist, original range): 19 guards of 24 peds. LAN -Sync: in sync for 4 checkpoints. Test log line:
       "police: test: peds ..., walking army guards N, dummy count X of Y".
+- [x] 0.4.92 six-star army soldiers on foot did not attack (user, 2026-12-18): 0.4.91 made the walking army guards
+      (occupation 31) spawn, but police.c's FindBestTargetPed search range patch (0x437BE0, max_x_check 3 -> 6
+      with a wanted level, 3 -> 4 without) listed police/SWAT/FBI/army occupations 24..27, 29, 30 and 37, not
+      occupation 31. A walking army guard therefore only searched its original 3-block sprite grid square; the
+      game's 4-block fallback in FindBestTargetPed never reached the soldiers either, because the module's wider
+      view spawns them on the pavement further from the player (test: nearest 4.0-4.4 blocks, 0 within 4). So
+      they walked around without ever noticing the player. Occupation 31 is now in the same list (4/3 normally,
+      2x once wanted; game state only, lockstep-safe). Test log line "police: test: army guards N, targeting
+      player X, panicking Y, attacking Z; player health H". Six stars single player: guards spawn as before and
+      now target the player; LAN with Cops on and GTA2_TEST_NETSTARS=6 (two players, GTA2_TEST_WANTED=12000): host
+      and joiner show soldiers targeting and attacking, player health 100 -> 50 -> 40 (0.4.91: 0 targeting, 0
+      attacking, health 100). LAN -Sync, Cops, GTA2_TEST_WANTED=12000, map 1 (4-star online cap): in sync for 11
+      checkpoints (frames 100..1200).

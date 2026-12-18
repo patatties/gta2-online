@@ -32,9 +32,12 @@
  *   (network games x2.5 / y1.4), so cops reacted from far outside what a normal screen shows. During these calls the
  *   test uses 16:9 at zoom 1.0 instead (4:3 width x 4/3, the same height). Ped::FindBestTargetPed (0x437BE0) looks
  *   for threats in a square of max_x_check sprite grid cells (3); for police, SWAT, FBI, army, guards and roadblock
- *   cops it is 4/3 larger to cover that width. Once a player is wanted the whole (wide) view counts again and the
- *   square is 2x: these tests also keep the pursuit's last-seen position fresh, and with only the 1080p part the
- *   chase turned to "searching" whenever the player was at the side of a wide screen (stars faded, little pressure).
+ *   cops, including the walking army guard (occupation 31), it is 4/3 larger to cover that width. Once a player is
+ *   wanted the whole (wide) view counts again and the square is 2x: these tests also keep the pursuit's last-seen
+ *   position fresh, and with only the 1080p part the chase turned to "searching" whenever the player was at the
+ *   side of a wide screen (stars faded, little pressure). Walking army guards (spawned on the pavement outside the
+ *   wider view) otherwise never noticed a player standing beyond the original 3-block search; the 4-block fallback
+ *   in the game never reached them either, so they walked around without attacking.
  * - Chasing cars that fell more than 5 blocks behind every screen are put back on the road near the target every
  *   100 ticks (Car::SnapCarToGreenArrow 0x4268C0, call at 0x42D4E6, via TrySnapCarToNearestDrivableRoad which uses
  *   IsPointOnScreen): they popped up right past the edge of the picture. That search now uses SNAP_MARGIN blocks
@@ -679,7 +682,7 @@ static BYTE __fastcall aggro_in_view(void *cam, void *edx, void *sprite, int wid
 static void *__fastcall find_target(BYTE *ped, void *edx, int max_x_check)
 {
     int occ = *(int *)(ped + 0x240);
-    if ((occ >= 24 && occ <= 27) || occ == 29 || occ == 30 || occ == 37)
+    if ((occ >= 24 && occ <= 27) || occ == 29 || occ == 30 || occ == 31 || occ == 37)
         max_x_check = wanted_level() >= 1 ? max_x_check * 2 : (max_x_check * 4 + 2) / 3;   /* in a chase: as far as the wide view */
     return g_find_orig(ped, edx, max_x_check);
 }
@@ -756,6 +759,20 @@ static void police_tick(void)
             }
             gl_log("police: test: peds %d, walking army guards %d, dummy count %d of %d", peds, army, *(BYTE *)0x5E5BEA,
                    zoom_dummy_limit(wanted_level()));
+        }
+        {   /* walking army guards (occupation 31): attacking the player? (wanted level test) */
+            BYTE *pp = *(BYTE **)0x5E5BBC, *p = pp ? *(BYTE **)(pp + 4) : NULL;
+            int peds = 0, target_player = 0, panicking = 0, attacking = 0;
+            for (int k = 0; p && k < 1000; k++, p = *(BYTE **)(p + 0x160)) {
+                if (*(int *)(p + 0x240) != 31) continue;
+                peds++;
+                DWORD fl = *(DWORD *)(p + 0x21C);
+                if (*(BYTE **)(p + 0x14C) == ped) target_player++;
+                if (fl & 4) panicking++;
+                if (fl & 0x800) attacking++;
+            }
+            gl_log("police: test: army guards %d, targeting player %d, panicking %d, attacking %d; player health %d",
+                   peds, target_player, panicking, attacking, ped ? *(short *)(ped + 0x216) : -1);
         }
         if (g_test_wanted2 && G_POLICE) {
             BYTE *t = G_POLICE + 0x464;

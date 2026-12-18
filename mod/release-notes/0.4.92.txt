@@ -1,0 +1,1 @@
+Fixed: At six stars the army soldiers on foot now attack you instead of just walking around.
