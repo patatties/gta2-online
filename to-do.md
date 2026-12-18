@@ -977,3 +977,22 @@ this roadmap. Phase 1 is local only (drawing, sound, input: lockstep-safe). Phas
       --update-only exit 0/1/2, GTA2_UPDATE_INPLACE=0 and read-only folder cache fallback. Note: the already
       installed 0.4.89 exe still carries the old updater, so its own update to 0.4.90 keeps the old prefix and
       skips these checks; the new updater takes effect in builds from 0.4.90 on.
+
+- [x] 0.4.91 no army soldiers on foot at six stars (user, 2026-12-18): the game turns every new pavement
+      pedestrian into a walking army guard while the army is the highest crew type in pursuit (SpawnPedestrianAt
+      0x4404F0, default branch 0x440A94 -> Police::SpawnWalkingGuard 0x4AA710: occupation 31, army remap, SMG), but
+      from four stars on PedManager::Dummies (0x4415E0) spawned nobody. The game halves its dummy limit (50; up
+      to 100 with the wider simulation range) above three stars (shrw ax at 0x4415FC) AFTER zoom.c had added
+      persist.c's kept pedestrians to it (g_persist_extra_dummies), while the game's dummy count (0x5E5BEA, Ped::
+      StateMachineTick 0x445548: every active ped of type 3, 4 and 6, on foot or in a car) counts kept pedestrians
+      fully: the count sat at or above the limit, so no new pedestrian came to be turned into a soldier. With the
+      far traffic (40 cars) there can also be dozens of taxi customers (type 6, occupation 7) waiting around; they
+      filled the halved limit as well. zoom.c zoom_dummy_limit now halves the game's own limit first (the game's
+      shrw is a NOP), gives every type 4/6 ped a place of its own and adds only the kept pedestrians on foot
+      (g_persist_kept_walking, persist.c), so new pedestrians spawn while fewer than 25 (50 with the wider view)
+      walking pedestrians are around the players. Test (GTA2_TEST_WANTED=12000, GTA2_TEST_ZOOM=1.25,
+      GTA2_TEST_ASPECT=1920x1080, new GTA2_TEST_WANTED_AT=<tick>: play 90 s without a wanted level, then six
+      stars): old code 0 walking army guards for minutes (dummy count 157 of a limit of 99); now 25 after 30 s
+      and 50 after 90 s (160 peds). Six stars from the start: 108 guards. Original game in the same test (no
+      persist, original range): 19 guards of 24 peds. LAN -Sync: in sync for 4 checkpoints. Test log line:
+      "police: test: peds ..., walking army guards N, dummy count X of Y".

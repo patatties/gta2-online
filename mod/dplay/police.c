@@ -694,10 +694,13 @@ static void __fastcall despawn_mgr(BYTE *car, void *edx)
 }
 
 /* test mode only (GTA2_TEST=1, GTA2_TEST_WANTED=<points>, 600 = 1 star .. 12000 = 6): player 1 keeps at least
-   these wanted points, to see the police arrive in a background test. GTA2_TEST_WANTED2=<tick> (network games):
+   these wanted points, to see the police arrive in a background test. GTA2_TEST_WANTED_AT=<tick>: only from
+   that game tick on (first play without a wanted level, then the chase starts: the streets are already full of
+   pedestrians, as when the wanted level rises in play). GTA2_TEST_WANTED2=<tick> (network games):
    player 2 is held wanted too, and player 1 is let go at that tick (points 0 once): his pursuit (the first) ends
    while player 2's goes on (police wanted level must stay up: the several-wanted-players fix) */
 static int g_test_wanted, g_test_wanted2;
+static int g_test_wanted_at;           /* GTA2_TEST_WANTED_AT=<tick>: hold the wanted points only from this tick on */
 static int g_net_stars = 4;             /* online star cap (NETCOPS_MAX_STARS); test mode only: GTA2_TEST_NETSTARS=<1..6> */
 
 static void police_tick(void)
@@ -711,6 +714,8 @@ static void police_tick(void)
         BYTE *game = *(BYTE **)0x5EB4FC, *pl = game ? *(BYTE **)(game + GAME_PLAYERS) : NULL;
         BYTE *ped = pl ? *(BYTE **)(pl + 0x2C4) : NULL;
         static DWORD t RB_STATE;        /* rollback state: the same ticks on every machine */
+        ++t;
+        if (!g_test_wanted_at || t >= (DWORD)g_test_wanted_at) {   /* GTA2_TEST_WANTED_AT: the chase starts later */
         BOOL let_go = g_test_wanted2 && t >= (DWORD)g_test_wanted2;
         if (g_test_wanted2 && t == (DWORD)g_test_wanted2 && ped) *(short *)(ped + 0x20A) = 0;
         if (ped && !let_go && *(short *)(ped + 0x20A) < g_test_wanted) *(short *)(ped + 0x20A) = (short)g_test_wanted;
@@ -724,9 +729,10 @@ static void police_tick(void)
             if (pd && ((BYTE (__fastcall *)(void *, void *))0x434C00)(pd, NULL) > cap)
                 ((void (__fastcall *)(void *, void *, int))0x434CD0)(pd, NULL, cap);
         }
-        if (G_POLICE && ++t % 50 == 1) {   /* Police::RegisterCriminal (0x4A9D60): a pursuit for these points */
+        if (G_POLICE && t % 50 == 1) {   /* Police::RegisterCriminal (0x4A9D60): a pursuit for these points */
             if (ped && !let_go) ((void (__fastcall *)(void *, void *, void *))0x4A9D60)(G_POLICE, NULL, ped);
             if (ped2) ((void (__fastcall *)(void *, void *, void *))0x4A9D60)(G_POLICE, NULL, ped2);
+        }
         }
     }
     static DWORD n, logged_far, logged_rb, logged_crew;
@@ -741,6 +747,16 @@ static void police_tick(void)
         BYTE *game = game_ptr(), *pl = game ? *(BYTE **)(game + GAME_PLAYERS) : NULL;
         BYTE *ped = pl ? *(BYTE **)(pl + 0x2C4) : NULL;
         gl_log("police: test: player 1 ped %p, wanted points %d, police wanted level %d, max stars %d, police skipped %d", ped, ped ? *(short *)(ped + 0x20A) : -1, wanted_level(), G_POLICE ? G_POLICE[0x660] : -1, G_SKIP_POLICE);
+        {   /* pedestrians in the pool and the walking army guards among them (wanted level test) */
+            BYTE *pp = *(BYTE **)0x5E5BBC, *p = pp ? *(BYTE **)(pp + 4) : NULL;
+            int peds = 0, army = 0;
+            for (int k = 0; p && k < 1000; k++, p = *(BYTE **)(p + 0x160)) {
+                peds++;
+                if (*(int *)(p + 0x240) == 31) army++;
+            }
+            gl_log("police: test: peds %d, walking army guards %d, dummy count %d of %d", peds, army, *(BYTE *)0x5E5BEA,
+                   zoom_dummy_limit(wanted_level()));
+        }
         if (g_test_wanted2 && G_POLICE) {
             BYTE *t = G_POLICE + 0x464;
             gl_log("police: test: pursuits (criminal, wanted level, state): %p %d %d | %p %d %d | %p %d %d", *(void **)t, *(int *)(t + 4), *(int *)(t + 8),
@@ -932,6 +948,7 @@ void police_init(void)
         g_test_wanted = atoi(v);
     if (g_test_wanted && GetEnvironmentVariableA("GTA2_TEST_NETSTARS", v, sizeof v) && atoi(v) >= 1 && atoi(v) <= 6) g_net_stars = atoi(v);
     if (g_test_wanted && GetEnvironmentVariableA("GTA2_TEST_WANTED2", v, sizeof v)) g_test_wanted2 = atoi(v);
+    if (g_test_wanted && GetEnvironmentVariableA("GTA2_TEST_WANTED_AT", v, sizeof v)) g_test_wanted_at = atoi(v);
     DWORD skip = 0;                     /* test mode only, GTA2_TEST_POLSKIP=<bits>: leave parts out (desync hunting) */
     if (GetEnvironmentVariableA("GTA2_TEST", v, sizeof v) && v[0] == '1' && GetEnvironmentVariableA("GTA2_TEST_POLSKIP", v, sizeof v)) skip = (DWORD)atoi(v);
     if (!ok || !tick_add(police_tick, NULL)) { gl_log("police: not installed (unknown gta2.exe)"); return; }

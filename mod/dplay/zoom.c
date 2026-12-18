@@ -35,6 +35,9 @@
  * rectangle with the same ped limits would make the streets emptier, so the per-screen ped limit
  * (zone density / 25 against the peds in view, 0x441049) and the dummy ped limit (PedManager+0,
  * 50, read at 0x4415F4) grow with its area, the dummy limit to at most VR_MAX_DUMMIES (ped pool: 200).
+ * The game halves the dummy limit above three stars (0x4415FC); zoom_dummy_limit does that on the
+ * game's own limit and gives the kept pedestrians of persist.c and the type 4/6 peds their own places
+ * (see there: without it Dummies 0x4415E0 spawned nothing from four stars on).
  * - Single player: factors from this screen's shape and the current zoom-out (plus a margin), so
  *   4:3 at the original zoom is the original game.
  * - Network games (lockstep, 0x673E2C set): every machine simulates every player's game camera, so
@@ -100,7 +103,8 @@ LONG zoom_world_scale(void) { return g_shadow_set ? g_shadow_scale : 0; }   /* a
 #define VA_K_TWO          0x5E3E44
 #define VA_K_VIEW_VERT    0x5E4008
 #define VA_PED_CAP        0x441049   /* SpawnDummies: edx = zone ped density / 25 (sar/mov/xor/shr/add, 12 bytes) */
-#define VA_MAX_DUMMIES    0x4415F4   /* Dummies: mov ax,[eax] (max dummy peds); cmp edx,3 (6 bytes) */
+#define VA_MAX_DUMMIES    0x4415F4   /* Dummies: mov ax,[eax] (max dummy peds); cmp edx,3 (6 bytes) -> call zoom_dummy_limit */
+#define VA_DUMMY_HALVE    0x4415FC   /* Dummies: shrw ax (dummy limit halved at more than 3 stars; now a NOP) */
 #define G_NETGAME         (*(volatile int *)0x673E2C)
 #define VR_MARGIN         1.10       /* single player: beyond the picture (spawn and removal margins are fixed) */
 #define VR_MAX_DUMMIES    100
@@ -283,26 +287,54 @@ __attribute__((naked)) static void vr_ped_cap(void)
         "ret\n\t");
 }
 
-/* replaces "mov ax,[eax]; cmp edx,3" at 0x4415F4: max dummy peds times the area factor, at most
-   VR_MAX_DUMMIES (never below the game's own number), plus the far-away peds persist.c keeps (they must not
-   stop new ones near the players), flags of cmp edx,3 for the jle that follows */
+/* The dummy limit PedManager::Dummies (0x4415E0) uses: the game compares its dummy count (0x5E5BEA, Ped::
+   StateMachineTick 0x445548: every active pedestrian of type 3, 4 and 6, on foot or in a vehicle) against
+   mMaxDummyChars (PedManager +0, 50) and spawns new pavement pedestrians while the count is below it:
+     - times the area factor, at most VR_MAX_DUMMIES (never below the game's own number);
+     - halved at more than three stars (4, 5, 6: fewer people on the streets; the game's own shrw ax at
+       0x4415FC, now a NOP). The halving is applied here, on the game's own limit only;
+     - the kept pedestrians persist.c holds off screen are given back as places (they are counted by the game
+       like any other, and without them the count sat at or above the limit and nothing new spawned from four
+       stars on: with the halving done after adding them they only got half their places back);
+     - pedestrians that are not the street's walking crowd (type 4 and 6: taxi customers, gang members, cops,
+       passengers...) are counted by the game in the same number, so each of them gets a place of its own
+       instead of taking the place of a walking pedestrian. With the far traffic (40 cars instead of 16) and
+       the city that stays there can be dozens of taxi customers waiting around; they filled the whole
+       (halved) limit and left no room for new pedestrians on foot.
+   The result: new pedestrians spawn while fewer than the limit's worth of walking types 3 are around the
+   players. At six stars those are army soldiers: SpawnPedestrianAt (0x4404F0, default branch 0x440A94) calls
+   Police::SpawnWalkingGuard (0x4AA710) while the highest crew type in pursuit is army (0x66B7A0 + 0x65C == 6),
+   which makes a walking army guard (occupation 31, army remap, SMG). All game state: lockstep-safe. */
+LONG zoom_dummy_limit(int wanted)
+{
+    BYTE *pm = *(BYTE *volatile *)0x5E5BC0;
+    int orig = pm ? *(short *)pm : 50;
+    LONG full = (LONG)orig * g_vr_peds >> 8;
+    if (full > VR_MAX_DUMMIES) full = VR_MAX_DUMMIES;
+    if (full < orig) full = orig;
+    LONG base = wanted > 3 ? full >> 1 : full;
+    LONG other = 0;
+    BYTE *pool = *(BYTE *volatile *)0x5E5BBC, *p = pool ? *(BYTE **)(pool + 4) : NULL;
+    for (int k = 0; p && k < 1000; k++, p = *(BYTE **)(p + 0x160)) {
+        int t = *(int *)(p + 0x238);
+        if (t == 4 || t == 6) other++;
+    }
+    LONG lim = base + other + g_persist_kept_walking;
+    return lim > 32767 ? 32767 : lim;
+}
+
+/* replaces "mov ax,[eax]; cmp edx,3" at 0x4415F4 (edx = mMaxWantedLevel 0x654): the limit from
+   zoom_dummy_limit, flags of cmp edx,3 for the jle that follows */
 __attribute__((naked)) static void vr_max_dummies(void)
 {
     __asm__ volatile(
-        "movswl (%eax), %eax\n\t"
-        "pushl %ecx\n\t"
-        "movl %eax, %ecx\n\t"
-        "imull _g_vr_peds, %eax\n\t"
-        "sarl $8, %eax\n\t"
-        "cmpl $" STR(VR_MAX_DUMMIES) ", %eax\n\t"
-        "jle 1f\n\t"
-        "movl $" STR(VR_MAX_DUMMIES) ", %eax\n\t"
-        "cmpl %ecx, %eax\n\t"
-        "jge 1f\n\t"
-        "movl %ecx, %eax\n"
-        "1:\n\t"
-        "addl _g_persist_extra_dummies, %eax\n\t"
-        "popl %ecx\n\t"
+        "pushl %esi\n\t"
+        "movl %edx, %esi\n\t"
+        "pushl %edx\n\t"
+        "call _zoom_dummy_limit\n\t"
+        "addl $4, %esp\n\t"
+        "popl %esi\n\t"
+        "movl %esi, %edx\n\t"
         "cmpl $3, %edx\n\t"
         "ret\n\t");
 }
@@ -332,7 +364,7 @@ static void *__stdcall spawn_dummy_guard(int a, int b, int c, int d)
     return ((SpawnDummy_t)VA_SPAWN_DUMMY)(a, b, c, d);
 }
 
-/* persist.c keeps far-away peds only while they are added to the limit here (g_persist_extra_dummies) */
+/* persist.c keeps far-away peds only while they are added to the limit here (g_persist_kept_walking) */
 BOOL zoom_dummy_limit_patched(void) { return g_vr_state > 0; }
 
 static BOOL patch_push(DWORD va, DWORD orig_ptr, LONG *var, const char *why)
@@ -348,12 +380,14 @@ static void vr_install(void)
 {
     static const BYTE cap_orig[] = { 0xC1, 0xFA, 0x03, 0x8B, 0xC2, 0x33, 0xC9, 0xC1, 0xE8, 0x1F, 0x03, 0xD0 };
     static const BYTE max_orig[] = { 0x66, 0x8B, 0x00, 0x83, 0xFA, 0x03 };
+    static const BYTE halve_orig[] = { 0x66, 0xD1, 0xE8 };
     static const BYTE pushes[4][5] = {
         { 0x68, 0x54, 0x3F, 0x5E, 0x00 }, { 0x68, 0x34, 0x3F, 0x5E, 0x00 },
         { 0x68, 0x44, 0x3E, 0x5E, 0x00 }, { 0x68, 0x08, 0x40, 0x5E, 0x00 } };
     static const DWORD at[4] = { VA_BND_HALF_PUSH, VA_BND_VERT_PUSH, VA_VIEW_TWO_PUSH, VA_VIEW_VERT_PUSH };
     for (int i = 0; i < 4; i++) if (memcmp((void *)(ULONG_PTR)at[i], pushes[i], 5)) goto unknown;
-    if (memcmp((void *)VA_PED_CAP, cap_orig, sizeof cap_orig) || memcmp((void *)VA_MAX_DUMMIES, max_orig, sizeof max_orig)) goto unknown;
+    if (memcmp((void *)VA_PED_CAP, cap_orig, sizeof cap_orig) || memcmp((void *)VA_MAX_DUMMIES, max_orig, sizeof max_orig) ||
+        memcmp((void *)VA_DUMMY_HALVE, halve_orig, sizeof halve_orig)) goto unknown;
     BYTE spawn_orig[5] = { 0xE8 };
     DWORD spawn_rel = VA_SPAWN_DUMMY - (VA_SPAWN_DUMMY_CALL + 5);
     memcpy(spawn_orig + 1, &spawn_rel, 4);
@@ -376,6 +410,8 @@ static void vr_install(void)
     patch_push(VA_VIEW_VERT_PUSH, VA_K_VIEW_VERT, &g_vr_vert, "simulation range: in view height");
     write_code(VA_PED_CAP, cap_orig, cap_new, sizeof cap_orig, "simulation range: peds per screen");
     write_code(VA_MAX_DUMMIES, max_orig, max_new, sizeof max_orig, "simulation range: dummy peds");
+    static const BYTE halve_new[] = { 0x90, 0x90, 0x90 };   /* vr_max_dummies halves the game's own limit itself */
+    write_code(VA_DUMMY_HALVE, halve_orig, halve_new, sizeof halve_orig, "simulation range: dummy limit halving");
     static const BYTE t_spare[] = { 0x83, 0xF9, 0x0F }, t_cmp[] = { 0x83, 0xF9, 0x10 };
     static const BYTE je1[] = { 0x74, 0x19 }, jge1[] = { 0x7D, 0x19 };
     static const BYTE je2[] = { 0x0F, 0x84, 0x8F, 0x03, 0x00, 0x00 }, jge2[] = { 0x0F, 0x8D, 0x8F, 0x03, 0x00, 0x00 };

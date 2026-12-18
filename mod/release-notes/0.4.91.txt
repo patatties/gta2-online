@@ -1,0 +1,2 @@
+Fixed: At six stars the army now turns up on foot too: soldiers walk the streets and get out of their vehicles.
+Fixed: From four stars on, new pedestrians keep appearing on the streets (the pedestrian limit was full of kept and waiting people).

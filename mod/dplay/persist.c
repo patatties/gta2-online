@@ -23,7 +23,7 @@
  *   (police.c: the widest screen at the furthest zoom in a network game) they get KIND_EVICT and the game removes
  *   them, as the original did at 5 blocks past its smaller camera bounds; nothing disappears in anyone's picture.
  * - Pedestrians and bodies on foot that would be removed have their off-screen counter held at KEEP_PED_TICKS.
- *   They no longer count against the pedestrian limit (g_persist_extra_dummies, added by zoom.c), so the
+ *   They no longer count against the pedestrian limit (g_persist_kept_walking, added by zoom.c), so the
  *   streets around the players fill as before. When the ped pool (200) has fewer than POOL_SPARE free
  *   places, the farthest kept ped goes (its counter is set just below the game's limit), or, with none left,
  *   the farthest kept car with people in it.
@@ -77,7 +77,9 @@
 typedef BYTE (__fastcall *CanDespawn_t)(void *car, void *edx);
 typedef void (__fastcall *KindFn_t)(void *self, void *edx, int kind);
 
-LONG g_persist_extra_dummies;      /* read by zoom.c's dummy limit patch */
+LONG g_persist_kept_walking;       /* kept peds on foot (type 3): read by zoom.c's dummy limit patch. Type 4 and 6
+                                      peds (taxi customers, gang members, cops, passengers) are counted by the game
+                                      in its dummy count too, but zoom.c gives each of them a place of its own. */
 static short g_ped_limit = 40;     /* the game's own dummy off-screen time (read at the first tick) */
 static DWORD g_evicted_cars, g_evicted_peds, g_gone_cars, g_gone_seen;
 
@@ -120,7 +122,7 @@ static BOOL car_has_people(BYTE *car)
 static void persist_tick(void)
 {
     BYTE *game = G_GAME, *carmgr = G_CARMGR, *carpool = G_CARPOOL, *pedpool = G_PEDPOOL;
-    if (!game || !carmgr || !carpool || !pedpool) { g_persist_extra_dummies = 0; return; }
+    if (!game || !carmgr || !carpool || !pedpool) { g_persist_kept_walking = 0; return; }
     static BOOL first = TRUE;
     if (first) {
         first = FALSE;
@@ -172,7 +174,7 @@ static void persist_tick(void)
 
     /* peds (only while zoom.c adds them to the pedestrian limit, else they would empty the streets) */
     BOOL keep_peds = zoom_dummy_limit_patched();
-    int peds = 0, extra = 0;
+    int peds = 0, kept = 0, walking = 0;
     BYTE *far_ped = NULL;
     far_d = -1;
     guard = 0;
@@ -182,13 +184,16 @@ static void persist_tick(void)
         int type = *(int *)(p + PED_TYPE);
         BYTE *in_car = *(BYTE **)(p + PED_CAR);
         if (!*(void **)(p + PED_OBJECT)) {   /* in a kept car: not in the way of new pedestrians either */
-            if (type == 3 && in_car && *(int *)(in_car + CAR_KIND) == KIND_KEPT && *(short *)(in_car + CAR_UNSEEN) >= KEEP_CAR_TICKS)
-                extra++;
+            if (type == 3 && in_car && *(int *)(in_car + CAR_KIND) == KIND_KEPT && *(short *)(in_car + CAR_UNSEEN) >= KEEP_CAR_TICKS) {
+                kept++;
+                walking++;                   /* counted as a dummy on foot by the game */
+            }
             continue;
         }
         if (!keep_peds || *off < KEEP_PED_TICKS || !ped_keepable(p)) continue;
         *off = KEEP_PED_TICKS;
-        extra++;                             /* counted as dummies by the game */
+        kept++;                              /* counted in the game's dummy count */
+        if (type == 3) walking++;            /* a pedestrian on foot: takes a place in the dummy limit */
         LONG d = far_from_players(*(LONG *)(p + PED_X), *(LONG *)(p + PED_X + 4));
         if (d > far_d) { far_d = d; far_ped = p; }
     }
@@ -197,19 +202,19 @@ static void persist_tick(void)
             int type = *(int *)(far_ped + PED_TYPE);
             WORD limit = type == 3 ? (*(int *)(far_ped + PED_STATE) == 1 ? 200 : (WORD)g_ped_limit) : 101;
             *(WORD *)(far_ped + PED_OFFSCREEN) = limit - 1;   /* the game removes it in this tick */
-            extra--;
+            if (type == 3) walking--;
             g_evicted_peds++;
         } else if (far_car_people) {
             *(int *)(far_car_people + CAR_KIND) = KIND_EVICT;
             g_evicted_cars++;
         }
     }
-    g_persist_extra_dummies = extra > 0 ? extra : 0;
+    g_persist_kept_walking = walking > 0 ? walking : 0;
 
     static DWORD n;
     if (++n % 1800 == 0)
-        gl_log("persist: kept cars %d, kept peds %d, peds %d/%d, removed for room: cars %lu, peds %lu, cars gone out of sight %lu (in sight %lu)",
-               kept_cars, extra, peds, PED_POOL, g_evicted_cars, g_evicted_peds, g_gone_cars, g_gone_seen);
+        gl_log("persist: kept cars %d, kept peds %d (%d on foot), peds %d/%d, removed for room: cars %lu, peds %lu, cars gone out of sight %lu (in sight %lu)",
+               kept_cars, kept, walking, peds, PED_POOL, g_evicted_cars, g_evicted_peds, g_gone_cars, g_gone_seen);
 }
 
 void persist_init(void)

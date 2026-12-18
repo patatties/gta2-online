@@ -112,8 +112,9 @@ BOOL police_seen_by_any(LONG x, LONG y, LONG m);   /* could any player see (x, y
 void persist_init(void);
 /* pickups.c: read-only monitor of the respawning pickups (script generators) */
 void pickups_init(void);
-extern LONG g_persist_extra_dummies;
-BOOL zoom_dummy_limit_patched(void);   /* zoom.c: the pedestrian limit patch that adds g_persist_extra_dummies */
+extern LONG g_persist_kept_walking;   /* persist.c: kept off-screen pedestrians on foot (type 3) */
+LONG zoom_dummy_limit(int wanted);     /* zoom.c: the dummy pedestrian limit (adds the kept peds and more) */
+BOOL zoom_dummy_limit_patched(void);   /* zoom.c: the pedestrian limit patch that adds g_persist_kept_walking */
 
 /* fps.c: single player drawn at 60 fps with interpolated positions (the game itself stays at 30 ticks/s) */
 void fps_init(void);
