@@ -21,7 +21,7 @@ $exists = $LASTEXITCODE -eq 0
 $ErrorActionPreference = 'Stop'
 if (git -C $repo status --porcelain) { throw 'Commit your changes first (the release is built from what is in git)' }
 
-& (Join-Path $PSScriptRoot 'build.ps1')
+& (Join-Path $PSScriptRoot 'build.ps1') -Sign
 & (Join-Path $PSScriptRoot 'tools\stage-release.ps1') -Version $version
 $stage = Join-Path $Gta2Work "release-$version"
 $zip = Join-Path $stage "gta2-online-$version.zip"

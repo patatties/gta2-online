@@ -6,7 +6,9 @@
 param(
     [string]$Installer,
     [string]$GameDir,
-    [switch]$Fresh
+    [switch]$Fresh,
+    [switch]$Sign,          # a release: sign our dplayx.dll before it is packed
+    [string]$SignTool = "C:\DEV\GamesDev\twofly\tools\sign.ps1"
 )
 $ErrorActionPreference = 'Stop'
 $mod = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -58,6 +60,11 @@ $ErrorActionPreference = 'Continue'   # compiler warnings go to stderr
 $ok = $LASTEXITCODE -eq 0
 $ErrorActionPreference = 'Stop'
 if (-not $ok) { throw 'dplayx.dll build failed' }
+if ($Sign) {
+    # Our own program is signed before anything is packed or hashed: every byte written to it later breaks the signature.
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $SignTool $dll
+    if ($LASTEXITCODE) { throw "signing failed or is not set up (exit $LASTEXITCODE): no release without signatures" }
+}
 Install-Built $dll (Join-Path $GameDir 'dplayx.dll')
 Write-Host "built dplayx.dll $version"
 # a folder built from source never replaces itself with a public release (mod/dplay/update.c)
