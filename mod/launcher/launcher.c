@@ -6,8 +6,8 @@
  * the game has exited. dplayx.dll (in the game) reads all other files straight from this exe
  * (mod/dplay/vfs.c). Saves, settings and the log go to Documents\My Games\GTA2; nothing else is written.
  *
- * Self-update: before the game starts, the launcher asks GitHub for the releases of the public repo
- * patatties/gta2-online (mod/release-full.ps1 publishes one for every build). A newer
+ * Self-update: before the game starts, the launcher asks our signed update list for the newest release of the public repo
+ * patatties/gta2-online, and GitHub when there is no list (mod/dplay/updatelist.h; mod/release-full.ps1 publishes one for every build). A newer
  * gta2-online-<version>.zip is downloaded and checked (SHA-256 digest or checksums.txt entry, required; CRCs,
  * the version marker in its dplayx.dll; mod/dplay/updcore.c) and its dplayx.dll and steam_api.dll are kept in
  * Documents\My Games\GTA2\update\<version>. A gta2-repack-stub-<version>.exe in that release, checked the same
@@ -16,7 +16,8 @@
  * dplayx.dll) is then written into this exe itself (rewrite_exe: GTA2.exe.gta2online-new, swapped in by renaming),
  * so GTA2.exe is that version from then on; where the exe cannot be changed, those two files go over the run
  * folder's instead. Either way the update applies at once, offline too once downloaded. Rockstar's files never come from the
- * internet: they stay the ones inside this exe. A window says so while a download runs; offline or slow (4 s),
+ * internet: they stay the ones inside this exe. A window says so while a download runs; offline or slow (about 10 s
+ * for the list and GitHub together),
  * the game starts as it is. Off: a file "no-update" in Documents\My Games\GTA2, GTA2_NOUPDATE=1, test mode
  * (GTA2_TEST=1) unless GTA2_UPDATE_URL points at a test server. GTA2 Manager's "Install update" button
  * (mod/dplay/update.c) leaves "gta2-restart" in the run folder: after GTA2 Manager has closed, the launcher
@@ -24,7 +25,7 @@
  *
  * "GTA2.exe --update-only" (TwoFly's UPDATE button): the same self-update, then exit, never starting the game.
  * No message box ever waits for a click (TwoFly may start it hidden); the small "Updating ..." window shows only
- * while a download runs. GitHub gets 30 s to answer instead of 4. Exit code: 0 = up to date or updated, 1 = the
+ * while a download runs. A slow line gets more time than at a start. Exit code: 0 = up to date or updated, 1 = the
  * update failed (offline, bad download), 2 = updates are off (no-update file, GTA2_NOUPDATE=1, test mode). One
  * line "update-only: exit <code> (<why>)" goes to Documents\My Games\GTA2\update\update.log.
  */
@@ -253,7 +254,7 @@ static DWORD WINAPI fetch_thread(void *arg)
     ZFile files[MAX_FILES], stub = { 0 }; int nf = 0;
     char have[32];                                /* a version kept already is not downloaded again */
     if (!upd_cache_best(g_upd_root, g_own_ver, have)) lstrcpynA(have, g_own_ver, sizeof have);
-    g_fetch_result = upd_fetch_ex(api, have, version, files, &nf, g_update_only ? 30000 : 4000, on_found, NULL, &stub);
+    g_fetch_result = upd_fetch_ex(api, have, version, files, &nf, g_update_only, on_found, NULL, &stub);
     if (g_fetch_result == UPD_GOT) {
         if (!upd_cache_store(g_upd_root, version, files, nf, &stub)) g_fetch_result = UPD_FAILED;
         for (int i = 0; i < nf; i++) free(files[i].data);
@@ -310,7 +311,7 @@ static void self_update(char use[32])
     if (GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES) { lstrcpynA(g_upd_status, "Off (no-update file)", sizeof g_upd_status); return; }
     if (test && !GetEnvironmentVariableA("GTA2_UPDATE_URL", NULL, 0)) { lstrcpynA(g_upd_status, "Off (test mode)", sizeof g_upd_status); return; }
     upd_allow_http = test;
-    upd_agent = L"gta2-online-launcher/" WSTR(GTA2_VERSION_RAW);
+    lstrcpynA(upd_list_dir, g_upd_root, sizeof upd_list_dir);
     CreateDirectoryA(g_upd_root, NULL);
     snprintf(p, sizeof p, "%s\\update.log", g_upd_root);
     g_upd_logf = fopen(p, "w");
@@ -324,12 +325,12 @@ static void self_update(char use[32])
     HANDLE t = CreateThread(NULL, 0, fetch_thread, NULL, 0, NULL);
     HWND wnd = NULL;
     if (t) {
-        /* WinHTTP's timeouts add up (resolve, connect, send, receive): the launcher itself gives GitHub 4 s in
-         * all to answer; once a download runs (the window shows), up to 90 s */
+        /* the update list and GitHub together get about 10 s when they are silent or slow (updatelist.h, Http): the
+         * worker then ends by itself; once a download runs (the window shows), up to 90 s */
         DWORD start = GetTickCount();
         BOOL late = FALSE;
         for (;;) {
-            DWORD spent = GetTickCount() - start, limit = wnd ? 90000 : g_update_only ? 30000 : 4000;
+            DWORD spent = GetTickCount() - start, limit = wnd ? 90000 : g_update_only ? 30000 : 12000;
             if (spent >= limit) { late = TRUE; break; }
             DWORD r = MsgWaitForMultipleObjects(1, &t, FALSE, limit - spent, QS_ALLINPUT);
             if (r != WAIT_OBJECT_0 + 1) { late = r != WAIT_OBJECT_0; break; }
@@ -342,7 +343,7 @@ static void self_update(char use[32])
             /* the worker goes on while the game runs (the launcher waits for it); what it keeps applies next start */
             g_worker_alive = TRUE;
             if (wnd) { upd_file_log("update: download still running after 90 s, starting without it"); g_fetch_result = UPD_FAILED; }
-            else { upd_file_log("update: no answer within 4 s, starting without waiting"); g_fetch_result = UPD_OFFLINE; }
+            else { upd_file_log("update: no answer within 12 s, starting without waiting"); g_fetch_result = UPD_OFFLINE; }
         }
         else CloseHandle(t);                              /* a hung worker keeps its handle; it ends with us */
     }

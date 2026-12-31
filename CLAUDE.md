@@ -48,6 +48,9 @@ Never copy private details from the tracker into this public repo.
 - **Branches:** one branch, `main` (the user, 2026-12-06): no `dev`. Build and test in a worktree under `C:\DEV\GamesDev\gta2\work\wt\<task>`, then push to `main`.
 - **Commit and push** after each piece of work.
 - **Release notes (the user, 2026-12-13):** every release says in English what changed for the player, first: one short line per change, `New:`, `Changed:` or `Fixed:`, plain text, no pictures or links (TwoFly shows them under What's new). Write `mod\release-notes\<version>.txt` in the same commit as the version bump; `release-full.ps1` and `release.ps1` refuse to release without it and put the build details (hash, build time, update text) after it. A task thread that raises `mod\VERSION` writes that file; the release thread checks it. Old releases keep their tags and assets; only the text is edited with `gh release edit --notes-file`.
+- **Update list:** After the release is on GitHub, never before it, put it on the signed update list as well:
+  `python C:\DEV\GamesDev\_tools\r2\updates.py publish gta2-online`. The game asks that list first and GitHub second.
+  Test: `mod\test\update-list-test.py` (a server on this PC; its first lines say how).
 - **Full build (`dist\GTA2.exe`, the whole game in one exe):** `mod\release-full.ps1` builds it, but only the project's release thread runs it,
   when the coordinator says so; task threads never release (the user, 2026-12-07). It puts the exe in:
   - the GitHub repo `patatties/full-games`, release `gta2`. That repo stays **private forever**;

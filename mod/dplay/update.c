@@ -1,8 +1,8 @@
 /* Self-update of the public mod (gta2-online-<version>.zip installed into the player's own GTA2 folder).
  *
- * At start, one process asks GitHub for the latest release of patatties/gta2-online, in a background thread
+ * At start, one process asks our signed update list, else GitHub, for the latest release of patatties/gta2-online (updatelist.h), in a background thread
  * (the game and GTA2 Manager never wait for it). A newer release's zip is downloaded and checked:
- *   - GitHub's SHA-256 digest of the asset, when the API gives one
+ *   - the SHA-256 digest of the asset, when the list or GitHub gives one
  *   - every zip entry's CRC-32
  *   - its dplayx.dll is a 32-bit DLL that carries the marker "GTA2ONLINE-VERSION=<the release's version>"
  * Then the files of the zip that differ from ours are written as <name>.gta2online-new and swapped in. A
@@ -157,10 +157,10 @@ static void check(void)
     if (g_test) GetEnvironmentVariableA("GTA2_UPDATE_URL", api, sizeof api);
     upd_log = gl_log;
     upd_allow_http = g_test;
-    upd_agent = L"gta2-online-updater/" GTA2_VERSION_W;
+    lstrcpynA(upd_list_dir, g_game_dir, sizeof upd_list_dir);
 
     ZFile files[MAX_FILES];
-    int nf = 0, r = upd_fetch(api, GTA2_VERSION, version, files, &nf, 4000, NULL, g_check_progress);
+    int nf = 0, r = upd_fetch(api, GTA2_VERSION, version, files, &nf, FALSE, NULL, g_check_progress);
     if (r == UPD_OFFLINE) { lstrcpynA(g_status, "On (no answer)", sizeof g_status); return; }
     if (r == UPD_CURRENT) { lstrcpynA(g_status, "On (up to date)", sizeof g_status); return; }
     if (r != UPD_GOT) return;
@@ -205,7 +205,7 @@ static void single_setup(char root[MAX_PATH], char api[1024])
     if (g_test) GetEnvironmentVariableA("GTA2_UPDATE_URL", api, 1024);
     upd_log = gl_log;
     upd_allow_http = g_test;
-    upd_agent = L"gta2-online-manager/" GTA2_VERSION_W;
+    lstrcpynA(upd_list_dir, root, sizeof upd_list_dir);
 }
 
 static char g_avail[32];                 /* a newer version GitHub has (not downloaded yet) */
@@ -233,7 +233,7 @@ static void single_look(void)
         return;
     }
     ZFile files[MAX_FILES];
-    int nf = 0, r = upd_fetch(api, GTA2_VERSION, version, files, &nf, 10000, look_only, NULL);
+    int nf = 0, r = upd_fetch(api, GTA2_VERSION, version, files, &nf, TRUE, look_only, NULL);
     g_checked_none = r == UPD_CURRENT;
     if (r == UPD_FOUND) {
         lstrcpynA(g_avail, version, sizeof g_avail);
@@ -248,7 +248,7 @@ static void single_download(void)
     single_setup(root, api);
     if (upd_cache_best(root, GTA2_VERSION, version)) { lstrcpynA(g_ready, version, sizeof g_ready); return; }
     ZFile files[MAX_FILES];
-    int nf = 0, r = upd_fetch(api, GTA2_VERSION, version, files, &nf, 10000, NULL, on_progress);
+    int nf = 0, r = upd_fetch(api, GTA2_VERSION, version, files, &nf, TRUE, NULL, on_progress);
     g_checked_none = r == UPD_CURRENT;
     if (r == UPD_GOT) {
         if (upd_cache_store(root, version, files, nf, NULL)) lstrcpynA(g_ready, version, sizeof g_ready);

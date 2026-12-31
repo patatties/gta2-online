@@ -18,12 +18,10 @@ typedef struct { char name[64]; BYTE *data; DWORD size; } ZFile;
 
 extern void (*upd_log)(const char *fmt, ...);   /* set by the program (gl_log in the DLL) */
 extern BOOL upd_allow_http;                      /* tests: a local http server instead of GitHub */
-extern const WCHAR *upd_agent;                   /* User-Agent */
+extern char upd_list_dir[MAX_PATH];              /* set by the program: where the last signed update list is kept */
 
 int upd_version_cmp(const char *a, const char *b);   /* "1.2.3", a leading 'v' is ignored */
 BOOL upd_version_ok(const char *v);                    /* digits and dots only */
-BYTE *upd_http_get(const char *url8, DWORD *size, DWORD timeout_ms, DWORD max);
-BYTE *upd_http_get_p(const char *url8, DWORD *size, DWORD timeout_ms, DWORD max, void (*progress)(DWORD done, DWORD total));
 BOOL upd_json_str(const char *from, const char *end, const char *key, char *out, size_t n);
 BOOL upd_sha256(const BYTE *data, DWORD len, BYTE out[32]);
 int upd_zip_read(const BYTE *z, DWORD n, ZFile *files);
@@ -34,19 +32,19 @@ BOOL upd_stub_bytes_ok(const BYTE *p, DWORD size, const char *version);   /* our
 /* Results of upd_fetch */
 enum { UPD_FAILED = -1, UPD_CURRENT = 0, UPD_GOT = 1, UPD_OFFLINE = -2, UPD_FOUND = 2 };
 
-/* Asks `api` (one release object, or a list of them) for the newest non-draft, non-prerelease release above
+/* Asks the signed update list, and `api` (one release object, or a list of them) when that gives nothing, for the newest non-draft, non-prerelease release above
  * `current` that has a gta2-online-<version>.zip, downloads it (when `found` is given, it is called first with
  * the version, e.g. to show a window; FALSE from it: only look, UPD_FOUND with `version`), `progress` follows
  * the download, requires a SHA-256 digest (GitHub's asset digest or an entry in the release's checksums.txt)
  * and checks every entry's CRC and the marker in its dplayx.dll. A verified gta2-repack-stub-<version>.exe of
  * the release is returned in `stub` when `stub` is not NULL (stub->data malloc'ed, or NULL when the release
- * has none or it is not valid; its absence never blocks the mod update). UPD_GOT: `files` (*nf of them, free
+ * has none or it is not valid; its absence never blocks the mod update). patient: no game waits for the answer. UPD_GOT: `files` (*nf of them, free
  * each .data) and `version` hold the release. */
 int upd_fetch_ex(const char *api, const char *current, char version[32], ZFile files[MAX_FILES], int *nf,
-                 DWORD api_timeout_ms, BOOL (*found)(const char *version), void (*progress)(DWORD done, DWORD total),
+                 BOOL patient, BOOL (*found)(const char *version), void (*progress)(DWORD done, DWORD total),
                  ZFile *stub);
 int upd_fetch(const char *api, const char *current, char version[32], ZFile files[MAX_FILES], int *nf,
-              DWORD api_timeout_ms, BOOL (*found)(const char *version), void (*progress)(DWORD done, DWORD total));
+              BOOL patient, BOOL (*found)(const char *version), void (*progress)(DWORD done, DWORD total));
 
 /* The one-file GTA2.exe keeps downloaded versions in <root>\<version>\ (dplayx.dll, steam_api.dll, and the
  * verified launcher as stub.exe), root = Documents\My Games\GTA2\update. store: written to a temporary folder,
