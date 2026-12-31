@@ -2,7 +2,7 @@
   "id": "gta2",
   "title": "GTA2",
   "type": "mod",
-  "version": "0.4.94",
+  "version": "0.4.95",
   "requires_vanilla": {
     "files": ["gta2.exe"],
     "sha256": { "gta2.exe": "420AF867036B1A66EF94C54B8DB2E7E654DA359031987C6602BCFA74972E089F" },
@@ -16,8 +16,6 @@
   "repack": {
     "type": "repack",
     "entry": "GTA2.exe",
-    "location": "OneDrive\\Games\\Games\\GTA2.exe",
-    "update": { "provider": "github-releases", "repo": "patatties/gta2-online", "self_update": "in place" },
-    "private_copy": "patatties/full-games release 'gta2'"
+    "update": { "provider": "github-releases", "repo": "patatties/gta2-online", "self_update": "in place" }
   }
 }

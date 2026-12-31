@@ -1,0 +1,1 @@
+Changed: The game checks a signed update list first and uses GitHub as a fallback. If both services are offline, you can still play your installed version.
