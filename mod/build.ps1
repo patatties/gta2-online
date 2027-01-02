@@ -60,7 +60,7 @@ $ErrorActionPreference = 'Continue'   # compiler warnings go to stderr
 $updlist = Join-Path $build 'updlist.o'
 & ($cc -replace 'clang\.exe$', 'clang++.exe') -O2 -Wall -Wextra -Wno-unused-function -c -o $updlist (Join-Path $mod 'dplay\updlist.cpp') 2>&1 | ForEach-Object { "$_" }
 if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = 'Stop'; throw 'updlist.cpp build failed' }
-& $cc -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -shared -s -static "-DGTA2_VERSION_RAW=$version" "-Wl,-Map=$(Join-Path $build dplayx.map)" -o $dll @src $updlist (Join-Path $mod 'dplay\dplayx.def') -lws2_32 -lole32 -luuid -lgdi32 -lshlwapi -lwinmm -lwinhttp -lbcrypt -lshell32 -lc++ -lunwind 2>&1 | ForEach-Object { "$_" }
+& $cc -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -shared -s -static "-DGTA2_VERSION_RAW=$version" "-Wl,-Map=$(Join-Path $build dplayx.map)" -o $dll @src $updlist (Join-Path $mod 'dplay\dplayx.def') -lws2_32 -liphlpapi -lole32 -luuid -lgdi32 -lshlwapi -lwinmm -lwinhttp -lbcrypt -lshell32 -lc++ -lunwind 2>&1 | ForEach-Object { "$_" }
 $ok = $LASTEXITCODE -eq 0
 $ErrorActionPreference = 'Stop'
 if (-not $ok) { throw 'dplayx.dll build failed' }

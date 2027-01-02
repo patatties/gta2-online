@@ -126,6 +126,12 @@ and `gta2-settings.ini` stay.
 
   The host settings only count with `GTA2_NET_AUTO=host`. Like the Online tab, they are saved as the next
   defaults (in `gta2-settings.ini`). A wrong value is skipped and noted in `gta2-online.log`.
+- **LAN PARTY (mod support from 0.4.98; catalogue disabled):** Requires a compatible launcher.
+  Both sides need the same complete numeric mod version, at least 0.4.98, and matching game data.
+  Check the actual DLL or embedded mod version, not just the starter. Never offer an unknown or older build:
+  it might ignore the environment and advertise on physical LAN. Use `gta2.exe -N` in a mod folder or
+  `GTA2.exe -N` in the single-file build. The latter forwards arguments and inherits the environment in
+  the game process. Pass both `TWOFLY_LAN` and `TWOFLY_LAN_PID` privately. Do not start Manager. See [the broker contract and tests](mod/test/party.md).
 - **Update only:** `GTA2.exe --update-only` (the one-file exe) runs the normal self-update and exits without
   starting the game. No message box waits for a click; a small window shows only while a download runs.
   Exit code `0` = up to date or updated, `1` = update failed (offline, bad download), `2` = updates are off

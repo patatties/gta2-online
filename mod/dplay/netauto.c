@@ -27,6 +27,7 @@
  *   GTA2_NET_PROTO  lan / steam (join too; without it a join takes the connection from its target)
  *   GTA2_NET_WHO    all / friends: who sees a Steam game (Steam lobby: public or friends only) */
 #include "gta2online.h"
+#include "partylan.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -66,6 +67,7 @@ static void take_protocol(const char *join_target)
     char proto[16] = "", who[16] = "";
     take_env("GTA2_NET_PROTO", proto, sizeof proto);
     take_env("GTA2_NET_WHO", who, sizeof who);
+    if (pl_on()) { online_write_protocol(0); return; }
     int now = (int)portreg_get_dword(GTA2_NETWORK_KEY, "protocol_selected", 0), conn = -1;
     if (!_stricmp(proto, "lan")) conn = 0;
     else if (!_stricmp(proto, "steam")) conn = !_stricmp(who, "friends") ? 2 : !_stricmp(who, "all") ? 1 : (now == 2 ? 2 : 1);
@@ -128,7 +130,16 @@ static const char *g_host_vars[] = { "GTA2_NET_MAP", "GTA2_NET_TYPE", "GTA2_NET_
 void netauto_init(void)
 {
     char v[96];
-    BOOL have = GetEnvironmentVariableA("GTA2_NET_AUTO", v, sizeof v) > 0;
+    if (pl_on()) { /* capture the role before consuming AUTO; keep saved Manager choices */
+        portreg_set_volatile();
+        SetEnvironmentVariableA("GTA2_NET_PASS", NULL);
+        if (!pl_ready()) {
+            gl_log("netauto: invalid LAN PARTY configuration, networking blocked");
+            return;
+        }
+    }
+    DWORD len = GetEnvironmentVariableA("GTA2_NET_AUTO", v, sizeof v);
+    BOOL have = len && len < sizeof v;
     SetEnvironmentVariableA("GTA2_NET_AUTO", NULL);   /* a game started from this one does not inherit it */
     if (!have || (_stricmp(v, "host") && _stricmp(v, "join"))) {   /* host settings only count with a host */
         for (int i = 0; i < (int)(sizeof g_host_vars / sizeof *g_host_vars); i++) SetEnvironmentVariableA(g_host_vars[i], NULL);
@@ -147,15 +158,15 @@ void netauto_init(void)
         gl_log("netauto: GTA2 Manager > Online: host a game%s", g_pass[0] ? " with a password" : "");
     } else if (!_stricmp(v, "join")) {
         char t[96] = "";
-        GetEnvironmentVariableA("GTA2_NET_JOIN", t, sizeof t);
-        SetEnvironmentVariableA("GTA2_NET_JOIN", NULL);
+        take_env("GTA2_NET_JOIN", t, sizeof t);
         for (int i = 0; i < (int)(sizeof g_host_vars / sizeof *g_host_vars); i++) SetEnvironmentVariableA(g_host_vars[i], NULL);
         take_name();
         take_protocol(t[0] ? t : NULL);
         if (!t[0]) return;                           /* nothing to look for: the plain game list */
         g_mode = A_JOIN;
         lstrcpynA(g_join, t, sizeof g_join);
-        gl_log("netauto: GTA2 Manager > Online: join %s", t);
+        if (pl_on()) gl_log("netauto: LAN PARTY join");
+        else gl_log("netauto: GTA2 Manager > Online: join %s", t);
     }
 }
 
@@ -197,7 +208,7 @@ void netauto_tick(HWND d)
     if (g_step == 1) {
         if (now - g_pressed < 1000) return;
         g_step = 2;
-        ses_target_set("");                          /* back on the list (join refused or cancelled): every game */
+        if (!pl_on()) ses_target_set("");            /* back on the list (join refused or cancelled): every game */
         return;
     }
     HWND lb = GetDlgItem(d, ID_LIST);
@@ -210,6 +221,7 @@ void netauto_tick(HWND d)
         gl_log("netauto: the game is listed, Join pressed");
     } else if (now - g_since > 20000) {
         g_step = 2;
+        if (pl_on()) { passui_notice(L"Game not found", L"Return to LAN PARTY and try JOIN again."); return; }
         ses_target_set("");
         gl_log("netauto: the game was not found within 20 s, every game listed again");
         passui_notice(L"Game not found", L"The game from GTA2 Manager was not found (the host may not be hosting right now). "

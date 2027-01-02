@@ -12,6 +12,15 @@
 #include <stdio.h>
 #include <string.h>
 #include <mmsystem.h>
+#include "partylan.h"
+
+/* In a LAN PARTY of TwoFly the sockets go to the party's own LAN (partylan.c); otherwise these are Winsock's own calls. */
+#define bind        pl_bind
+#define listen      pl_listen
+#define connect     pl_connect
+#define sendto      pl_sendto
+#define recvfrom    pl_recvfrom
+#define closesocket pl_closesocket
 
 #define MAX_PEERS 16
 
@@ -127,7 +136,8 @@ static DWORD WINAPI net_thread(LPVOID unused)
         }
         if (g_listen != INVALID_SOCKET && FD_ISSET(g_listen, &rd)) {
             SOCKET c = accept(g_listen, NULL, NULL);
-            if (c != INVALID_SOCKET) {
+            if (c != INVALID_SOCKET && !pl_accept_peer(c)) closesocket(c);
+            else if (c != INVALID_SOCKET) {
                 int i = add_peer(c);
                 if (i >= 0) gl_log("net: peer %d connected", i);
             }
@@ -176,6 +186,7 @@ static int lan_port(void)
 BOOL net_lan_start(void)
 {
     if (g_run) return TRUE;
+    if (pl_on() && !pl_ready()) return FALSE;
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
     InitializeCriticalSection(&g_send_lock);
@@ -200,25 +211,36 @@ BOOL net_lan_start(void)
     struct sockaddr_in a = { 0 };
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = bind_ip;
-    int port;
-    for (port = lan_port(); port < lan_port() + GTA2_LAN_PORTS; port++) {
+    int port = pl_on() ? PL_DISCOVERY : lan_port();
+    int end = port + (pl_on() ? 1 : GTA2_LAN_PORTS);
+    for (; port < end; port++) {
         a.sin_port = htons((u_short)port);
         if (!bind(g_udp, (struct sockaddr *)&a, sizeof a)) break;
     }
-    if (port == lan_port() + GTA2_LAN_PORTS) gl_log("net: no free discovery port (%d)", WSAGetLastError());
-
-    g_listen = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    a.sin_port = 0;
-    bind(g_listen, (struct sockaddr *)&a, sizeof a);
-    listen(g_listen, 8);
-    int al = sizeof a;
-    getsockname(g_listen, (struct sockaddr *)&a, &al);
-    g_tcp_port = ntohs(a.sin_port);
-
+    if (port == end) goto failed;
+    g_tcp_port = 0;
+    if (!pl_target()) { /* party guests never register a listener */
+        g_listen = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        a.sin_port = pl_on() ? htons(PL_GAME_PORT) : 0;
+        int al = sizeof a;
+        if (bind(g_listen, (struct sockaddr *)&a, sizeof a) || listen(g_listen, 8) ||
+            pl_getsockname(g_listen, (struct sockaddr *)&a, &al)) goto failed;
+        g_tcp_port = ntohs(a.sin_port);
+    }
     g_run = TRUE;
     g_thread = CreateThread(NULL, 0, net_thread, NULL, 0, NULL);
-    gl_log("net: LAN up%s, discovery UDP %d, session TCP %u", loopback_only() ? " (test: loopback only)" : "", port, g_tcp_port);
-    return g_udp != INVALID_SOCKET && g_listen != INVALID_SOCKET;
+    if (!g_thread) goto failed;
+    gl_log("net: LAN up%s, discovery UDP %d, session TCP %u", pl_on() ? " (LAN PARTY of TwoFly)" : loopback_only() ? " (test: loopback only)" : "", port, g_tcp_port);
+    return TRUE;
+failed:
+    gl_log("net: LAN startup failed (%d)", WSAGetLastError());
+    g_run = FALSE;
+    if (g_listen != INVALID_SOCKET) closesocket(g_listen);
+    if (g_udp != INVALID_SOCKET) closesocket(g_udp);
+    g_udp = g_listen = INVALID_SOCKET;
+    DeleteCriticalSection(&g_send_lock);
+    WSACleanup();
+    return FALSE;
 }
 void net_stop(void)
 {
@@ -228,7 +250,9 @@ void net_stop(void)
     CloseHandle(g_thread);
     g_thread = NULL;
     for (int i = 0; i < MAX_PEERS; i++) drop_peer(i, FALSE);
-    closesocket(g_udp); closesocket(g_listen);
+    if (g_listen != INVALID_SOCKET) closesocket(g_listen);
+    closesocket(g_udp);
+    pl_end();
     g_udp = g_listen = INVALID_SOCKET;
 }
 
@@ -247,6 +271,7 @@ void net_close_peer(int peer)
 
 void net_broadcast(const void *data, DWORD len)
 {
+    if (pl_on()) return;
     struct sockaddr_in a = { 0 };
     a.sin_family = AF_INET;
     for (int port = lan_port(); port < lan_port() + GTA2_LAN_PORTS; port++) {
@@ -273,7 +298,8 @@ int net_connect(DWORD ip, WORD port)
     a.sin_port = htons(port);
     a.sin_addr.s_addr = ip;
     if (connect(s, (struct sockaddr *)&a, sizeof a)) {
-        gl_log("net: connect %s:%u failed (%d)", inet_ntoa(a.sin_addr), port, WSAGetLastError());
+        if (pl_on()) gl_log("net: LAN PARTY connect failed (%d)", WSAGetLastError());
+        else gl_log("net: connect %s:%u failed (%d)", inet_ntoa(a.sin_addr), port, WSAGetLastError());
         closesocket(s);
         return -1;
     }
@@ -285,9 +311,14 @@ BOOL net_send(int peer, const void *data, DWORD len)
     if (peer >= STEAM_PEER_BASE) return steam_send_peer(peer, data, len);
     if (peer < 0 || peer >= MAX_PEERS || !g_peers[peer].used) return FALSE;
     if (g_simcap) return sim_queue(peer, data, len);
+    BYTE one[1024];                                      /* length and data in one packet instead of two */
     EnterCriticalSection(&g_send_lock);
-    BOOL ok = send(g_peers[peer].s, (const char *)&len, 4, 0) == 4 &&
-              send(g_peers[peer].s, (const char *)data, (int)len, 0) == (int)len;
+    BOOL ok;
+    if (pl_on() && len <= sizeof one - 4) {
+        memcpy(one, &len, 4); memcpy(one + 4, data, len);
+        ok = send(g_peers[peer].s, (const char *)one, (int)len + 4, 0) == (int)len + 4;
+    } else ok = send(g_peers[peer].s, (const char *)&len, 4, 0) == 4 &&
+                send(g_peers[peer].s, (const char *)data, (int)len, 0) == (int)len;
     LeaveCriticalSection(&g_send_lock);
     return ok;
 }
@@ -312,6 +343,11 @@ void net_query_ip(DWORD ip, const void *data, DWORD len)
     struct sockaddr_in a = { 0 };
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = ip;
+    if (pl_on()) {
+        a.sin_port = htons(PL_DISCOVERY);
+        sendto(g_udp, data, (int)len, 0, (const struct sockaddr *)&a, sizeof a);
+        return;
+    }
     for (int port = lan_port(); port < lan_port() + GTA2_LAN_PORTS; port++) {
         a.sin_port = htons((u_short)port);
         sendto(g_udp, data, (int)len, 0, (struct sockaddr *)&a, sizeof a);
@@ -324,6 +360,7 @@ static SOCKET g_browse = INVALID_SOCKET;
 
 void net_browse_send(const void *data, DWORD len, const DWORD *ips, int nips)
 {
+    if (pl_on()) return;
     if (g_browse == INVALID_SOCKET) {
         WSADATA wsa;
         WSAStartup(MAKEWORD(2, 2), &wsa);
@@ -384,6 +421,11 @@ void net_browse_stop(void)
 DWORD net_resolve(const char *host)
 {
     if (!host || !host[0]) return 0;
+    if (pl_on()) {
+        char expected[24];
+        snprintf(expected, sizeof expected, "10.77.0.%lu", ntohl(pl_target()) & 255UL);
+        return !strcmp(host, expected) ? pl_target() : 0; /* no DNS */
+    }
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
     unsigned long ip = inet_addr(host);

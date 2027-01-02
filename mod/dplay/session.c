@@ -6,6 +6,7 @@
  * own IDs. The transport (net.c, later Steam) only moves frames between machines.
  */
 #include "gta2online.h"
+#include "partylan.h"
 #include <winsock2.h>
 #include <stdio.h>
 #include <string.h>
@@ -852,6 +853,7 @@ static unsigned long long g_target_sid;
 
 static void disc_send(const void *data, DWORD len)
 {
+    if (pl_on()) { if (pl_target()) net_query_ip(pl_target(), data, len); return; }
     if (g_steam) { if (g_target_sid) steam_add_target(g_target_sid); steam_query(data, len); }
     else { net_broadcast(data, len); if (g_target_ip) net_query_ip(g_target_ip, data, len); }
 }
@@ -869,6 +871,7 @@ void ses_target_set(const char *t)
     lstrcpynA(g_target, t && (ip || sid) ? t : "", sizeof g_target);
     g_target_ip = ip; g_target_sid = sid;
     LeaveCriticalSection(&S.lock);
+    if (pl_on()) return;
     if (t && t[0] && !ip && !sid) gl_log("session: join target '%s' not understood or not found, all games listed", t);
     else if (t && t[0]) gl_log("session: game list shows only %s", t);
 }
@@ -1054,6 +1057,7 @@ static void discovery(const struct sockaddr_in *from, unsigned long long sid, BY
         free(b.p);
     } else if (type == M_INFO) {
         DWORD port = r_u32(r);
+        if (pl_on() && (!from || !pl_target() || from->sin_addr.s_addr != pl_target() || port != PL_GAME_PORT)) return;
         Found f = { 0 };
         r_desc(r, &f.desc, f.name, &f.haspass);
         f.people = f.desc.dwCurrentPlayers;
@@ -1064,6 +1068,7 @@ static void discovery(const struct sockaddr_in *from, unsigned long long sid, BY
             free(map);
             ver_read(r, f.ver, 24);
         }
+        if (pl_on() && f.haspass) return;
         if (log_i) {
             logged_i = GetTickCount();
             gl_log("steam: game info received%s: flags %lX, players %lu/%lu%s", r->bad ? " (DAMAGED)" : "", (unsigned long)f.desc.dwFlags,
@@ -1228,7 +1233,7 @@ void net_on_tcp(int peer, const BYTE *data, DWORD len)
                 net_send(peer, b.p, b.n); free(b.p);
                 gl_log("session: machine %u joined (connection %d)", m, peer);
             }
-        } else if (S.peer_machine[peer] || g_left_peer[peer]) {
+        } else if (S.peer_machine[peer] || (!pl_on() && g_left_peer[peer])) {
             if (dyn_client_msg(peer, data, len)) {         /* dynamic slots: a leaver's messages, PlayerQuit/GiveUp */
                 LeaveCriticalSection(&S.lock);
                 return;
@@ -1437,6 +1442,9 @@ HRESULT ses_Open(BOOL w, DPSESSIONDESC2 *sd, DWORD flags)
     if (!start_net()) return DPERR_UNAVAILABLE;
     EnterCriticalSection(&S.lock);
     if (S.open) { LeaveCriticalSection(&S.lock); return DPERR_ALREADYINITIALIZED; }
+    if (pl_on() && (!pl_ready() || (!!(flags & DPOPEN_CREATE) == !!pl_target()))) {
+        LeaveCriticalSection(&S.lock); return DPERR_UNAVAILABLE;
+    }
     S.async = FALSE;
     dyn_reset();                              /* dynamic slots: nothing from an earlier game */
     if (flags & DPOPEN_CREATE) {
@@ -1446,6 +1454,7 @@ HRESULT ses_Open(BOOL w, DPSESSIONDESC2 *sd, DWORD flags)
         WCHAR *n = app_str(w ? (void *)sd->lpszSessionName : (void *)sd->lpszSessionNameA, w);
         WCHAR *pw = app_str(w ? (void *)sd->lpszPassword : (void *)sd->lpszPasswordA, w);
         lstrcpynW(S.name, n ? n : L"", 64); lstrcpynW(S.pass, pw && pw[0] ? pw : g_host_pass, 64);   /* GTA2 passes none: the dialog field */
+        if (pl_on()) SecureZeroMemory(S.pass, sizeof S.pass);
         free(n); free(pw);
         S.desc.lpszSessionName = NULL; S.desc.lpszPassword = NULL;
         S.host = TRUE; S.open = TRUE; S.machine = 1; S.next_machine = 2; S.counter = 0;
@@ -1463,6 +1472,8 @@ HRESULT ses_Open(BOOL w, DPSESSIONDESC2 *sd, DWORD flags)
     if (i == S.nfound) { LeaveCriticalSection(&S.lock); gl_log("session: join: unknown session"); return DPERR_NOSESSIONS; }
     f = S.found[i];
     LeaveCriticalSection(&S.lock);
+    if (pl_on() && (f.sid || f.ip != pl_target() || f.port != PL_GAME_PORT || GetTickCount() - f.seen > 4000))
+        return DPERR_NOSESSIONS;
     char nc[4];
     if (ver_other(f.ver) && !test_env("GTA2_TEST_NOLISTCHECK", nc, sizeof nc)) {   /* another mod version: never joined (lockstep would desync) */
         ver_refuse_msg(f.name, f.ver);
@@ -1495,7 +1506,7 @@ static HRESULT join_once(const Found *f, const WCHAR *pw, WCHAR host_ver[24], WC
     if (r != DP_OK) { S.open = FALSE; net_close_peer(peer); S.host_peer = -1; }
     else gl_log("session: joined '%ls' as machine %u, %d players/groups", S.name, S.machine, S.nent);
     LeaveCriticalSection(&S.lock);
-    if (r == DP_OK) recent_add(f);
+    if (r == DP_OK && !pl_on()) recent_add(f);
     return r;
 }
 
@@ -1534,6 +1545,7 @@ HRESULT ses_Close(void)
 {
     ensure_init();
     EnterCriticalSection(&S.lock);
+    BOOL end_party = S.open && pl_on();
     if (S.open) {
         WBuf b = w_begin(M_BYE); send_out(&b, -1); free(b.p);
         net_close_peers();
@@ -1549,7 +1561,9 @@ HRESULT ses_Close(void)
     memset(g_catchup, 0, sizeof g_catchup); memset(g_dropin_peer, 0, sizeof g_dropin_peer);
     while (S.nent) free_ent(S.ent[--S.nent]);
     clear_queue();
+    if (end_party) { S.nfound = 0; S.net = FALSE; }
     LeaveCriticalSection(&S.lock);
+    if (end_party) net_stop(); /* join receiver outside the session lock */
     return DP_OK;
 }
 

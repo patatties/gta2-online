@@ -15,6 +15,7 @@
  * STEAM_PEER_BASE.. so session.c treats them like LAN connections.
  */
 #include "gta2online.h"
+#include "partylan.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -580,6 +581,7 @@ static DWORD WINAPI steam_thread(LPVOID unused)
 
 BOOL steam_start(void)
 {
+    if (pl_on()) return FALSE;
     if (st.tried) return st.ready;
     st.tried = TRUE;
     InitializeCriticalSection(&st.lock);

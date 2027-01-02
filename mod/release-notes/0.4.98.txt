@@ -1,0 +1,1 @@
+New: Support for isolated LAN PARTY sessions with a compatible launcher. This mod update does not enable the launcher option.

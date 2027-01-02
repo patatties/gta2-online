@@ -2,7 +2,7 @@
   "id": "gta2",
   "title": "GTA2",
   "type": "mod",
-  "version": "0.4.96",
+  "version": "0.4.98",
   "requires_vanilla": {
     "files": ["gta2.exe"],
     "sha256": { "gta2.exe": "420AF867036B1A66EF94C54B8DB2E7E654DA359031987C6602BCFA74972E089F" },
@@ -12,7 +12,17 @@
   "mod_asset": "gta2-online-<version>.zip (dplayx.dll + steam_api.dll, unpacked into the GTA2 9.6 folder)",
   "update": { "provider": "github-releases", "repo": "patatties/gta2-online" },
   "save_dir": "%DOCUMENTS%\\My Games\\GTA2",
-  "multiplayer": { "lan": true, "steam": true, "steam_app_id": 480 },
+  "multiplayer": {
+    "lan": true, "steam": true, "steam_app_id": 480,
+    "lan_party": false,
+    "lan_party_contract": {
+      "min_mod": "0.4.98", "same_version": true, "transport": "TFL1", "socket_pinning": true,
+      "args": "-N", "env": "TWOFLY_LAN", "pid_env": "TWOFLY_LAN_PID",
+      "host": { "GTA2_NET_AUTO": "host", "GTA2_NET_PROTO": "lan" },
+      "join": { "GTA2_NET_AUTO": "join", "GTA2_NET_PROTO": "lan", "GTA2_NET_JOIN": "lan:10.77.0.{host_slot}" },
+      "virtual_udp": 24680, "virtual_tcp": 24688
+    }
+  },
   "repack": {
     "type": "repack",
     "entry": "GTA2.exe",
