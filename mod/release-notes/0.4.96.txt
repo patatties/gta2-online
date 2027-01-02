@@ -1,0 +1,1 @@
+Points games started from another launcher now accept six-digit targets, just like GTA2 Manager.

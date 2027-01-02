@@ -110,7 +110,8 @@ static void take_host_settings(void)
         else { gl_log("netauto: GTA2_NET_TYPE=%s ignored (frags, points or tag)", t); type = 0; }
         if (type) net_set("game_type", type);
     }
-    if (take_num("GTA2_NET_LIMIT", 1, 999, &v)) {
+    /* Points in GTA2 Manager have six digits; its default alone is 10000. */
+    if (take_num("GTA2_NET_LIMIT", 1, type == 2 ? 999999 : 999, &v)) {
         if (type == 1) net_set("f_limit", v);
         else if (type == 2) net_set("s_limit", v);
         else gl_log("netauto: GTA2_NET_LIMIT ignored (only for frags or points games)");

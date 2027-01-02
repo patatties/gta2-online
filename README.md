@@ -118,7 +118,7 @@ and `gta2-settings.ini` stay.
   | `GTA2_NET_WHO` | `all` or `friends`: who sees your Steam game |
   | `GTA2_NET_MAP` | `1` Downtown, `2` Face Off, `3` Hidden surprise, `4` Industrial, `5` Residential, `6` Tiny Town (or the name) |
   | `GTA2_NET_TYPE` | `frags`, `points` or `tag` |
-  | `GTA2_NET_LIMIT` | frag or points target (frags / points games) |
+  | `GTA2_NET_LIMIT` | frag target 1–999 or points target 1–999999 (points up to 999 before 0.4.96); ignored for tag |
   | `GTA2_NET_TIME` | time limit in minutes, `0` = none |
   | `GTA2_NET_SPEED` | game speed `0`-`2` (the order of GTA2's lobby list) |
   | `GTA2_NET_COPS` | `0` / `1` |
